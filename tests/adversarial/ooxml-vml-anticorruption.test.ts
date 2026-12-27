@@ -351,4 +351,105 @@ describe("OOXML/VML Anti-Corruption & Sole wp:anchor Constructor (Domain 07 & 08
       expect(env3.sectionWatermarks["section-0"]).toBeUndefined();
     });
   });
+
+  describe("Round 2 Review Regressions (P1/P2 Fail-Closed & XML edge cases)", () => {
+    it("parses VML fixed-point fd rotation units (20643840fd -> 315 deg, 315fd -> 315/65536 deg)", () => {
+      const vmlFull =
+        `<v:shape id="PowerPlusWaterMarkObject1" style="width:312pt;height:96pt;rotation:20643840fd">` +
+        `<v:textpath string="CONFIDENTIAL"/></v:shape>`;
+      const r1 = normalizeInboundFloatingOrWatermark(vmlFull, { context: "header" });
+      expect(r1.ok).toBe(true);
+      if (r1.ok && r1.value.kind === "watermark") {
+        expect(r1.value.rotationDeg).toBe(315);
+      }
+
+      const vmlSmall =
+        `<v:shape id="PowerPlusWaterMarkObject2" style="width:312pt;height:96pt;rotation:315fd">` +
+        `<v:textpath string="DRAFT"/></v:shape>`;
+      const r2 = normalizeInboundFloatingOrWatermark(vmlSmall, { context: "header" });
+      expect(r2.ok).toBe(true);
+      if (r2.ok && r2.value.kind === "watermark") {
+        expect(r2.value.rotationDeg).toBeCloseTo(315 / 65536, 10);
+      }
+    });
+
+    it("never throws RangeError on out-of-range or surrogate numeric XML entities and rejects Fail-Closed", () => {
+      const hostileEntities = [
+        `<v:shape id="wm" style="width:100pt;height:40pt"><v:textpath string="&#x110000;"/></v:shape>`,
+        `<v:shape id="wm" style="width:100pt;height:40pt"><v:textpath string="&#99999999;"/></v:shape>`,
+        `<v:shape id="wm" style="width:100pt;height:40pt"><v:textpath string="&#xD800;"/></v:shape>`,
+        `<v:shape id="wm" style="width:100pt;height:40pt"><v:textpath string="&#X110000;"/></v:shape>`,
+      ];
+
+      for (const xml of hostileEntities) {
+        expect(() => normalizeInboundFloatingOrWatermark(xml)).not.toThrow();
+        const res = normalizeInboundFloatingOrWatermark(xml);
+        expect(res.ok).toBe(false);
+      }
+
+      // Uppercase hex entity &#X41; decodes cleanly to 'A'
+      const upperHexVml = `<v:shape id="wm" style="width:100pt;height:40pt"><v:textpath string="&#X41;&#x42;"/></v:shape>`;
+      const valid = normalizeInboundFloatingOrWatermark(upperHexVml);
+      expect(valid.ok).toBe(true);
+      if (valid.ok && valid.value.kind === "watermark") {
+        expect(valid.value.text).toBe("AB");
+      }
+    });
+
+    it("rejects negative fractional distT/B/L/R in [-0.5, 0) Fail-Closed and never emits -0", () => {
+      const base = {
+        extentCx: 914400,
+        extentCy: 914400,
+        relativeFromH: "column" as RelativeFromH,
+        relativeFromV: "paragraph" as RelativeFromV,
+        posOffsetH: -0,
+        posOffsetV: -0,
+        wrapMode: "wrapSquare" as WrapMode,
+      };
+
+      const negFrac = buildWpAnchorXml({ ...base, distT: -0.4 });
+      expect(negFrac.ok).toBe(false);
+      if (!negFrac.ok) {
+        expect(negFrac.errorCode).toBe("ANCHOR_GEOMETRY_INVALID");
+      }
+
+      const zeroBuild = buildWpAnchorXml({ ...base, distT: -0, distB: 0 });
+      expect(zeroBuild.ok).toBe(true);
+      if (zeroBuild.ok) {
+        expect(Object.is(zeroBuild.input.distT, -0)).toBe(false);
+        expect(Object.is(zeroBuild.input.posOffsetH, -0)).toBe(false);
+        expect(Object.is(zeroBuild.input.posOffsetV, -0)).toBe(false);
+      }
+    });
+
+    it("parses quoted '>' inside XML attributes, <a:t xml:space='preserve'>, and uppercase CSS enums", () => {
+      const vmlWithGt =
+        `<v:shape id="PowerPlusWaterMarkObject1" ` +
+        `style="width:200pt;height:60pt;mso-position-horizontal-relative:MARGIN;mso-position-vertical-relative:Page">` +
+        `<v:textpath string="A > B"/>` +
+        `</v:shape>`;
+      const vmlRes = normalizeInboundFloatingOrWatermark(vmlWithGt, { context: "header" });
+      expect(vmlRes.ok).toBe(true);
+      if (vmlRes.ok && vmlRes.value.kind === "watermark") {
+        expect(vmlRes.value.text).toBe("A > B");
+        expect(vmlRes.value.relativeFromH).toBe("margin");
+        expect(vmlRes.value.relativeFromV).toBe("page");
+      }
+
+      const dmlWithXmlSpace =
+        `<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="1">` +
+        `<wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+        `<wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+        `<wp:extent cx="914400" cy="457200"/>` +
+        `<wp:wrapNone/>` +
+        `<wp:docPr id="1" name="A > B"/>` +
+        `<a:graphic><a:graphicData><a:t xml:space="preserve">CONFIDENTIAL</a:t></a:graphicData></a:graphic>` +
+        `</wp:anchor>`;
+      const dmlRes = normalizeInboundFloatingOrWatermark(dmlWithXmlSpace, { context: "header" });
+      expect(dmlRes.ok).toBe(true);
+      if (dmlRes.ok && dmlRes.value.kind === "watermark") {
+        expect(dmlRes.value.text).toBe("CONFIDENTIAL");
+      }
+    });
+  });
 });

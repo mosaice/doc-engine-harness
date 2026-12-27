@@ -16,6 +16,10 @@
     "maxOffsetEmu": 201168000,
     "maxDistEmu": 201168000
   },
+  "rotationUnits": {
+    "fdDivisor": 65536,
+    "drawingMlDivisor": 60000
+  },
   "watermarkModes": ["text", "picture"],
   "defaults": {
     "relativeFromH": "margin",

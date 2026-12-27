@@ -25,7 +25,28 @@ const DEFAULT_RELATIVE_HEIGHT = antiCorruptionSpecJson.defaults.relativeHeight;
 const DEFAULT_DOC_PR_ID = antiCorruptionSpecJson.defaults.docPrId;
 const DEFAULT_DOC_PR_NAME = antiCorruptionSpecJson.defaults.docPrName;
 
-const ROTATION_UNITS_PER_DEGREE = 60000;
+const ROTATION_UNITS_PER_DEGREE = antiCorruptionSpecJson.rotationUnits.drawingMlDivisor;
+const VML_ROTATION_FD_DIVISOR = antiCorruptionSpecJson.rotationUnits.fdDivisor;
+
+function normalizeZero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function isValidXmlCodePoint(cp: number): boolean {
+  return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
+}
+
+function hasInvalidXmlNumericEntity(raw: string): boolean {
+  const re = /&#(?:[xX]([0-9a-fA-F]+)|(\d+));/g;
+  let match = re.exec(raw);
+  while (match !== null) {
+    const cp =
+      match[1] !== undefined ? Number.parseInt(match[1], 16) : Number.parseInt(match[2] ?? "", 10);
+    if (!isValidXmlCodePoint(cp)) return true;
+    match = re.exec(raw);
+  }
+  return false;
+}
 
 export interface AntiCorruptionError {
   readonly ok: false;
@@ -179,7 +200,7 @@ export function escapeXml(raw: string): string {
 }
 
 export function unescapeXml(raw: string): string {
-  return raw.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (entity) => {
+  return raw.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#[xX][0-9a-fA-F]+);/g, (entity) => {
     switch (entity) {
       case "&amp;":
         return "&";
@@ -192,12 +213,9 @@ export function unescapeXml(raw: string): string {
       case "&apos;":
         return "'";
       default: {
-        if (entity.startsWith("&#x") || entity.startsWith("&#X")) {
-          const cp = Number.parseInt(entity.slice(3, -1), 16);
-          return Number.isFinite(cp) ? String.fromCodePoint(cp) : entity;
-        }
-        const cp = Number.parseInt(entity.slice(2, -1), 10);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : entity;
+        const isHex = entity.startsWith("&#x") || entity.startsWith("&#X");
+        const cp = Number.parseInt(entity.slice(isHex ? 3 : 2, -1), isHex ? 16 : 10);
+        return isValidXmlCodePoint(cp) ? String.fromCodePoint(cp) : entity;
       }
     }
   });
@@ -291,7 +309,7 @@ function validateOffsetEmu(value: number, fieldName: string): AntiCorruptionResu
       `${fieldName} must be a finite number, received '${String(value)}'.`,
     );
   }
-  const rounded = Math.round(value);
+  const rounded = normalizeZero(Math.round(value));
   if (Math.abs(rounded) > MAX_OFFSET_EMU) {
     return fail(
       "ANCHOR_GEOMETRY_INVALID",
@@ -312,8 +330,14 @@ function validateDistEmu(
       `${fieldName} must be a finite non-negative number, received '${String(actual)}'.`,
     );
   }
-  const rounded = Math.round(actual);
-  if (rounded < 0 || rounded > MAX_DIST_EMU) {
+  if (actual < 0) {
+    return fail(
+      "ANCHOR_GEOMETRY_INVALID",
+      `${fieldName} (${actual}) must be in [0, ${MAX_DIST_EMU}] EMU.`,
+    );
+  }
+  const rounded = normalizeZero(Math.round(actual));
+  if (rounded > MAX_DIST_EMU) {
     return fail(
       "ANCHOR_GEOMETRY_INVALID",
       `${fieldName} (${actual}) must be in [0, ${MAX_DIST_EMU}] EMU.`,
@@ -404,10 +428,10 @@ export function validateWpAnchorInput(
     distL: distL.value,
     distR: distR.value,
     behindDoc: input.behindDoc ?? false,
-    relativeHeight: Math.round(relativeHeight),
-    docPrId: Math.round(docPrId),
+    relativeHeight: normalizeZero(Math.round(relativeHeight)),
+    docPrId: normalizeZero(Math.round(docPrId)),
     docPrName: input.docPrName ?? DEFAULT_DOC_PR_NAME,
-    rotationDeg,
+    rotationDeg: normalizeZero(rotationDeg),
     ...(input.docPrDescr !== undefined ? { docPrDescr: input.docPrDescr } : {}),
     ...(input.watermarkText !== undefined ? { watermarkText: input.watermarkText } : {}),
     ...(input.imageRelId !== undefined ? { imageRelId: input.imageRelId } : {}),
@@ -502,7 +526,16 @@ function normalizeVmlShape(
   rawXml: string,
   options: NormalizeInboundOptions | undefined,
 ): AntiCorruptionResult<NormalizedInboundObject> {
-  const shapeMatch = /<v:shape\b([^>]*?)(?:\/>|>([\s\S]*?)<\/v:shape>)/i.exec(rawXml);
+  if (hasInvalidXmlNumericEntity(rawXml)) {
+    return fail(
+      "VML_CORRUPT_GEOMETRY",
+      "Inbound VML contains an out-of-range or surrogate numeric XML character reference.",
+    );
+  }
+
+  const shapeMatch = /<v:shape\b((?:[^>"']|"[^"]*"|'[^']*')*)(?:\/>|>([\s\S]*?)<\/v:shape>)/i.exec(
+    rawXml,
+  );
   if (!shapeMatch) {
     return fail("VML_CORRUPT_GEOMETRY", "Malformed <v:shape> element.");
   }
@@ -533,7 +566,7 @@ function normalizeVmlShape(
   if (rawLeft !== undefined) {
     const leftRes = parseLengthTokenToEmu(rawLeft, "margin-left", false);
     if (!leftRes.ok) return leftRes;
-    posOffsetH = leftRes.value;
+    posOffsetH = normalizeZero(leftRes.value);
   }
 
   let posOffsetV = 0;
@@ -541,25 +574,38 @@ function normalizeVmlShape(
   if (rawTop !== undefined) {
     const topRes = parseLengthTokenToEmu(rawTop, "margin-top", false);
     if (!topRes.ok) return topRes;
-    posOffsetV = topRes.value;
+    posOffsetV = normalizeZero(topRes.value);
   }
 
   let rotationDeg = 0;
   const rawRot = style.get("rotation");
   if (rawRot !== undefined) {
-    const stripped = rawRot.trim().replace(/deg$/i, "");
-    const rot = parseStrictFiniteNumber(stripped);
-    if (rot === null) {
-      return fail("VML_CORRUPT_GEOMETRY", `Invalid VML rotation value '${rawRot}'.`);
+    const trimmedRot = rawRot.trim();
+    if (/fd$/i.test(trimmedRot)) {
+      const rotFd = parseStrictFiniteNumber(trimmedRot.slice(0, -2));
+      if (rotFd === null) {
+        return fail("VML_CORRUPT_GEOMETRY", `Invalid VML fd rotation value '${rawRot}'.`);
+      }
+      rotationDeg = normalizeZero(rotFd / VML_ROTATION_FD_DIVISOR);
+    } else {
+      const stripped = trimmedRot.replace(/deg$/i, "");
+      const rot = parseStrictFiniteNumber(stripped);
+      if (rot === null) {
+        return fail("VML_CORRUPT_GEOMETRY", `Invalid VML rotation value '${rawRot}'.`);
+      }
+      rotationDeg = normalizeZero(rot);
     }
-    rotationDeg = rot;
   }
 
-  const rawRelH = style.get("mso-position-horizontal-relative") ?? DEFAULT_RELATIVE_FROM_H;
+  const rawRelH = (
+    style.get("mso-position-horizontal-relative") ?? DEFAULT_RELATIVE_FROM_H
+  ).toLowerCase();
   if (!isRelativeFromH(rawRelH)) {
     return fail("ANCHOR_ENUM_UNSUPPORTED", `Unsupported VML relativeFromH '${rawRelH}'.`);
   }
-  const rawRelV = style.get("mso-position-vertical-relative") ?? DEFAULT_RELATIVE_FROM_V;
+  const rawRelV = (
+    style.get("mso-position-vertical-relative") ?? DEFAULT_RELATIVE_FROM_V
+  ).toLowerCase();
   if (!isRelativeFromV(rawRelV)) {
     return fail("ANCHOR_ENUM_UNSUPPORTED", `Unsupported VML relativeFromV '${rawRelV}'.`);
   }
@@ -576,7 +622,7 @@ function normalizeVmlShape(
     behindDoc = zVal < 0;
   }
 
-  const textpathMatch = /<v:textpath\b([^>]*?)\/?>/i.exec(shapeBody);
+  const textpathMatch = /<v:textpath\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/i.exec(shapeBody);
   if (textpathMatch) {
     const text = readXmlAttr(textpathMatch[1] ?? "", "string");
     if (text === undefined || text.trim().length === 0) {
@@ -601,7 +647,7 @@ function normalizeVmlShape(
     return { ok: true, value: watermark };
   }
 
-  const imagedataMatch = /<v:imagedata\b([^>]*?)\/?>/i.exec(shapeBody);
+  const imagedataMatch = /<v:imagedata\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/i.exec(shapeBody);
   if (imagedataMatch) {
     const imgAttrs = imagedataMatch[1] ?? "";
     const imageRelId = readXmlAttr(imgAttrs, "r:id") ?? readXmlAttr(imgAttrs, "o:relid");
@@ -696,7 +742,16 @@ function normalizeDrawingMlAnchor(
   rawXml: string,
   options: NormalizeInboundOptions | undefined,
 ): AntiCorruptionResult<NormalizedInboundObject> {
-  const anchorMatch = /<wp:anchor\b([^>]*)>([\s\S]*?)<\/wp:anchor>/.exec(rawXml);
+  if (hasInvalidXmlNumericEntity(rawXml)) {
+    return fail(
+      "ANCHOR_GEOMETRY_INVALID",
+      "Inbound DrawingML anchor contains an out-of-range or surrogate numeric XML character reference.",
+    );
+  }
+
+  const anchorMatch = /<wp:anchor\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/wp:anchor>/.exec(
+    rawXml,
+  );
   if (!anchorMatch) {
     return fail("ANCHOR_GEOMETRY_INVALID", "Malformed <wp:anchor> element.");
   }
@@ -722,7 +777,7 @@ function normalizeDrawingMlAnchor(
   const behindAttr = readXmlAttr(anchorAttrs, "behindDoc");
   const behindDoc = behindAttr === "1" || behindAttr === "true";
 
-  const extentMatch = /<wp:extent\b([^>]*?)\/?>/.exec(anchorBody);
+  const extentMatch = /<wp:extent\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/.exec(anchorBody);
   if (!extentMatch) {
     return fail("ANCHOR_GEOMETRY_INVALID", "Missing required <wp:extent> element.");
   }
@@ -731,7 +786,9 @@ function normalizeDrawingMlAnchor(
   const cyRaw = parseAnchorNumericAttr(extentMatch[1] ?? "", "cy");
   if (!cyRaw.ok) return cyRaw;
 
-  const posHMatch = /<wp:positionH\b([^>]*)>([\s\S]*?)<\/wp:positionH>/.exec(anchorBody);
+  const posHMatch = /<wp:positionH\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/wp:positionH>/.exec(
+    anchorBody,
+  );
   if (!posHMatch) {
     return fail("ANCHOR_GEOMETRY_INVALID", "Missing required <wp:positionH> element.");
   }
@@ -755,7 +812,9 @@ function normalizeDrawingMlAnchor(
     return fail("ANCHOR_GEOMETRY_INVALID", "Missing <wp:posOffset> or <wp:align> in positionH.");
   }
 
-  const posVMatch = /<wp:positionV\b([^>]*)>([\s\S]*?)<\/wp:positionV>/.exec(anchorBody);
+  const posVMatch = /<wp:positionV\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/wp:positionV>/.exec(
+    anchorBody,
+  );
   if (!posVMatch) {
     return fail("ANCHOR_GEOMETRY_INVALID", "Missing required <wp:positionV> element.");
   }
@@ -788,7 +847,7 @@ function normalizeDrawingMlAnchor(
   }
   const wrapMode = wrapMatch[1];
 
-  const docPrMatch = /<wp:docPr\b([^>]*?)\/?>/.exec(anchorBody);
+  const docPrMatch = /<wp:docPr\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/.exec(anchorBody);
   let docPrId = DEFAULT_DOC_PR_ID;
   let docPrName = DEFAULT_DOC_PR_NAME;
   let docPrDescr: string | undefined;
@@ -802,7 +861,7 @@ function normalizeDrawingMlAnchor(
   }
 
   let rotationDeg = 0;
-  const xfrmMatch = /<a:xfrm\b([^>]*)>/.exec(anchorBody);
+  const xfrmMatch = /<a:xfrm\b((?:[^>"']|"[^"]*"|'[^']*')*)>/.exec(anchorBody);
   if (xfrmMatch) {
     const rawRot = readXmlAttr(xfrmMatch[1] ?? "", "rot");
     if (rawRot !== undefined) {
@@ -810,16 +869,16 @@ function normalizeDrawingMlAnchor(
       if (parsedRot === null) {
         return fail("ANCHOR_GEOMETRY_INVALID", `Invalid <a:xfrm rot="${rawRot}">.`);
       }
-      rotationDeg = parsedRot / ROTATION_UNITS_PER_DEGREE;
+      rotationDeg = normalizeZero(parsedRot / ROTATION_UNITS_PER_DEGREE);
     }
   }
 
-  const blipMatch = /<a:blip\b([^>]*?)\/?>/.exec(anchorBody);
+  const blipMatch = /<a:blip\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/.exec(anchorBody);
   const imageRelId = blipMatch
     ? (readXmlAttr(blipMatch[1] ?? "", "r:embed") ?? readXmlAttr(blipMatch[1] ?? "", "r:link"))
     : undefined;
 
-  const textMatch = /<a:t>([\s\S]*?)<\/a:t>/.exec(anchorBody);
+  const textMatch = /<a:t\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/a:t>/.exec(anchorBody);
   const watermarkText = textMatch ? unescapeXml(textMatch[1] ?? "") : undefined;
 
   const validated = validateWpAnchorInput({

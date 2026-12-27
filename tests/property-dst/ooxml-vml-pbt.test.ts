@@ -97,11 +97,15 @@ describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
     );
   });
 
-  it("Property 3: any negative distT/B/L/R is 100% rejected Fail-Closed", () => {
+  it("Property 3: any negative distT/B/L/R (including fractional [-1, 0)) is 100% rejected Fail-Closed", () => {
+    const arbNegDist = fc.oneof(
+      fc.integer({ min: -1_000_000, max: -1 }),
+      fc.double({ min: -1, max: -1e-6, noNaN: true }),
+    );
     fc.assert(
       fc.property(
         arbValidAnchorInput,
-        fc.integer({ min: -1_000_000, max: -1 }),
+        arbNegDist,
         fc.constantFrom<"distT" | "distB" | "distL" | "distR">("distT", "distB", "distL", "distR"),
         (valid, negDist, field) => {
           const res = buildWpAnchorXml({ ...valid, [field]: negDist });
@@ -111,7 +115,7 @@ describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
           }
         },
       ),
-      { numRuns: 150 },
+      { numRuns: 200 },
     );
   });
 

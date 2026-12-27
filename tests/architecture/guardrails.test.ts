@@ -177,18 +177,29 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
         [],
       );
 
+      // String literal injection
       appendToFile(
         tmpDir,
         "src/l3-commands/commands.ts",
-        'export const rogueAnchor = "<wp:anchor distT=\\"0\\"></wp:anchor>";',
+        'export const rogueAnchorStr = "<wp:anchor distT=\\"0\\"></wp:anchor>";',
       );
-      const violations = runArchAstGuard(tmpDir);
-      expect(
-        violations.some(
-          (v) =>
-            v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR" && v.file === "src/l3-commands/commands.ts",
-        ),
-      ).toBe(true);
+      // NoSubstitutionTemplateLiteral injection
+      appendToFile(
+        tmpDir,
+        "src/l3-commands/commands.ts",
+        'export const rogueAnchorNoSub = `<wp:anchor distT="0"></wp:anchor>`;',
+      );
+      // TemplateExpression injection
+      appendToFile(
+        tmpDir,
+        "src/l3-commands/commands.ts",
+        `${'export const rogueAnchorTpl = (x: number) => `<wp:anchor distT="$'}{x}"></wp:anchor>\`;`,
+      );
+      const violations = runArchAstGuard(tmpDir).filter(
+        (v) =>
+          v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR" && v.file === "src/l3-commands/commands.ts",
+      );
+      expect(violations.length).toBe(3);
     });
   });
 });
