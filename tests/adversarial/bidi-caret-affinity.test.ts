@@ -1,0 +1,262 @@
+import { describe, expect, it } from "vitest";
+import {
+  type BidiRawFragment,
+  buildVisualCaretStops,
+  classifyBidiCodePoint,
+  hitTestBidiFragments,
+  layoutLineVisualFragments,
+  queryBidiCaretX,
+  reorderVisualRuns,
+  resolveBaseDirection,
+  resolveBidiRuns,
+  stepVisualCaret,
+} from "../../src/l8-layout/bidi.ts";
+
+function measureSimple(text: string): number {
+  let w = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const cp = text.codePointAt(i)!;
+    if (cp > 0xffff) i += 1;
+    w += cp > 0x2e7f ? 15 : 8.5;
+  }
+  return Math.ceil(w);
+}
+
+describe("UAX #9 BiDi direction, split-caret affinity & hit-testing", () => {
+  it("classifies core Unicode BiDi ranges from spec/bidi-direction.json", () => {
+    expect(classifyBidiCodePoint(0x0041)).toBe("L"); // 'A'
+    expect(classifyBidiCodePoint(0x05d0)).toBe("R"); // Hebrew Alef
+    expect(classifyBidiCodePoint(0xfb1d)).toBe("R"); // Hebrew presentation form
+    expect(classifyBidiCodePoint(0x0633)).toBe("AL"); // Arabic Seen
+    expect(classifyBidiCodePoint(0x0031)).toBe("EN"); // ASCII '1'
+    expect(classifyBidiCodePoint(0x0661)).toBe("AN"); // Arabic-Indic '١'
+    expect(classifyBidiCodePoint(0x2066)).toBe("LRI");
+    expect(classifyBidiCodePoint(0x2067)).toBe("RLI");
+    expect(classifyBidiCodePoint(0x2068)).toBe("FSI");
+    expect(classifyBidiCodePoint(0x2069)).toBe("PDI");
+    expect(classifyBidiCodePoint(0x200e)).toBe("LRM");
+    expect(classifyBidiCodePoint(0x200f)).toBe("RLM");
+  });
+
+  it("keeps digits LTR (level 2) inside Arabic RTL sentence (level 1): 'السعر 123 ريال'", () => {
+    const sentence = "السعر 123 ريال";
+    expect(resolveBaseDirection(sentence, "auto")).toBe("rtl");
+
+    const runs = resolveBidiRuns(sentence, "rtl");
+    expect(runs.length).toBe(3);
+
+    expect(runs[0]).toMatchObject({
+      text: "السعر ",
+      level: 1,
+      direction: "rtl",
+      logicalStart: 0,
+      logicalEnd: 6,
+    });
+    expect(runs[1]).toMatchObject({
+      text: "123",
+      level: 2,
+      direction: "ltr",
+      logicalStart: 6,
+      logicalEnd: 9,
+    });
+    expect(runs[2]).toMatchObject({
+      text: " ريال",
+      level: 1,
+      direction: "rtl",
+      logicalStart: 9,
+      logicalEnd: 14,
+    });
+
+    const visual = reorderVisualRuns(runs);
+    expect(visual.map((r) => r.text)).toEqual([" ريال", "123", "السعر "]);
+    expect(visual.map((r) => r.level)).toEqual([1, 2, 1]);
+  });
+
+  it("resolves LTR + Hebrew/Arabic mixed sentences and reorders via UAX #9 L2", () => {
+    const mixed = "Hello שלום world";
+    const runs = resolveBidiRuns(mixed, "ltr");
+    expect(runs.map((r) => ({ text: r.text, level: r.level, dir: r.direction }))).toEqual([
+      { text: "Hello ", level: 0, dir: "ltr" },
+      { text: "שלום", level: 1, dir: "rtl" },
+      { text: " world", level: 0, dir: "ltr" },
+    ]);
+
+    const visual = reorderVisualRuns(runs);
+    expect(visual.map((r) => r.text)).toEqual(["Hello ", "שלום", " world"]);
+  });
+
+  it("resolves neutrals between same-direction runs vs opposing runs and respects isolates", () => {
+    // Space between Hebrew words stays RTL (level 1) in LTR base
+    const hebrewPair = resolveBidiRuns("שלום עולם", "ltr");
+    expect(hebrewPair.length).toBe(1);
+    expect(hebrewPair[0]?.level).toBe(1);
+    expect(hebrewPair[0]?.direction).toBe("rtl");
+
+    // Space between LTR and RTL in LTR base takes embedding direction (level 0 LTR)
+    const ltrThenRtl = resolveBidiRuns("ab גד", "ltr");
+    expect(ltrThenRtl.map((r) => ({ text: r.text, level: r.level }))).toEqual([
+      { text: "ab ", level: 0 },
+      { text: "גד", level: 1 },
+    ]);
+
+    // First-strong auto skips leading isolate block
+    const withIsolate = "\u2067שלום\u2069 Hello";
+    expect(resolveBaseDirection(withIsolate, "auto")).toBe("ltr");
+  });
+
+  it("disambiguates split-caret backward vs forward affinity at LTR/RTL boundaries", () => {
+    // Build a line where LTR "abc" is immediately followed by RTL "שלום" followed by LTR "xyz"
+    const text = "abcשלוםxyz";
+    const raw: BidiRawFragment[] = [
+      {
+        kind: "text",
+        text,
+        marks: [],
+        posFrom: 1,
+        posTo: 1 + text.length,
+        width: measureSimple(text),
+        isDynamicField: false,
+      },
+    ];
+
+    const visual = layoutLineVisualFragments(raw, 40, 400, "ltr");
+    expect(visual.map((f) => ({ text: f.text, level: f.bidiLevel, dir: f.direction }))).toEqual([
+      { text: "abc", level: 0, dir: "ltr" },
+      { text: "שלום", level: 1, dir: "rtl" },
+      { text: "xyz", level: 0, dir: "ltr" },
+    ]);
+
+    const boundaryPos = 1 + 3; // between "abc" (pos 1..4) and "שלום" (pos 4..8)
+    const xBackward = queryBidiCaretX(visual, 1, 40, 400, "ltr", boundaryPos, "backward");
+    const xForward = queryBidiCaretX(visual, 1, 40, 400, "ltr", boundaryPos, "forward");
+
+    // Trailing edge of LTR "abc" is on the LEFT of "שלום";
+    // Leading edge of RTL "שלום" is on the RIGHT of "שלום"!
+    expect(xBackward).toBe(visual[0]!.x + visual[0]!.width);
+    expect(xForward).toBe(visual[1]!.x + visual[1]!.width);
+    expect(xForward).toBeGreaterThan(xBackward);
+
+    // Interior of RTL fragment "שלום" moves strictly right-to-left
+    const xStartRtl = queryBidiCaretX(visual, 1, 40, 400, "ltr", 5, "forward");
+    const xMidRtl = queryBidiCaretX(visual, 1, 40, 400, "ltr", 6, "forward");
+    const xEndRtl = queryBidiCaretX(visual, 1, 40, 400, "ltr", 7, "forward");
+    expect(xStartRtl).toBeGreaterThan(xMidRtl);
+    expect(xMidRtl).toBeGreaterThan(xEndRtl);
+  });
+
+  it("right-aligns RTL base lines and snaps dynamic {PAGE} field inside RTL to posFrom (ADR-06)", () => {
+    const prefix = "صفحة ";
+    const suffix = " من";
+    const fieldWidth = 28;
+    const lineStartX = 50;
+    const lineWidth = 400;
+
+    const raw: BidiRawFragment[] = [
+      {
+        kind: "text",
+        text: prefix,
+        marks: [],
+        posFrom: 1,
+        posTo: 1 + prefix.length,
+        width: measureSimple(prefix),
+        isDynamicField: false,
+      },
+      {
+        kind: "page_number",
+        text: "3",
+        marks: [],
+        posFrom: 1 + prefix.length,
+        posTo: 1 + prefix.length + 1,
+        width: fieldWidth,
+        isDynamicField: true,
+      },
+      {
+        kind: "text",
+        text: suffix,
+        marks: [],
+        posFrom: 1 + prefix.length + 1,
+        posTo: 1 + prefix.length + 1 + suffix.length,
+        width: measureSimple(suffix),
+        isDynamicField: false,
+      },
+    ];
+
+    const visual = layoutLineVisualFragments(raw, lineStartX, lineWidth, "rtl");
+    const totalWidth = raw.reduce((s, r) => s + r.width, 0);
+
+    // RTL base line aligns to right edge: lineStartX + lineWidth - totalWidth
+    expect(visual[0]!.x).toBe(lineStartX + lineWidth - totalWidth);
+    expect(visual[visual.length - 1]!.x + visual[visual.length - 1]!.width).toBe(
+      lineStartX + lineWidth,
+    );
+
+    const fieldFrag = visual.find((f) => f.isDynamicField)!;
+    expect(fieldFrag).toBeDefined();
+    expect(fieldFrag.bidiLevel).toBe(1);
+
+    // Clicking anywhere inside {PAGE} snaps strictly to posFrom (ADR-06)
+    const hitLeft = hitTestBidiFragments(visual, 1, lineStartX, fieldFrag.x + 2);
+    const hitCenter = hitTestBidiFragments(
+      visual,
+      1,
+      lineStartX,
+      fieldFrag.x + fieldFrag.width / 2,
+    );
+    const hitRight = hitTestBidiFragments(visual, 1, lineStartX, fieldFrag.x + fieldFrag.width - 2);
+    for (const hit of [hitLeft, hitCenter, hitRight]) {
+      expect(hit.pos).toBe(fieldFrag.posFrom);
+      expect(hit.hitDynamicField).toBe(true);
+    }
+
+    // Clicking near right edge of RTL prefix hits lower logical offset (near posFrom),
+    // clicking near left edge hits higher logical offset (near posTo).
+    const rtlPrefix = visual.find((f) => f.text === prefix)!;
+    const hitNearRight = hitTestBidiFragments(
+      visual,
+      1,
+      lineStartX,
+      rtlPrefix.x + rtlPrefix.width - 2,
+    );
+    const hitNearLeft = hitTestBidiFragments(visual, 1, lineStartX, rtlPrefix.x + 2);
+    expect(hitNearRight.pos).toBe(rtlPrefix.posFrom);
+    expect(hitNearLeft.pos).toBe(rtlPrefix.posTo);
+  });
+
+  it("sweeps visual caret left-to-right and right-to-left cleanly across mixed LTR/RTL/digits", () => {
+    const text = "السعر 123 ريال";
+    const raw: BidiRawFragment[] = [
+      {
+        kind: "text",
+        text,
+        marks: [],
+        posFrom: 0,
+        posTo: text.length,
+        width: measureSimple(text),
+        isDynamicField: false,
+      },
+    ];
+    const visual = layoutLineVisualFragments(raw, 0, 500, "rtl");
+    const stops = buildVisualCaretStops(visual, 0);
+    expect(stops.length).toBeGreaterThan(text.length);
+
+    // Forward sweep from leftmost stop
+    const forwardVisited = [stops[0]!];
+    for (let i = 0; i < stops.length * 2; i += 1) {
+      const cur = forwardVisited[forwardVisited.length - 1]!;
+      const next = stepVisualCaret(visual, 0, cur.pos, cur.affinity, "right");
+      if (next.pos === cur.pos && next.affinity === cur.affinity) break;
+      forwardVisited.push(next);
+    }
+    expect(forwardVisited).toEqual(stops);
+
+    // Reverse sweep from rightmost stop is exact inverse
+    const backwardVisited = [forwardVisited[forwardVisited.length - 1]!];
+    for (let i = 0; i < stops.length * 2; i += 1) {
+      const cur = backwardVisited[backwardVisited.length - 1]!;
+      const prev = stepVisualCaret(visual, 0, cur.pos, cur.affinity, "left");
+      if (prev.pos === cur.pos && prev.affinity === cur.affinity) break;
+      backwardVisited.push(prev);
+    }
+    expect([...backwardVisited].reverse()).toEqual(forwardVisited);
+  });
+});
