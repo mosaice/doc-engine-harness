@@ -1,0 +1,114 @@
+/** @type {import('dependency-cruiser').IConfiguration} */
+module.exports = {
+  forbidden: [
+    {
+      name: "no-circular",
+      severity: "error",
+      comment: "All modules must form a strict Directed Acyclic Graph (DAG).",
+      from: {},
+      to: { circular: true }
+    },
+    {
+      name: "no-src-to-outer-harness",
+      severity: "error",
+      comment: "Kernel layers (src/) must never import workbench, tests, or scripts.",
+      from: { path: "^src/" },
+      to: { path: "^(workbench|tests|scripts)/" }
+    },
+    {
+      name: "kernel-no-node-builtins",
+      severity: "error",
+      comment: "All kernel layers (src/l0..l9) must stay 100% pure ECMAScript (portable to Web Workers, QuickJS/NSH, or SSR).",
+      from: { path: "^src/" },
+      to: { dependencyTypes: ["core"] }
+    },
+    {
+      name: "no-runtime-npm-deps-in-kernel",
+      severity: "error",
+      comment: "Kernel src/ has zero third-party runtime dependencies.",
+      from: { path: "^src/" },
+      to: { dependencyTypes: ["npm", "npm-dev", "npm-optional", "npm-peer"] }
+    },
+    {
+      name: "l0-model-isolation",
+      severity: "error",
+      comment: "l0-model is the zero-dependency schema/tree/token bedrock; may only import l0-model and spec/.",
+      from: { path: "^src/l0-model/" },
+      to: { pathNot: "^(src/l0-model/|spec/)" }
+    },
+    {
+      name: "l5-step-hourglass-waist",
+      severity: "error",
+      comment: "l5-step is the narrow algebraic waist; depends ONLY on l0-model and spec/ (never Selection, Commands, or Layout).",
+      from: { path: "^src/l5-step/" },
+      to: { pathNot: "^(src/l5-step/|src/l0-model/|spec/)" }
+    },
+    {
+      name: "l2-selection-deps",
+      severity: "error",
+      comment: "l2-selection depends only on l0-model, l5-step, and spec/ (never Layout or Commands).",
+      from: { path: "^src/l2-selection/" },
+      to: { pathNot: "^(src/l2-selection/|src/l0-model/|src/l5-step/|spec/)" }
+    },
+    {
+      name: "l6-history-no-business-rules",
+      severity: "error",
+      comment: "l6-history is physically disconnected from l3-commands and l4-arbitration so Undo/Redo can never re-trigger local business settlement.",
+      from: { path: "^src/l6-history/" },
+      to: { pathNot: "^(src/l6-history/|src/l0-model/|src/l2-selection/|src/l5-step/|spec/)" }
+    },
+    {
+      name: "l7-collab-no-business-rules",
+      severity: "error",
+      comment: "l7-collab is physically disconnected from l3-commands and l4-arbitration so remote OT replay never triggers local admission/seal.",
+      from: { path: "^src/l7-collab/" },
+      to: { pathNot: "^(src/l7-collab/|src/l0-model/|src/l2-selection/|src/l5-step/|spec/)" }
+    },
+    {
+      name: "l4-arbitration-deps",
+      severity: "error",
+      comment: "l4-arbitration settles constraints over l0-model, l2-selection, l5-step, and spec/.",
+      from: { path: "^src/l4-arbitration/" },
+      to: { pathNot: "^(src/l4-arbitration/|src/l0-model/|src/l2-selection/|src/l5-step/|spec/)" }
+    },
+    {
+      name: "l3-commands-deps",
+      severity: "error",
+      comment: "l3-commands orchestrates intents over l4-arbitration, l2-selection, l5-step, l0-model, and spec/ (never Layout or View).",
+      from: { path: "^src/l3-commands/" },
+      to: { pathNot: "^(src/l3-commands/|src/l4-arbitration/|src/l2-selection/|src/l5-step/|src/l0-model/|spec/)" }
+    },
+    {
+      name: "l8-layout-dual-tree-isolation",
+      severity: "error",
+      comment: "l8-layout is a pure read-only dual-tree projection over l0-model, l5-step (Mapping), and spec/.",
+      from: { path: "^src/l8-layout/" },
+      to: { pathNot: "^(src/l8-layout/|src/l0-model/|src/l5-step/|spec/)" }
+    },
+    {
+      name: "l9-view-no-model-or-rule-usurpation",
+      severity: "error",
+      comment: "l9-view may ONLY consume l8-layout geometry, l3-commands/contracts (CommandStateSnapshot), and spec/commands-and-denials.json. Direct access to l0-model, l2-selection, l4-arbitration, or l5-step is forbidden.",
+      from: { path: "^src/l9-view/" },
+      to: {
+        pathNot: "^(src/l9-view/|src/l8-layout/|src/l3-commands/contracts\\.ts$|spec/commands-and-denials\\.json$)"
+      }
+    },
+    {
+      name: "l1-input-outer-shell-deps",
+      severity: "error",
+      comment: "l1-input is the outer ingress & coordinator shell over src/ and spec/ only.",
+      from: { path: "^src/l1-input/" },
+      to: { pathNot: "^(src/|spec/)" }
+    }
+  ],
+  options: {
+    doNotFollow: {
+      path: "node_modules"
+    },
+    tsPreCompilationDeps: true,
+    tsConfig: {
+      fileName: "tsconfig.json"
+    }
+  }
+};

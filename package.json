@@ -1,0 +1,37 @@
+{
+  "name": "doc-engine-harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Harness-first Word-grade document engine architectural foundation (9-layer runtime pipeline x acyclic hourglass compile-time DAG)",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src tests scripts workbench spec",
+    "format": "biome format --write src tests scripts workbench spec",
+    "arch:deps": "depcruise src scripts workbench --config .dependency-cruiser.cjs",
+    "arch:ast": "node scripts/arch-ast-guard.ts",
+    "arch": "pnpm run arch:deps && pnpm run arch:ast",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit tests/adversarial",
+    "test:arch": "vitest run tests/architecture",
+    "test:dst": "vitest run tests/property-dst",
+    "mutate": "stryker run",
+    "gate:fast": "node scripts/gate.ts --force fast",
+    "gate": "node scripts/gate.ts",
+    "gate:deep": "node scripts/gate.ts --force deep",
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@stryker-mutator/core": "^10.2.0",
+    "@stryker-mutator/typescript-checker": "^10.2.0",
+    "@stryker-mutator/vitest-runner": "^10.2.0",
+    "@types/node": "^26.6.12",
+    "dependency-cruiser": "^18.9.1",
+    "fast-check": "^5.0.1",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

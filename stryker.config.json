@@ -1,0 +1,24 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "plugins": [
+    "@stryker-mutator/vitest-runner",
+    "@stryker-mutator/typescript-checker"
+  ],
+  "testRunner": "vitest",
+  "checkers": ["typescript"],
+  "tsconfigFile": "tsconfig.json",
+  "mutate": [
+    "src/l5-step/step-map.ts",
+    "src/l4-arbitration/admission.ts",
+    "src/l4-arbitration/seal.ts",
+    "src/l2-selection/encoding.ts",
+    "src/l1-input/format-painter.ts"
+  ],
+  "reporters": ["clear-text"],
+  "thresholds": {
+    "high": 80,
+    "low": 70,
+    "break": 65
+  },
+  "concurrency": 4
+}

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DocEngine Harness — L1-L9 Architecture Inspector Workbench</title>
+    <link rel="stylesheet" href="/workbench/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="badge">HARNESS FOUNDATION</span>
+        <h1>DocEngine L1–L9 Architecture Inspector</h1>
+      </div>
+      <div id="scenario-bar" class="scenario-bar"></div>
+    </header>
+
+    <section id="toolbar-strip" class="toolbar-strip" aria-label="Projected L9 Toolbar"></section>
+
+    <div id="toast-banner" class="toast-banner hidden"></div>
+
+    <main class="workspace-grid">
+      <section class="canvas-pane">
+        <div class="pane-header">
+          <span>L8 PageBox + L9 PageViewPlacement Canvas (Click to Hit-Test / Type directly)</span>
+          <span id="caret-readout" class="mono-pill"></span>
+        </div>
+        <div class="canvas-scroll">
+          <canvas id="doc-canvas"></canvas>
+        </div>
+      </section>
+
+      <aside class="inspector-pane">
+        <div class="card">
+          <h2>L8 / L9 Dual-Tree &amp; Early-Exit Telemetry</h2>
+          <div id="telemetry-layout" class="kv-grid"></div>
+          <div id="page-reuse-pills" class="pill-row"></div>
+        </div>
+
+        <div class="card">
+          <h2>L2 Selection Gate · L0 Annotations · L6/L7 Collab</h2>
+          <div id="telemetry-state" class="mono-block"></div>
+        </div>
+
+        <div class="card">
+          <h2>L3 → L9 CommandStateSnapshot (Display === Execute)</h2>
+          <div id="telemetry-commands" class="cmd-table-wrap"></div>
+        </div>
+
+        <div class="card">
+          <h2>L5 Hourglass Step &amp; StepMap Audit Stream</h2>
+          <div id="telemetry-traces" class="trace-list"></div>
+        </div>
+      </aside>
+    </main>
+
+    <script type="module" src="/workbench/main.ts"></script>
+  </body>
+</html>

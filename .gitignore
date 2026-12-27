@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.stryker-tmp/
+reports/
+.divergence/
+index.scip
+*.tsbuildinfo
+.DS_Store

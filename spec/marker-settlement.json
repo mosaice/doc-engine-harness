@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "bookmark": {
+    "nonEmptyRangeFullyCovered": "remove",
+    "nonEmptyRangePartiallyCovered": "shrink_to_boundary",
+    "pointStrictlyInsideRemovedRange": "remove",
+    "pointAtDocStartWhenStartRemoved": "remove",
+    "pointAtInteriorBoundaryTouchingRemovedRange": "retain",
+    "defaultStartAssoc": -1,
+    "defaultEndAssoc": -1,
+    "findReplaceWholeRangeExpand": false
+  },
+  "comment": {
+    "survivalCriterion": "comment_ref_token_survives_in_doc",
+    "whenRefSurvivesAndRangeCovered": "collapse_to_ref_or_boundary",
+    "defaultStartAssoc": -1,
+    "defaultEndAssoc": -1
+  },
+  "containerClearSequence": [
+    "update_container_attrs",
+    "insert_fresh_empty_paragraph_slot",
+    "relocate_surviving_annotations_to_fresh_slot",
+    "remove_old_children"
+  ]
+}

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+if [ "${SKIP_HOOKS:-0}" = "1" ]; then
+  echo "pre-commit: SKIP_HOOKS=1 set, bypassing (must be explained in PR)." >&2
+  exit 0
+fi
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+node scripts/gate.ts --force fast

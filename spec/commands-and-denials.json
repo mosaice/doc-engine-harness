@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "commands": {
+    "insert_text": {
+      "owner": "l3-commands/text-editing",
+      "operationCategory": "input",
+      "effect": "document_mutation",
+      "historyCoalesce": true,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": true,
+      "label": "Insert Text"
+    },
+    "enter_key": {
+      "owner": "l3-commands/enter-chain",
+      "operationCategory": "replacement",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": true,
+      "label": "Split Paragraph / Enter"
+    },
+    "delete_backward": {
+      "owner": "l3-commands/removal-routing",
+      "operationCategory": "removal",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Backspace"
+    },
+    "delete_forward": {
+      "owner": "l3-commands/removal-routing",
+      "operationCategory": "removal",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Delete"
+    },
+    "toggle_bold": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Bold"
+    },
+    "insert_section_break": {
+      "owner": "l3-commands/section-commands",
+      "operationCategory": "structural",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": true,
+      "blockedOnForwardMixedTable": false,
+      "label": "Insert Section Break"
+    },
+    "set_section_orientation": {
+      "owner": "l3-commands/section-commands",
+      "operationCategory": "structural",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": true,
+      "blockedOnForwardMixedTable": false,
+      "label": "Toggle Landscape/Portrait"
+    },
+    "insert_page_number": {
+      "owner": "l3-commands/field-commands",
+      "operationCategory": "input",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": true,
+      "label": "Insert Page Number"
+    },
+    "delete_table_row": {
+      "owner": "l3-commands/table-commands",
+      "operationCategory": "structural",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": true,
+      "blockedOnForwardMixedTable": false,
+      "label": "Delete Table Row"
+    },
+    "clear_table_cells": {
+      "owner": "l3-commands/table-commands",
+      "operationCategory": "removal",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Clear Selected Cells"
+    }
+  },
+  "denialCodes": {
+    "READ_ONLY_DOCUMENT": {
+      "category": "permission",
+      "messageZh": "当前文档处于只读模式，无法修改内容。",
+      "messageEn": "Document is in read-only mode."
+    },
+    "REVISION_STRUCTURAL_UNSUPPORTED": {
+      "category": "capability",
+      "messageZh": "修订模式下暂不支持分节、跨表结构或图形删除操作。",
+      "messageEn": "Structural or section modification is not supported while Track Changes is active."
+    },
+    "SECTION_BREAK_INSIDE_TABLE_FORBIDDEN": {
+      "category": "context",
+      "messageZh": "表格单元格内部禁止插入断开页面结构的分节符。",
+      "messageEn": "Section breaks cannot be inserted inside a table cell."
+    },
+    "DYNAMIC_FIELD_INTERIOR_PROTECTED": {
+      "category": "context",
+      "messageZh": "动态排版计算域内部不可直接写入字符。",
+      "messageEn": "Cannot type directly inside a layout-computed field."
+    },
+    "MIXED_FORWARD_TABLE_ROW_REJECTED": {
+      "category": "context",
+      "messageZh": "从正文段首正向跨入表格部分行的混合选区不支持直接键入或回车。",
+      "messageEn": "Typing or Enter is rejected on forward paragraph-to-partial-table selections."
+    },
+    "NO_TABLE_IN_CONTEXT": {
+      "category": "target",
+      "messageZh": "当前光标不在表格内，无法执行表格行或单元格操作。",
+      "messageEn": "Selection is not inside a table."
+    },
+    "CLIPBOARD_PAYLOAD_CORRUPT": {
+      "category": "ingress",
+      "messageZh": "剪贴板载荷损坏且无可用 HTML/纯文本回退载体。",
+      "messageEn": "Clipboard payload is corrupt with no usable fallback."
+    },
+    "RESOURCE_TOO_LARGE_20MB": {
+      "category": "ingress",
+      "messageZh": "媒体资源超过 20MB 统一体积上限。",
+      "messageEn": "Media resource exceeds the 20MB unified limit."
+    },
+    "RESOURCE_MAGIC_MIME_UNSUPPORTED": {
+      "category": "ingress",
+      "messageZh": "文件头魔数无法识别或当前宿主不支持该媒体格式。",
+      "messageEn": "Unrecognized file magic signature or unsupported media format."
+    },
+    "SEAL_INVARIANT_NON_CONVERGENT": {
+      "category": "internal",
+      "messageZh": "事务收尾结构结算未收敛，已整笔回滚保护文档一致性。",
+      "messageEn": "Transaction seal failed to converge; rolled back atomically."
+    }
+  }
+}
