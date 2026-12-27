@@ -33,6 +33,8 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | Dual-tree `BreakToken` pagination, early-exit `===`, field `hitTest` | `src/l8-layout/` |
 | `PageViewPlacement` whitespace crop, `paintFormOf`, read-only toolbar VM | `src/l9-view/` |
 | Pointer/IME/Clipboard staging pipeline & Format-Painter statechart | `src/l1-input/` |
+| OOXML `wp:anchor` & legacy VML/watermark anti-corruption | `spec/ooxml-vml-anticorruption.json` -> `src/l1-input/ooxml-vml-anticorruption.ts` |
+| 6-category cross-doc dependency reconciliation | `spec/dependency-reconciliation.json` -> `src/l1-input/dependency-reconciliation.ts` |
 
 ## Hard Prohibitions (Enforced by Compiler & `pnpm gate`)
 

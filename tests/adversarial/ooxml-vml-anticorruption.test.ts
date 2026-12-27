@@ -6,6 +6,11 @@ import {
   createText,
 } from "../../src/l0-model/index.ts";
 import {
+  buildWpAnchorXml as barrelBuildWpAnchorXml,
+  normalizeInboundFloatingOrWatermark as barrelNormalizeInbound,
+  reconcileInboundDependencies as barrelReconcileDeps,
+} from "../../src/l1-input/index.ts";
+import {
   buildWpAnchorXml,
   EMU_PER_POINT,
   MAX_EXTENT_EMU,
@@ -450,6 +455,12 @@ describe("OOXML/VML Anti-Corruption & Sole wp:anchor Constructor (Domain 07 & 08
       if (dmlRes.ok && dmlRes.value.kind === "watermark") {
         expect(dmlRes.value.text).toBe("CONFIDENTIAL");
       }
+    });
+
+    it("re-exports anti-corruption and dependency reconciliation APIs cleanly from src/l1-input/index.ts", () => {
+      expect(barrelBuildWpAnchorXml).toBe(buildWpAnchorXml);
+      expect(barrelNormalizeInbound).toBe(normalizeInboundFloatingOrWatermark);
+      expect(typeof barrelReconcileDeps).toBe("function");
     });
   });
 });
