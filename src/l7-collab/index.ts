@@ -81,6 +81,27 @@ export function getSendableSteps(collab: CollabClientState): SendableBatch | nul
   };
 }
 
+/**
+ * Retags unconfirmed L7 steps carrying `prevEntryId` to `nextEntryId` when L6 history
+ * coalesces consecutive edits and advances the merged item's `entryId`.
+ */
+export function retagUnconfirmedHistoryEntryId(
+  collab: CollabClientState,
+  prevEntryId: number,
+  nextEntryId: number,
+): CollabClientState {
+  if (prevEntryId === nextEntryId || collab.unconfirmed.length === 0) return collab;
+  let changed = false;
+  const nextUnconfirmed = collab.unconfirmed.map((u) => {
+    if (u.historyEntryId === prevEntryId) {
+      changed = true;
+      return { ...u, historyEntryId: nextEntryId };
+    }
+    return u;
+  });
+  return changed ? { ...collab, unconfirmed: nextUnconfirmed } : collab;
+}
+
 export interface RebasedHistoryStepGroup {
   readonly forwardSteps: readonly Step[];
   readonly inverseSteps: readonly Step[];
@@ -155,6 +176,55 @@ export function receiveAuthoritativeSteps(
       rebasedHistoryIdsInvolved: emptySet,
       rebasedByHistoryId: emptyMap,
       droppedConflictSteps: 0,
+    };
+  }
+
+  // Split mixed batches into contiguous own-ack vs remote runs so that:
+  // (a) leading own acks confirm before remote rebasing (no bogus order swap), and
+  // (b) remote steps rebase & prune conflicting local unconfirmed steps BEFORE subsequent own acks!
+  const firstIsOwn = fresh[0]!.clientId === collab.clientId;
+  let splitIdx = 1;
+  while (
+    splitIdx < fresh.length &&
+    (fresh[splitIdx]!.clientId === collab.clientId) === firstIsOwn
+  ) {
+    splitIdx += 1;
+  }
+  if (splitIdx < fresh.length) {
+    const firstRes = receiveAuthoritativeSteps(
+      collab,
+      currentState,
+      currentSelection,
+      fresh.slice(0, splitIdx),
+    );
+    const restRes = receiveAuthoritativeSteps(
+      firstRes.collab,
+      { doc: firstRes.doc, annotations: firstRes.annotations },
+      firstRes.selection,
+      fresh.slice(splitIdx),
+    );
+    const mergedIds = new Set<number>([
+      ...firstRes.rebasedHistoryIdsInvolved,
+      ...restRes.rebasedHistoryIdsInvolved,
+    ]);
+    const mergedById = new Map<number, RebasedHistoryStepGroup>(firstRes.rebasedByHistoryId);
+    for (const [k, v] of restRes.rebasedByHistoryId) {
+      mergedById.set(k, v);
+    }
+    return {
+      collab: restRes.collab,
+      doc: restRes.doc,
+      annotations: restRes.annotations,
+      selection: restRes.selection,
+      remoteOnlyMappingAtBase: firstRes.remoteOnlyMappingAtBase.appendMapping(
+        restRes.remoteOnlyMappingAtBase,
+      ),
+      netMappingFromPreviousLocal: firstRes.netMappingFromPreviousLocal.appendMapping(
+        restRes.netMappingFromPreviousLocal,
+      ),
+      rebasedHistoryIdsInvolved: mergedIds,
+      rebasedByHistoryId: mergedById,
+      droppedConflictSteps: firstRes.droppedConflictSteps + restRes.droppedConflictSteps,
     };
   }
 
