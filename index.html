@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DocEngine Harness — L1-L9 Architecture Inspector Workbench</title>
+    <title>DocEngine Harness — L1-L9 Dual-Client Architecture Inspector Workbench</title>
     <link rel="stylesheet" href="/workbench/styles.css" />
   </head>
   <body>
@@ -17,20 +17,77 @@
 
     <section id="toolbar-strip" class="toolbar-strip" aria-label="Projected L9 Toolbar"></section>
 
+    <div id="time-travel-banner" class="time-travel-banner hidden">
+      <span id="time-travel-banner-text"></span>
+      <button id="time-travel-resume-btn" class="resume-btn">Resume Live</button>
+    </div>
+
     <div id="toast-banner" class="toast-banner hidden"></div>
 
     <main class="workspace-grid">
       <section class="canvas-pane">
         <div class="pane-header">
-          <span>L8 PageBox + L9 PageViewPlacement Canvas (Click to Hit-Test / Type directly)</span>
+          <div class="pane-title-group">
+            <span>L8 PageBox + L9 Placement Canvas (Click: Hit-Test · Double-Click Margin: Header/Footer Subflow)</span>
+            <span id="subflow-badge" class="mono-pill hidden"></span>
+          </div>
           <span id="caret-readout" class="mono-pill"></span>
         </div>
-        <div class="canvas-scroll">
-          <canvas id="doc-canvas"></canvas>
+
+        <div id="timeline-bar" class="timeline-bar">
+          <span class="timeline-label">L6 Step Time-Travel</span>
+          <button id="timeline-prev-btn" title="Previous Step Frame">◀</button>
+          <input id="timeline-slider" type="range" min="0" max="0" value="0" />
+          <button id="timeline-next-btn" title="Next Step Frame">▶</button>
+          <span id="timeline-readout" class="mono-pill">Frame 0 / 0 (Live)</span>
+          <button id="timeline-live-btn" class="resume-btn hidden">Resume Live</button>
+        </div>
+
+        <div id="canvas-stage" class="canvas-stage single-view">
+          <div id="client-pane-a" class="client-canvas-card active-client">
+            <div class="client-canvas-header">
+              <div class="client-title">
+                <span class="client-dot dot-a"></span>
+                <strong>Client A</strong>
+                <span id="client-a-meta" class="mono-pill"></span>
+              </div>
+              <button id="focus-client-a-btn" class="mini-btn">Focus A</button>
+            </div>
+            <div class="canvas-scroll">
+              <canvas id="doc-canvas-a"></canvas>
+            </div>
+          </div>
+
+          <div id="client-pane-b" class="client-canvas-card hidden">
+            <div class="client-canvas-header">
+              <div class="client-title">
+                <span class="client-dot dot-b"></span>
+                <strong>Client B</strong>
+                <span id="client-b-meta" class="mono-pill"></span>
+              </div>
+              <button id="focus-client-b-btn" class="mini-btn">Focus B</button>
+            </div>
+            <div class="canvas-scroll">
+              <canvas id="doc-canvas-b"></canvas>
+            </div>
+          </div>
         </div>
       </section>
 
       <aside class="inspector-pane">
+        <div class="card">
+          <div class="card-head-row">
+            <h2>L7 Dual-Client Network Flight Queue</h2>
+            <span id="convergence-pill" class="convergence-pill converged">CONVERGED</span>
+          </div>
+          <div id="network-controls" class="network-controls"></div>
+        </div>
+
+        <div class="card">
+          <h2>Header/Footer Subflow Session (OOXML linkToPrevious)</h2>
+          <div id="subflow-controls" class="subflow-controls"></div>
+        </div>
+
         <div class="card">
           <h2>L8 / L9 Dual-Tree &amp; Early-Exit Telemetry</h2>
           <div id="telemetry-layout" class="kv-grid"></div>
