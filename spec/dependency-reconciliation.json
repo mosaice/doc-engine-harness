@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "categories": {
+    "style": {
+      "idType": "string",
+      "collisionPolicy": "reuse_when_structurally_equal_else_remap",
+      "orphanDefinitionPolicy": "prune_unreferenced_definition",
+      "danglingReferencePolicy": "reject_dangling_inline_reference",
+      "requiresPairedBodyAndRef": false,
+      "cascadesInternalReferences": true,
+      "idPrefix": "style"
+    },
+    "numbering": {
+      "idType": "positive_integer",
+      "collisionPolicy": "isolate_or_remap_on_collision",
+      "orphanDefinitionPolicy": "prune_unreferenced_definition",
+      "danglingReferencePolicy": "reject_dangling_inline_reference",
+      "requiresPairedBodyAndRef": false,
+      "cascadesInternalReferences": false,
+      "idPrefix": "num"
+    },
+    "footnote": {
+      "idType": "string",
+      "collisionPolicy": "remap_and_require_paired_body_and_ref",
+      "orphanDefinitionPolicy": "prune_unreferenced_definition",
+      "danglingReferencePolicy": "reject_dangling_inline_reference",
+      "requiresPairedBodyAndRef": true,
+      "cascadesInternalReferences": false,
+      "idPrefix": "fn"
+    },
+    "endnote": {
+      "idType": "string",
+      "collisionPolicy": "remap_and_require_paired_body_and_ref",
+      "orphanDefinitionPolicy": "prune_unreferenced_definition",
+      "danglingReferencePolicy": "reject_dangling_inline_reference",
+      "requiresPairedBodyAndRef": true,
+      "cascadesInternalReferences": false,
+      "idPrefix": "en"
+    },
+    "comment": {
+      "idType": "string",
+      "collisionPolicy": "remap_and_require_paired_body_and_ref",
+      "orphanDefinitionPolicy": "prune_unreferenced_definition",
+      "danglingReferencePolicy": "reject_dangling_inline_reference",
+      "requiresPairedBodyAndRef": true,
+      "cascadesInternalReferences": false,
+      "idPrefix": "cmt"
+    },
+    "bookmark": {
+      "idType": "string",
+      "collisionPolicy": "remap_on_id_collision",
+      "orphanDefinitionPolicy": "prune_unreferenced_definition",
+      "danglingReferencePolicy": "reject_dangling_inline_reference",
+      "requiresPairedBodyAndRef": false,
+      "cascadesInternalReferences": false,
+      "idPrefix": "bm"
+    }
+  },
+  "errorCodes": {
+    "DANGLING_STYLE_REFERENCE": {
+      "category": "style",
+      "failClosed": true,
+      "messageZh": "粘贴片段引用了缺失或未定义的样式 ID。",
+      "messageEn": "Inbound fragment references a missing or undefined style ID."
+    },
+    "STYLE_CYCLE_DETECTED": {
+      "category": "style",
+      "failClosed": true,
+      "messageZh": "粘贴片段样式继承链（basedOn）存在循环引用。",
+      "messageEn": "Cyclic basedOn inheritance chain detected in inbound styles."
+    },
+    "INVALID_NUMBERING_ID": {
+      "category": "numbering",
+      "failClosed": true,
+      "messageZh": "粘贴片段包含非法的编号列表 ID（必须为正整数）。",
+      "messageEn": "Inbound fragment contains an invalid numbering listNumId (must be a positive integer)."
+    },
+    "DANGLING_NUMBERING_REFERENCE": {
+      "category": "numbering",
+      "failClosed": true,
+      "messageZh": "粘贴片段段落引用了缺失的编号列表定义。",
+      "messageEn": "Inbound paragraph references a missing numbering definition."
+    },
+    "DANGLING_NOTE_REFERENCE": {
+      "category": "footnote",
+      "failClosed": true,
+      "messageZh": "粘贴片段包含指向缺失脚注或尾注正文的悬空行内引用。",
+      "messageEn": "Inbound fragment contains a dangling inline footnote or endnote reference with no body definition."
+    },
+    "DANGLING_COMMENT_REFERENCE": {
+      "category": "comment",
+      "failClosed": true,
+      "messageZh": "粘贴片段包含缺失批注正文载荷的悬空批注引用。",
+      "messageEn": "Inbound fragment contains a dangling comment reference with no paired comment annotation payload."
+    },
+    "INVALID_BOOKMARK_RANGE": {
+      "category": "bookmark",
+      "failClosed": true,
+      "messageZh": "粘贴片段书签相对偏移非法（必须满足 0 <= start <= end）。",
+      "messageEn": "Inbound bookmark has invalid relative offsets (must satisfy 0 <= start <= end)."
+    },
+    "DUPLICATE_INBOUND_DEFINITION_ID": {
+      "category": "all",
+      "failClosed": true,
+      "messageZh": "粘贴片段同一依赖类别内存在重复的源定义 ID。",
+      "messageEn": "Inbound dependency manifest contains duplicate source definition IDs within the same category."
+    },
+    "BIDIRECTIONAL_ACCOUNTING_VIOLATION": {
+      "category": "all",
+      "failClosed": true,
+      "messageZh": "依赖双边对账校验失败：源引用与目标映射存在缺失、重复或宿主冲突。",
+      "messageEn": "Bidirectional dependency reconciliation accounting invariant violated."
+    }
+  }
+}
