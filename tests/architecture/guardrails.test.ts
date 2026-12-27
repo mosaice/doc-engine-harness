@@ -169,4 +169,26 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       expect(violations.some((v) => v.rule === "G-NO-SUPPRESSION")).toBe(true);
     });
   });
+
+  it("9. catches G-SOLE-WP-ANCHOR-CONSTRUCTOR outside ooxml-vml-anticorruption.ts while allowing sole constructor", () => {
+    withMutatedWorkspace((tmpDir) => {
+      const baselineViolations = runArchAstGuard(tmpDir);
+      expect(baselineViolations.filter((v) => v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR")).toEqual(
+        [],
+      );
+
+      appendToFile(
+        tmpDir,
+        "src/l3-commands/commands.ts",
+        'export const rogueAnchor = "<wp:anchor distT=\\"0\\"></wp:anchor>";',
+      );
+      const violations = runArchAstGuard(tmpDir);
+      expect(
+        violations.some(
+          (v) =>
+            v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR" && v.file === "src/l3-commands/commands.ts",
+        ),
+      ).toBe(true);
+    });
+  });
 });

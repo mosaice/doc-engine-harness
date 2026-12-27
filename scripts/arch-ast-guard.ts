@@ -24,6 +24,8 @@ const FORBIDDEN_L9_DIMENSION_PROPS = new Set([
   "annotations",
 ]);
 
+const SOLE_WP_ANCHOR_FILE = "src/l1-input/ooxml-vml-anticorruption.ts";
+
 const FORBIDDEN_PLATFORM_GLOBALS_L0_L8 = new Set([
   "window",
   "document",
@@ -157,6 +159,24 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
             message: `Platform global '${node.text}' is forbidden in pure kernel layer (${relFile}).`,
           });
         }
+      }
+
+      // 6) Sole <wp:anchor> constructor guard: ban `<wp:anchor` literals outside ooxml-vml-anticorruption.ts
+      if (
+        relFile !== SOLE_WP_ANCHOR_FILE &&
+        (ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node)) &&
+        node.text.includes("<wp:anchor")
+      ) {
+        violations.push({
+          rule: "G-SOLE-WP-ANCHOR-CONSTRUCTOR",
+          file: relFile,
+          line: lineOf(node.getStart()),
+          message: `'<wp:anchor' literal is forbidden outside ${SOLE_WP_ANCHOR_FILE}. Use buildWpAnchorXml instead.`,
+        });
       }
 
       ts.forEachChild(node, visit);
