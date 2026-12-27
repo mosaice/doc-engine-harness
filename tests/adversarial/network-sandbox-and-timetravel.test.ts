@@ -30,6 +30,7 @@ import {
   performUndo,
   rebaseHistoryAcrossRemote,
   recordLocalHistoryTransaction,
+  sealTopHistoryCoalescing,
 } from "../../src/l6-history/index.ts";
 import {
   createTimeTravelLog,
@@ -88,17 +89,17 @@ describe("L7 CollabNetworkSandbox (Adversarial)", () => {
     expect(deliverB.rebasedBeforeAccept).toBe(false);
     expect(deliverB.serverVersion).toBe(1);
 
-    // Now deliver A's stale baseVersion=0 packet: triggers version_mismatch -> rebase -> accept
+    // Now deliver A's stale baseVersion=0 packet: triggers wire-side OT rebase without draining client_A's downlink
     const deliverA = sandbox.deliverOutboundPacketToServer(resA.stagedPacket!.packetId);
     expect(deliverA.status).toBe("accepted");
     expect(deliverA.rebasedBeforeAccept).toBe(true);
     expect(deliverA.serverVersion).toBe(2);
-    expect(deliverA.receiveResults.length).toBeGreaterThanOrEqual(1);
+    expect(deliverA.receiveResults).toHaveLength(0);
 
-    // Drain remaining inbound downlink envelopes to both peers
+    // Drain remaining inbound downlink envelopes to both peers (both receive v1 and v2)
     const inA = sandbox.deliverInboundToClient("client_A");
     const inB = sandbox.deliverInboundToClient("client_B");
-    expect(inA.deliveredCount).toBe(1);
+    expect(inA.deliveredCount).toBe(2);
     expect(inB.deliveredCount).toBe(2);
     expect(inB.receiveResult).not.toBeNull();
 
@@ -288,6 +289,227 @@ describe("L7 CollabNetworkSandbox (Adversarial)", () => {
     expect(flush.convergence.isQuiescent).toBe(true);
     expect(flush.convergence.allOnlineConverged).toBe(true);
     expect(flush.convergence.perClientSummary).toHaveLength(3);
+  });
+
+  it("D-1: delivering P_A1 after P_B1 commits ONLY P_A1, leaves P_A2 queued & client_A downlink intact, then converges on P_A2", () => {
+    const initialDoc = createDocument([createParagraph([createText("Hello")])]);
+    const sandbox = new CollabNetworkSandbox({ doc: initialDoc, annotations: [] });
+
+    // Client A stages P_A1 (" A1") and P_A2 (" A2") separately
+    const resA1 = sandbox.applyLocalSteps("client_A", [makeInsertTextStep(6, " A1")]);
+    const resA2 = sandbox.applyLocalSteps("client_A", [makeInsertTextStep(9, " A2")]);
+    // Client B stages P_B1 ("B1 ")
+    const resB1 = sandbox.applyLocalSteps("client_B", [makeInsertTextStep(1, "B1 ")]);
+
+    expect(resA1.stagedPacket).not.toBeNull();
+    expect(resA2.stagedPacket).not.toBeNull();
+    expect(resB1.stagedPacket).not.toBeNull();
+    expect(sandbox.getOutboundQueue()).toHaveLength(3);
+
+    // 1. Deliver P_B1 first -> server v1 = "B1 Hello"
+    const delB1 = sandbox.deliverOutboundPacketToServer(resB1.stagedPacket!.packetId);
+    expect(delB1.status).toBe("accepted");
+    expect(extractPlainText(sandbox.getServerState().doc)).toBe("B1 Hello");
+    expect(sandbox.getInboundQueue("client_A")).toHaveLength(1);
+
+    // 2. Deliver P_A1 -> MUST commit ONLY P_A1 ("B1 Hello A1"), leave P_A2 queued, and NOT drain client_A's inboundQueue!
+    const delA1 = sandbox.deliverOutboundPacketToServer(resA1.stagedPacket!.packetId);
+    expect(delA1.status).toBe("accepted");
+    expect(delA1.rebasedBeforeAccept).toBe(true);
+    expect(extractPlainText(sandbox.getServerState().doc)).toBe("B1 Hello A1");
+    expect(sandbox.getOutboundQueue().map((p) => p.packetId)).toEqual([
+      resA2.stagedPacket!.packetId,
+    ]);
+    // client_A's downlink queue was NOT silently drained: it now holds both B1 (v1) and A1' (v2)
+    expect(sandbox.getInboundQueue("client_A")).toHaveLength(2);
+    expect(sandbox.getPeer("client_A").collab.version).toBe(0);
+
+    // 3. Deliver P_A2 and flush all queues -> 100% convergence to "B1 Hello A1 A2"
+    const delA2 = sandbox.deliverOutboundPacketToServer(resA2.stagedPacket!.packetId);
+    expect(delA2.status).toBe("accepted");
+    expect(extractPlainText(sandbox.getServerState().doc)).toBe("B1 Hello A1 A2");
+
+    const flush = sandbox.flushAllQueuesToQuiescence();
+    expect(flush.convergence.isQuiescent).toBe(true);
+    expect(flush.convergence.allOnlineConverged).toBe(true);
+    expect(flush.convergence.serverPlainText).toBe("B1 Hello A1 A2");
+  });
+
+  it("D-2: coalesced typing + OT rebase preserves all coalesced steps in Selective Undo (even when earlier step was confirmed or un-retagged)", () => {
+    const initialDoc = createDocument([createParagraph([createText("Base")])]);
+    const sandbox = new CollabNetworkSandbox({ doc: initialDoc, annotations: [] });
+    let historyA = createHistoryState();
+
+    // A types "X" (coalescable=true) -> entryId 1
+    {
+      const peerA = sandbox.getPeer("client_A");
+      const stepX = makeInsertTextStep(5, "X");
+      const nextId = historyA.nextEntryId;
+      const applied = sandbox.applyLocalSteps("client_A", [stepX], undefined, nextId);
+      historyA = recordLocalHistoryTransaction(
+        historyA,
+        { doc: peerA.doc, annotations: peerA.annotations },
+        peerA.selection,
+        applied.peer.selection,
+        [stepX],
+        "insert_text",
+        true,
+      );
+    }
+
+    // A types "Y" (coalescable=true) -> coalesces into entryId 2 (without retagging stepX, simulating confirmed/un-retagged prefix!)
+    {
+      const peerA = sandbox.getPeer("client_A");
+      const stepY = makeInsertTextStep(6, "Y");
+      const nextId = historyA.nextEntryId;
+      const applied = sandbox.applyLocalSteps("client_A", [stepY], undefined, nextId);
+      historyA = recordLocalHistoryTransaction(
+        historyA,
+        { doc: peerA.doc, annotations: peerA.annotations },
+        peerA.selection,
+        applied.peer.selection,
+        [stepY],
+        "insert_text",
+        true,
+      );
+    }
+
+    expect(historyA.undoBranch).toHaveLength(1);
+    expect(historyA.undoBranch[0]!.entryId).toBe(2);
+    expect(historyA.undoBranch[0]!.inverseSteps).toHaveLength(2);
+
+    // B types "B!" at pos 1 and delivers before A
+    const resB = sandbox.applyLocalSteps("client_B", [makeInsertTextStep(1, "B!")]);
+    expect(sandbox.deliverOutboundPacketToServer(resB.stagedPacket!.packetId).status).toBe(
+      "accepted",
+    );
+
+    // Flush all queues to quiescence and rebase A's history
+    const flush = sandbox.flushAllQueuesToQuiescence();
+    expect(flush.convergence.allOnlineConverged).toBe(true);
+    expect(flush.convergence.serverPlainText).toBe("B!BaseXY");
+
+    for (const r of flush.receiveResultsByClient.get("client_A") ?? []) {
+      historyA = rebaseHistoryAcrossRemote(
+        historyA,
+        r.remoteOnlyMappingAtBase,
+        r.rebasedHistoryIdsInvolved,
+        r.rebasedByHistoryId,
+      );
+    }
+
+    // Selective Undo on A must remove BOTH "X" and "Y", leaving "B!Base"!
+    const syncedA = sandbox.getPeer("client_A");
+    const undoRes = performUndo(
+      historyA,
+      { doc: syncedA.doc, annotations: syncedA.annotations },
+      syncedA.selection,
+      true,
+    );
+    expect(undoRes.performed).toBe(true);
+    expect(extractPlainText(undoRes.doc)).toBe("B!Base");
+  });
+
+  it("D-2b: retagPeerHistoryEntryId + sealTopHistoryCoalescing cleanly separate flushed batches and preserve coalesced Selective Undo", () => {
+    const initialDoc = createDocument([createParagraph([createText("Base")])]);
+    const sandbox = new CollabNetworkSandbox({ doc: initialDoc, annotations: [] });
+    let historyA = createHistoryState();
+
+    // A types "X" (entryId 1) and "Y" (coalesced -> entryId 2) with explicit retagPeerHistoryEntryId
+    {
+      const peerA = sandbox.getPeer("client_A");
+      const stepX = makeInsertTextStep(5, "X");
+      const id1 = historyA.nextEntryId;
+      const applied = sandbox.applyLocalSteps("client_A", [stepX], undefined, id1);
+      historyA = recordLocalHistoryTransaction(
+        historyA,
+        { doc: peerA.doc, annotations: peerA.annotations },
+        peerA.selection,
+        applied.peer.selection,
+        [stepX],
+        "insert_text",
+        true,
+      );
+    }
+    {
+      const peerA = sandbox.getPeer("client_A");
+      const stepY = makeInsertTextStep(6, "Y");
+      const prevTopId = historyA.undoBranch[historyA.undoBranch.length - 1]!.entryId;
+      const id2 = historyA.nextEntryId;
+      const applied = sandbox.applyLocalSteps("client_A", [stepY], undefined, id2);
+      historyA = recordLocalHistoryTransaction(
+        historyA,
+        { doc: peerA.doc, annotations: peerA.annotations },
+        peerA.selection,
+        applied.peer.selection,
+        [stepY],
+        "insert_text",
+        true,
+      );
+      sandbox.retagPeerHistoryEntryId("client_A", prevTopId, id2);
+      expect(
+        sandbox.getPeer("client_A").collab.unconfirmed.every((u) => u.historyEntryId === id2),
+      ).toBe(true);
+    }
+
+    // Seal top coalescing before a third edit "Z" so "Z" becomes a distinct HistoryItem
+    historyA = sealTopHistoryCoalescing(historyA);
+    expect(historyA.undoBranch[0]!.coalescable).toBe(false);
+    {
+      const peerA = sandbox.getPeer("client_A");
+      const stepZ = makeInsertTextStep(7, "Z");
+      const id3 = historyA.nextEntryId;
+      const applied = sandbox.applyLocalSteps("client_A", [stepZ], undefined, id3);
+      historyA = recordLocalHistoryTransaction(
+        historyA,
+        { doc: peerA.doc, annotations: peerA.annotations },
+        peerA.selection,
+        applied.peer.selection,
+        [stepZ],
+        "insert_text",
+        true,
+      );
+    }
+    expect(historyA.undoBranch).toHaveLength(2);
+
+    // Peer B inserts "B!" concurrently
+    const resB = sandbox.applyLocalSteps("client_B", [makeInsertTextStep(1, "B!")]);
+    expect(sandbox.deliverOutboundPacketToServer(resB.stagedPacket!.packetId).status).toBe(
+      "accepted",
+    );
+
+    const flush = sandbox.flushAllQueuesToQuiescence();
+    expect(flush.convergence.allOnlineConverged).toBe(true);
+    expect(flush.convergence.serverPlainText).toBe("B!BaseXYZ");
+
+    for (const r of flush.receiveResultsByClient.get("client_A") ?? []) {
+      historyA = rebaseHistoryAcrossRemote(
+        historyA,
+        r.remoteOnlyMappingAtBase,
+        r.rebasedHistoryIdsInvolved,
+        r.rebasedByHistoryId,
+      );
+    }
+
+    // 1st Undo removes "Z" -> "B!BaseXY"; 2nd Undo removes coalesced "XY" -> "B!Base"
+    const a1 = sandbox.getPeer("client_A");
+    const u1 = performUndo(
+      historyA,
+      { doc: a1.doc, annotations: a1.annotations },
+      a1.selection,
+      true,
+    );
+    expect(u1.performed).toBe(true);
+    expect(extractPlainText(u1.doc)).toBe("B!BaseXY");
+
+    const u2 = performUndo(
+      u1.history,
+      { doc: u1.doc, annotations: u1.annotations },
+      u1.selection,
+      true,
+    );
+    expect(u2.performed).toBe(true);
+    expect(extractPlainText(u2.doc)).toBe("B!Base");
   });
 });
 
@@ -546,23 +768,47 @@ describe("L6 TransactionTimeTravelLog (Adversarial)", () => {
     expect(scrubbed.snapshot.isHistoricalScrub).toBe(true);
     expect(log.frames).toHaveLength(2);
 
-    // Append frame 3 at head while cursor is still scrubbed at frame 1: MUST NOT destroy frame 2!
+    // D-3 Fail-Closed: recording while scrubbed at historical frame MUST throw RangeError
     const s3 = makeInsertTextStep(5, "E");
-    log = recordTimeTravelTransaction(log, {
-      beforeState: { doc: headDocBeforeScrub, annotations: headAnnsBeforeScrub },
-      afterSelection: headSelBeforeScrub,
-      steps: [s3],
-      label: "Append E at head",
-      source: "command",
-    });
-    expect(log.frames).toHaveLength(3);
+    expect(() =>
+      recordTimeTravelTransaction(log, {
+        beforeState: { doc: headDocBeforeScrub, annotations: headAnnsBeforeScrub },
+        afterSelection: headSelBeforeScrub,
+        steps: [s3],
+        label: "Append E while scrubbed",
+        source: "command",
+      }),
+    ).toThrow(RangeError);
+    expect(log.frames).toHaveLength(2);
     expect(log.cursorIndex).toBe(1);
 
-    // Explicit fork at cursor 1 discards frames 2 and 3
+    // D-3 Fail-Closed: recording at head with mismatched beforeState.doc MUST throw
+    const backAtHead = scrubToFrame(log, 2).log;
+    expect(() =>
+      recordTimeTravelTransaction(backAtHead, {
+        beforeState: { doc, annotations: [] },
+        afterSelection: headSelBeforeScrub,
+        steps: [makeInsertTextStep(4, "Z")],
+        label: "Mismatched beforeState",
+        source: "command",
+      }),
+    ).toThrow();
+
+    // Explicit fork at cursor 1 discards frame 2 and allows recording cleanly from frame 1
     const forked = forkTimelineAtCursor(log);
     expect(forked.frames).toHaveLength(1);
     expect(forked.cursorIndex).toBe(1);
     expect(extractPlainText(forked.cursorState.doc)).toBe("ABCD");
+
+    const afterForkRecord = recordTimeTravelTransaction(forked, {
+      beforeState: { doc: forked.cursorState.doc, annotations: forked.cursorState.annotations },
+      afterSelection: forked.cursorState.selection,
+      steps: [s3],
+      label: "Append E after fork",
+      source: "command",
+    });
+    expect(afterForkRecord.frames).toHaveLength(2);
+    expect(extractPlainText(afterForkRecord.cursorState.doc)).toBe("ABCDE");
 
     // Out-of-bounds scrub throws RangeError
     expect(() => scrubToFrame(forked, 2)).toThrow(RangeError);

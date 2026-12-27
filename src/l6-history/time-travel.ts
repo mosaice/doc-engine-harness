@@ -1,5 +1,6 @@
 import {
   type AnnotationTable,
+  type AnyDocNode,
   type DocumentNode,
   validateDocumentInvariants,
 } from "../l0-model/index.ts";
@@ -143,6 +144,28 @@ export function createTimeTravelLog(
   };
 }
 
+function docsStructurallyEqual(a: AnyDocNode, b: AnyDocNode): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "text" && b.kind === "text") {
+    if (a.text !== b.text || a.marks.length !== b.marks.length) return false;
+    for (let i = 0; i < a.marks.length; i += 1) {
+      if (a.marks[i] !== b.marks[i]) return false;
+    }
+    return true;
+  }
+  if (a.id !== b.id) return false;
+  if ("children" in a && "children" in b) {
+    if (a.children.length !== b.children.length) return false;
+    if (JSON.stringify(a.attrs) !== JSON.stringify(b.attrs)) return false;
+    for (let i = 0; i < a.children.length; i += 1) {
+      if (!docsStructurallyEqual(a.children[i]!, b.children[i]!)) return false;
+    }
+    return true;
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /**
  * Appends frame `N + 1` to the live timeline using L5 `invertStep` at record time
  * (zero full-tree snapshots stored per frame).
@@ -153,6 +176,19 @@ export function recordTimeTravelTransaction(
   log: TransactionTimeTravelLog,
   input: RecordTimeTravelInput,
 ): TransactionTimeTravelLog {
+  if (log.cursorIndex < log.frames.length) {
+    throw new RangeError(
+      "Cannot record new transaction while scrubbed at historical frame; call forkTimelineAtCursor or scrubToFrame(frames.length) first.",
+    );
+  }
+  if (
+    input.beforeState.doc !== log.cursorState.doc &&
+    !docsStructurallyEqual(input.beforeState.doc, log.cursorState.doc)
+  ) {
+    throw new Error(
+      "Cannot record transaction: beforeState.doc does not match current TimeTravelLog head cursorState.doc.",
+    );
+  }
   if (input.steps.length === 0) return log;
 
   let working: KernelDocState = input.beforeState;

@@ -48,6 +48,20 @@ export function createHistoryState(): HistoryState {
   };
 }
 
+/**
+ * Seals the top `undoBranch` item (`coalescable: false`) so subsequent edits cannot coalesce
+ * into a batch whose steps have already been flushed/sent over collaborative sync.
+ */
+export function sealTopHistoryCoalescing(history: HistoryState): HistoryState {
+  if (history.undoBranch.length === 0) return history;
+  const top = history.undoBranch[history.undoBranch.length - 1]!;
+  if (!top.coalescable) return history;
+  return {
+    ...history,
+    undoBranch: [...history.undoBranch.slice(0, -1), { ...top, coalescable: false }],
+  };
+}
+
 function toSelectionCandidate(sel: CanonicalSelection): SelectionCandidate {
   if (sel.kind === "cell") {
     return {
@@ -324,7 +338,38 @@ function rebaseBranchItems(
   for (const item of branch) {
     if (rebasedHistoryIdsInvolved.has(item.entryId)) {
       const group = rebasedByHistoryId.get(item.entryId);
-      if (!group || group.inverseSteps.length === 0) continue;
+      const unconfirmedInvCount = group ? group.inverseSteps.length : 0;
+      const rebasedOlderInverses: Step[] = [];
+      let olderDropped = false;
+
+      // Preserve & rebase any already-confirmed (or un-retagged) older prefix of a coalesced HistoryItem.
+      // `inverseSteps` is stored newest-first: `[...unconfirmedSuffixInverses, ...confirmedOlderPrefixInverses]`.
+      if (item.inverseSteps.length > unconfirmedInvCount) {
+        const olderInverses = item.inverseSteps.slice(unconfirmedInvCount);
+        for (const inv of olderInverses) {
+          const mapped = rebaseStep(inv, remoteOnlyMappingAtBase);
+          if (!mapped) {
+            olderDropped = true;
+            break;
+          }
+          rebasedOlderInverses.push(mapped);
+        }
+      }
+
+      const combinedInverses: Step[] = [
+        ...(group ? group.inverseSteps : []),
+        ...(olderDropped ? [] : rebasedOlderInverses),
+      ];
+      if (combinedInverses.length === 0) continue;
+
+      const unconfirmedFwdCount = group ? group.forwardSteps.length : 0;
+      const olderFwdCount = Math.max(0, item.forwardSteps.length - unconfirmedFwdCount);
+      const rebasedOlderForwards: Step[] = [];
+      for (const fwd of item.forwardSteps.slice(0, olderFwdCount)) {
+        const mapped = rebaseStep(fwd, remoteOnlyMappingAtBase);
+        if (mapped) rebasedOlderForwards.push(mapped);
+      }
+
       let rebasedSel = item.selectionBefore;
       if (rebasedSel.kind === "text") {
         rebasedSel = {
@@ -336,8 +381,8 @@ function rebaseBranchItems(
       out.push({
         ...item,
         coalescable: false,
-        forwardSteps: group.forwardSteps,
-        inverseSteps: group.inverseSteps,
+        forwardSteps: [...rebasedOlderForwards, ...(group ? group.forwardSteps : [])],
+        inverseSteps: combinedInverses,
         selectionBefore: rebasedSel,
       });
       continue;
