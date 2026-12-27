@@ -64,10 +64,19 @@ export interface LayoutDiagnostics {
 export interface LayoutSnapshot {
   readonly doc: DocumentNode;
   readonly pages: readonly PageBox[];
+  /**
+   * Per-page token offset delta applied transparently to `===`-reused `PageBox` instances
+   * so token coordinates remain exact in O(1) without cloning pages (`0` for reflowed pages).
+   */
+  readonly pageTokenDeltas: readonly number[];
   readonly diagnostics: LayoutDiagnostics;
   /** Internal warm-start caches carried transparently on immutable snapshot for next incremental pass. */
   readonly _paragraphLineCache: ReadonlyMap<ParagraphNode, CachedParagraphLines>;
   readonly _floatingObstacles: readonly RealizedFloatingBox[];
+}
+
+export function resolveEffectivePageTokenDelta(layout: LayoutSnapshot, pageIndex: number): number {
+  return layout.pageTokenDeltas[pageIndex] ?? 0;
 }
 
 interface CachedParagraphLines {
@@ -137,6 +146,8 @@ interface BlockSectionMeta {
   readonly sectionProps: SectionProps;
   readonly endsSectionWithBreak: SectionProps | null;
   readonly listLabel?: string;
+  /** Snapshot of active list counters immediately before this block (for sound `PageBox ===` reuse). */
+  readonly listCounterSig: string;
 }
 
 function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta[] {
@@ -169,6 +180,18 @@ function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta
     const block = doc.children[i]!;
     const activeSec = sectionPropsByEndBlock[secPtr]!;
 
+    // Capture incoming list counter state before this block consumes a number so `PageBox ===`
+    // suffix reuse automatically invalidates when an upstream edit shifts list numbering.
+    let listCounterSig = "";
+    if (listCounters.size > 0) {
+      const parts: string[] = [];
+      for (const [id, count] of listCounters) {
+        parts.push(`${id}=${count}`);
+      }
+      parts.sort();
+      listCounterSig = parts.join(",");
+    }
+
     // Domain 05 §2.2 Invariant: empty section carrier (`isBodySectionBoundaryCarrier`) NEVER increments list numbering!
     let listLabel: string | undefined;
     if (
@@ -193,6 +216,7 @@ function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta
       sectionIndex: secPtr,
       sectionProps: activeSec.props,
       endsSectionWithBreak,
+      listCounterSig,
       ...(listLabel !== undefined ? { listLabel } : {}),
     });
 
@@ -214,9 +238,19 @@ function makeBreakKey(
   displayPageNumber: number,
   totalPagesEstimate: number,
   tableBreakKeyFragment = "",
+  listCounterSig = "",
 ): string {
   const tblSuffix = tableBreakKeyFragment ? `:tg[${tableBreakKeyFragment}]` : "";
-  return `b${blockIndex}:s${subIndex}:sec${sectionIndex}[${sectionPropsSignature(secProps)}]:p${displayPageNumber}:tot${totalPagesEstimate}${tblSuffix}`;
+  const listSuffix = listCounterSig ? `:lc[${listCounterSig}]` : "";
+  return `b${blockIndex}:s${subIndex}:sec${sectionIndex}[${sectionPropsSignature(secProps)}]:p${displayPageNumber}:tot${totalPagesEstimate}${tblSuffix}${listSuffix}`;
+}
+
+function rebaseTableBreakKeyOffsets(breakKey: string, delta: number): string {
+  if (delta === 0 || !breakKey.includes(":t[")) return breakKey;
+  return breakKey.replace(/:t\[([^\]]*)\]/g, (_match, body: string) => {
+    const shifted = body.replace(/=(-?\d+)/g, (_m, n: string) => `=${Number(n) + delta}`);
+    return `:t[${shifted}]`;
+  });
 }
 
 function runSinglePaginationPass(
@@ -230,6 +264,7 @@ function runSinglePaginationPass(
   warmFloats: readonly RealizedFloatingBox[],
 ): {
   pages: PageBox[];
+  pageTokenDeltas: number[];
   nextParagraphCache: Map<ParagraphNode, CachedParagraphLines>;
   realizedFloats: RealizedFloatingBox[];
   reusedPagesCount: number;
@@ -237,6 +272,7 @@ function runSinglePaginationPass(
   paragraphCacheHits: number;
 } {
   const pages: PageBox[] = [];
+  const pageTokenDeltas: number[] = [];
   const nextParagraphCache = new Map<ParagraphNode, CachedParagraphLines>();
   const realizedFloats: RealizedFloatingBox[] = [...warmFloats];
   const totalPagesStr = hasNumPages ? String(Math.max(1, totalPagesEstimate)) : "0";
@@ -264,12 +300,15 @@ function runSinglePaginationPass(
       currentDisplayPage,
       breakKeyTotal,
       tableKeyFrag,
+      startMeta.listCounterSig,
     );
 
     // Tier-3 Acceleration: Page-level Early-Exit & `PageBox ===` Reference Suffix Reuse!
+    // Skip early-exit if a mid-table BreakToken is active (its `cellTokenOffsets` holds absolute positions).
     if (
       canEarlyExitReuseSuffix &&
       prevSnapshot &&
+      !resumeToken?.tableGridToken &&
       sectionPropsSignature(doc.attrs.sectionProps) ===
         sectionPropsSignature(prevSnapshot.doc.attrs.sectionProps)
     ) {
@@ -287,13 +326,30 @@ function runSinglePaginationPass(
         if (allRemainingBlocksIdentical) {
           for (let p = matchingOldIdx; p < prevSnapshot.pages.length; p += 1) {
             const oldPage = prevSnapshot.pages[p]!;
-            // Exact `===` PageBox object reference reuse when pageIndex matches!
-            if (oldPage.pageIndex === pages.length) {
+            const newStartMeta = schedule[oldPage.startBlockIndex];
+            const pageDelta = newStartMeta ? newStartMeta.openPos - oldPage.startBlockOpenPos : 0;
+            const prevPageDelta = prevSnapshot.pageTokenDeltas[p] ?? 0;
+            const nextBreakKey = rebaseTableBreakKeyOffsets(
+              oldPage.incomingBreakKey,
+              pageDelta - prevPageDelta,
+            );
+            // Exact `===` PageBox object reference reuse when pageIndex & incomingBreakKey match!
+            if (oldPage.pageIndex === pages.length && nextBreakKey === oldPage.incomingBreakKey) {
               pages.push(oldPage);
+              reusedPagesCount += 1;
             } else {
-              pages.push({ ...oldPage, pageIndex: pages.length });
+              pages.push({
+                ...oldPage,
+                pageIndex: pages.length,
+                incomingBreakKey: nextBreakKey,
+              });
+              if (nextBreakKey === oldPage.incomingBreakKey) {
+                reusedPagesCount += 1;
+              } else {
+                reflowedPagesCount += 1;
+              }
             }
-            reusedPagesCount += 1;
+            pageTokenDeltas.push(pageDelta);
           }
           break;
         }
@@ -301,6 +357,7 @@ function runSinglePaginationPass(
     }
 
     const pageIndex = pages.length;
+    const pageStartBlockOpenPos = resumeToken ? resumeToken.blockOpenPos : startMeta.openPos;
     const bodyX = secProps.marginLeft;
     const bodyWidth = Math.max(80, secProps.pageWidth - secProps.marginLeft - secProps.marginRight);
     const bodyTop = secProps.marginTop;
@@ -335,21 +392,42 @@ function runSinglePaginationPass(
       const block = meta.block;
 
       if (block.kind === "paragraph") {
-        // Record anchored floating obstacles if not already warm-started
+        // Record anchored floating obstacles if not already warm-started at the exact same geometry & offset
         if (block.attrs.floatingObstacles) {
+          const blockSize = nodeSize(block);
           for (const fl of block.attrs.floatingObstacles) {
-            const existing = realizedFloats.find((rf) => rf.id === fl.id);
-            const box: RealizedFloatingBox = existing ?? {
-              id: fl.id,
-              sourceBlockId: block.id,
-              sourceBlockFrom: meta.openPos,
-              sourceBlockTo: meta.openPos + nodeSize(block),
-              x: bodyX + bodyWidth - fl.width,
-              y: cursorY + fl.offsetY,
-              width: fl.width,
-              height: fl.height,
-            };
-            if (!existing) realizedFloats.push(box);
+            const expectedX = bodyX + bodyWidth - fl.width;
+            const expectedY = cursorY + fl.offsetY;
+            const existingIdx = realizedFloats.findIndex((rf) => rf.id === fl.id);
+            const existing = existingIdx !== -1 ? realizedFloats[existingIdx]! : undefined;
+            const canReuseExisting =
+              existing !== undefined &&
+              existing.x === expectedX &&
+              existing.y === expectedY &&
+              existing.width === fl.width &&
+              existing.height === fl.height &&
+              existing.sourceBlockId === block.id &&
+              existing.sourceBlockFrom === meta.openPos &&
+              existing.sourceBlockTo === meta.openPos + blockSize;
+            const box: RealizedFloatingBox = canReuseExisting
+              ? existing
+              : {
+                  id: fl.id,
+                  sourceBlockId: block.id,
+                  sourceBlockFrom: meta.openPos,
+                  sourceBlockTo: meta.openPos + blockSize,
+                  x: expectedX,
+                  y: expectedY,
+                  width: fl.width,
+                  height: fl.height,
+                };
+            if (!canReuseExisting) {
+              if (existingIdx !== -1) {
+                realizedFloats[existingIdx] = box;
+              } else {
+                realizedFloats.push(box);
+              }
+            }
             pageFloats.push(box);
           }
         }
@@ -583,17 +661,20 @@ function runSinglePaginationPass(
       incomingBreakKey: incomingKey,
       outgoingBreakToken: outgoingToken,
       startBlockIndex: pageStartBlockIdx,
+      startBlockOpenPos: pageStartBlockOpenPos,
       endBlockIndexExclusive: outgoingToken ? blockIdx + 1 : blockIdx,
       lines: pageLines,
       floats: pageFloats,
       collapsedCarriers,
       ...(pageTableCells.length > 0 ? { tableCells: pageTableCells } : {}),
     });
+    pageTokenDeltas.push(0);
     reflowedPagesCount += 1;
   }
 
   return {
     pages,
+    pageTokenDeltas,
     nextParagraphCache,
     realizedFloats,
     reusedPagesCount,
@@ -654,7 +735,13 @@ export function layoutDocument(
         if (intersects) {
           invalidatedFloatingObstacles += 1;
         } else {
-          kept.push(fl);
+          const mappedFrom = lastMapping.map(fl.sourceBlockFrom, 1);
+          const mappedTo = lastMapping.map(fl.sourceBlockTo, -1);
+          kept.push(
+            mappedFrom === fl.sourceBlockFrom && mappedTo === fl.sourceBlockTo
+              ? fl
+              : { ...fl, sourceBlockFrom: mappedFrom, sourceBlockTo: mappedTo },
+          );
           reusedFloatingObstacles += 1;
         }
       }
@@ -704,6 +791,7 @@ export function layoutDocument(
   return {
     doc,
     pages: lastResult.pages,
+    pageTokenDeltas: lastResult.pageTokenDeltas,
     diagnostics: {
       totalPages: lastResult.pages.length,
       feedbackPasses: pass,
@@ -733,12 +821,14 @@ export function hitTestPagePoint(
   pageLocalY: number,
 ): HitTestResult {
   const maxPos = contentSize(layout.doc);
-  const page = layout.pages[Math.max(0, Math.min(layout.pages.length - 1, pageIndex))];
+  const clampedIdx = Math.max(0, Math.min(layout.pages.length - 1, pageIndex));
+  const page = layout.pages[clampedIdx];
   if (!page || page.lines.length === 0) {
     return { pos: Math.min(1, maxPos), affinity: "forward", hitDynamicField: false };
   }
 
-  return hitTestLines(page.lines, maxPos, pageLocalX, pageLocalY, {
+  const pageDelta = resolveEffectivePageTokenDelta(layout, clampedIdx);
+  const hit = hitTestLines(page.lines, Math.max(0, maxPos - pageDelta), pageLocalX, pageLocalY, {
     skipRepeatedTableHeaders: true,
     hitTestLineFragments: (line, clickX) => {
       if (!line.fragments.some((f) => (f.bidiLevel ?? 0) > 0)) {
@@ -752,6 +842,7 @@ export function hitTestPagePoint(
       );
     },
   });
+  return pageDelta === 0 ? hit : { ...hit, pos: hit.pos + pageDelta };
 }
 
 export interface PageLocalCaretRect {
@@ -772,8 +863,11 @@ export function queryCaretGeometry(
   affinity: "backward" | "forward" = "forward",
 ): PageLocalCaretRect {
   for (const page of layout.pages) {
+    const pageDelta = resolveEffectivePageTokenDelta(layout, page.pageIndex);
+    const localPos = pos - pageDelta;
+
     for (const carrier of page.collapsedCarriers) {
-      if (carrier.caretPos === pos) {
+      if (carrier.caretPos === localPos) {
         return {
           pageIndex: page.pageIndex,
           x: carrier.projectedX,
@@ -787,18 +881,18 @@ export function queryCaretGeometry(
     for (let li = 0; li < page.lines.length; li += 1) {
       const line = page.lines[li]!;
       if (line.isRepeatedTableHeader) continue;
-      if (pos < line.posFrom || pos > line.posTo) continue;
+      if (localPos < line.posFrom || localPos > line.posTo) continue;
 
       // Soft-wrap boundary disambiguation via `affinity`:
-      // If `pos === line.posTo` and next line starts at `pos` (`nextLine.posFrom === pos`),
+      // If `localPos === line.posTo` and next line starts at `localPos` (`nextLine.posFrom === localPos`),
       // `backward` stays at end of `line`, while `forward` advances to start of `nextLine`!
       const nextLine = page.lines[li + 1];
       if (
-        pos === line.posTo &&
+        localPos === line.posTo &&
         affinity === "forward" &&
         nextLine &&
         !nextLine.isRepeatedTableHeader &&
-        nextLine.posFrom === pos
+        nextLine.posFrom === localPos
       ) {
         continue;
       }
@@ -819,7 +913,15 @@ export function queryCaretGeometry(
         const baseDir = firstLevel % 2 === 1 ? "rtl" : "ltr";
         return {
           pageIndex: page.pageIndex,
-          x: queryBidiCaretX(visualFrags, line.posFrom, line.x, line.width, baseDir, pos, affinity),
+          x: queryBidiCaretX(
+            visualFrags,
+            line.posFrom,
+            line.x,
+            line.width,
+            baseDir,
+            localPos,
+            affinity,
+          ),
           y: line.y,
           height: line.height,
           isProjectedCollapsedCarrier: false,
@@ -827,8 +929,8 @@ export function queryCaretGeometry(
       }
 
       for (const frag of line.fragments) {
-        if (pos >= frag.posFrom && pos <= frag.posTo) {
-          if (pos === frag.posFrom) {
+        if (localPos >= frag.posFrom && localPos <= frag.posTo) {
+          if (localPos === frag.posFrom) {
             return {
               pageIndex: page.pageIndex,
               x: frag.x,
@@ -837,7 +939,7 @@ export function queryCaretGeometry(
               isProjectedCollapsedCarrier: false,
             };
           }
-          if (pos === frag.posTo) {
+          if (localPos === frag.posTo) {
             return {
               pageIndex: page.pageIndex,
               x: frag.x + frag.width,
@@ -847,7 +949,7 @@ export function queryCaretGeometry(
             };
           }
           if (frag.kind === "text") {
-            const sub = frag.text.slice(0, pos - frag.posFrom);
+            const sub = frag.text.slice(0, localPos - frag.posFrom);
             const dx = measureStringWidth(sub, frag.marks);
             return {
               pageIndex: page.pageIndex,

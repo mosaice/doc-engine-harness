@@ -7,7 +7,12 @@ import {
   type ReplaceStep,
   Slice,
 } from "../../src/l5-step/index.ts";
-import { layoutDocument } from "../../src/l8-layout/index.ts";
+import {
+  hitTestPagePoint,
+  layoutDocument,
+  queryCaretGeometry,
+  resolveEffectivePageTokenDelta,
+} from "../../src/l8-layout/index.ts";
 import {
   build65Page167FloatCorpus,
   compareIncrementalVsColdLayout,
@@ -115,21 +120,15 @@ describe("65-Page / 167-Float Performance & Incremental Layout Equivalence Gate"
     const doc = build65Page167FloatCorpus();
     const cold = layoutDocument(doc, null, null);
 
-    // Insert a dedicated single-line page between Page 1 Paragraph 0 and Paragraph 1 so every
-    // subsequent page shifts cleanly by +1 page index (102 -> 103).
+    // Insert a standalone page-break paragraph immediately after Page 1 Paragraph 0 so every
+    // subsequent page shifts cleanly by +1 page index (109 -> 110).
     const insertPos = nodeSize(doc.children[0]!);
     const pb1 = createParagraph([], { isPageBreakOnly: true }, "shift_pb_1");
-    const insertedPageBody = createParagraph(
-      [createText("Inserted full page notice.", [], "shift_txt")],
-      {},
-      "shift_p_2",
-    );
-    const pb2 = createParagraph([], { isPageBreakOnly: true }, "shift_pb_2");
     const editStep: ReplaceStep = {
       kind: "replace",
       from: insertPos,
       to: insertPos,
-      slice: new Slice([pb1, insertedPageBody, pb2], 0, 0),
+      slice: new Slice([pb1], 0, 0),
     };
     const afterDoc = applyStep({ doc, annotations: [] }, editStep).doc;
     const mapping = new Mapping([getStepMap(editStep)]);
@@ -167,5 +166,46 @@ describe("65-Page / 167-Float Performance & Incremental Layout Equivalence Gate"
     expect(eq.equivalent).toBe(false);
     expect(eq.discrepancyCount).toBeGreaterThanOrEqual(1);
     expect(eq.discrepancies[0]?.path).toBe("pages[0].lines[0].y");
+  });
+
+  it("preserves exact PageBox === reuse on Page 2 AND cold-identical hitTestPagePoint / queryCaretGeometry after +10 chars on Page 1", () => {
+    const doc = build65Page167FloatCorpus();
+    const prevLayout = layoutDocument(doc, null, null);
+    const inserted = "+10 chars!";
+    expect(inserted.length).toBe(10);
+
+    const editStep: ReplaceStep = {
+      kind: "replace",
+      from: 1,
+      to: 1,
+      slice: new Slice([createText(inserted, [], "ten_chars_txt")], 0, 0),
+    };
+    const afterDoc = applyStep({ doc, annotations: [] }, editStep).doc;
+    const mapping = new Mapping([getStepMap(editStep)]);
+
+    const incLayout = layoutDocument(afterDoc, prevLayout, mapping);
+    const coldLayout = layoutDocument(afterDoc, null, null);
+
+    // Strict PageBox === identity preserved without cloning Page 2!
+    expect(incLayout.pages[1]).toBe(prevLayout.pages[1]);
+    expect(resolveEffectivePageTokenDelta(incLayout, 1)).toBe(10);
+    expect(resolveEffectivePageTokenDelta(coldLayout, 1)).toBe(0);
+
+    // Exact hitTestPagePoint parity on Page 2
+    const p2ColdLine = coldLayout.pages[1]!.lines[0]!;
+    const clickX = p2ColdLine.x + 20;
+    const clickY = p2ColdLine.y + p2ColdLine.height / 2;
+    const coldHit = hitTestPagePoint(coldLayout, 1, clickX, clickY);
+    const incHit = hitTestPagePoint(incLayout, 1, clickX, clickY);
+    expect(incHit).toEqual(coldHit);
+    expect(incHit.pos).toBe(
+      prevLayout.pages[1]!.lines[0]!.posFrom + 10 + (coldHit.pos - p2ColdLine.posFrom),
+    );
+
+    // Exact queryCaretGeometry parity on Page 2
+    const queryPos = p2ColdLine.posFrom + 5;
+    const coldCaret = queryCaretGeometry(coldLayout, queryPos, "forward");
+    const incCaret = queryCaretGeometry(incLayout, queryPos, "forward");
+    expect(incCaret).toEqual(coldCaret);
   });
 });

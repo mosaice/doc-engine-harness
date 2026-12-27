@@ -141,6 +141,7 @@ export interface PageBox {
   readonly incomingBreakKey: string;
   readonly outgoingBreakToken: BreakToken | null;
   readonly startBlockIndex: number;
+  readonly startBlockOpenPos: number;
   readonly endBlockIndexExclusive: number;
   readonly lines: readonly LineBox[];
   readonly floats: readonly RealizedFloatingBox[];

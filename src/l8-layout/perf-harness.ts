@@ -15,7 +15,13 @@ import {
   type SectionProps,
 } from "../l0-model/index.ts";
 import { applyStep, getStepMap, Mapping, type ReplaceStep, Slice } from "../l5-step/index.ts";
-import { type LayoutSnapshot, layoutDocument } from "./index.ts";
+import {
+  hitTestPagePoint,
+  type LayoutSnapshot,
+  layoutDocument,
+  queryCaretGeometry,
+  resolveEffectivePageTokenDelta,
+} from "./index.ts";
 
 export type PerformanceBudgetDiagnosticCode = keyof typeof perfBudgetsJson.diagnostics;
 
@@ -358,6 +364,8 @@ export function compareIncrementalVsColdLayout(
   for (let p = 0; p < pageCount; p += 1) {
     const cp = coldSnapshot.pages[p]!;
     const ip = incrementalSnapshot.pages[p]!;
+    const cDelta = resolveEffectivePageTokenDelta(coldSnapshot, p);
+    const iDelta = resolveEffectivePageTokenDelta(incrementalSnapshot, p);
     const pPrefix = `pages[${p}]`;
 
     checkEq(`${pPrefix}.displayPageNumber`, cp.displayPageNumber, ip.displayPageNumber);
@@ -375,8 +383,8 @@ export function compareIncrementalVsColdLayout(
       checkEq(`${lPrefix}.y`, cl.y, il.y);
       checkEq(`${lPrefix}.width`, cl.width, il.width);
       checkEq(`${lPrefix}.height`, cl.height, il.height);
-      checkEq(`${lPrefix}.posFrom`, cl.posFrom, il.posFrom);
-      checkEq(`${lPrefix}.posTo`, cl.posTo, il.posTo);
+      checkEq(`${lPrefix}.posFrom`, cl.posFrom + cDelta, il.posFrom + iDelta);
+      checkEq(`${lPrefix}.posTo`, cl.posTo + cDelta, il.posTo + iDelta);
       checkEq(`${lPrefix}.listMarkerText`, cl.listMarkerText, il.listMarkerText);
       checkEq(
         `${lPrefix}.isRepeatedTableHeader`,
@@ -393,13 +401,36 @@ export function compareIncrementalVsColdLayout(
 
         checkEq(`${fPrefix}.kind`, cf.kind, inf.kind);
         checkEq(`${fPrefix}.text`, cf.text, inf.text);
-        checkEq(`${fPrefix}.posFrom`, cf.posFrom, inf.posFrom);
-        checkEq(`${fPrefix}.posTo`, cf.posTo, inf.posTo);
+        checkEq(`${fPrefix}.posFrom`, cf.posFrom + cDelta, inf.posFrom + iDelta);
+        checkEq(`${fPrefix}.posTo`, cf.posTo + cDelta, inf.posTo + iDelta);
         checkEq(`${fPrefix}.x`, cf.x, inf.x);
         checkEq(`${fPrefix}.y`, cf.y, inf.y);
         checkEq(`${fPrefix}.width`, cf.width, inf.width);
         checkEq(`${fPrefix}.bidiLevel`, cf.bidiLevel, inf.bidiLevel);
       }
+    }
+
+    // Verify hitTestPagePoint & queryCaretGeometry parity on first non-header line of each page
+    const sampleLine = cp.lines.find((l) => !l.isRepeatedTableHeader && l.fragments.length > 0);
+    if (sampleLine) {
+      const sampleX = sampleLine.x + Math.min(12, sampleLine.width / 2);
+      const sampleY = sampleLine.y + sampleLine.height / 2;
+      const coldHit = hitTestPagePoint(coldSnapshot, p, sampleX, sampleY);
+      const incHit = hitTestPagePoint(incrementalSnapshot, p, sampleX, sampleY);
+      checkEq(`${pPrefix}.hitTest.pos`, coldHit.pos, incHit.pos);
+      checkEq(`${pPrefix}.hitTest.affinity`, coldHit.affinity, incHit.affinity);
+      checkEq(
+        `${pPrefix}.hitTest.hitDynamicField`,
+        coldHit.hitDynamicField,
+        incHit.hitDynamicField,
+      );
+
+      const samplePos = sampleLine.posFrom + cDelta;
+      const coldCaret = queryCaretGeometry(coldSnapshot, samplePos, "forward");
+      const incCaret = queryCaretGeometry(incrementalSnapshot, samplePos, "forward");
+      checkEq(`${pPrefix}.caret.pageIndex`, coldCaret.pageIndex, incCaret.pageIndex);
+      checkEq(`${pPrefix}.caret.x`, coldCaret.x, incCaret.x);
+      checkEq(`${pPrefix}.caret.y`, coldCaret.y, incCaret.y);
     }
 
     // Floats
@@ -412,8 +443,12 @@ export function compareIncrementalVsColdLayout(
 
       checkEq(`${flPrefix}.id`, cf.id, inf.id);
       checkEq(`${flPrefix}.sourceBlockId`, cf.sourceBlockId, inf.sourceBlockId);
-      checkEq(`${flPrefix}.sourceBlockFrom`, cf.sourceBlockFrom, inf.sourceBlockFrom);
-      checkEq(`${flPrefix}.sourceBlockTo`, cf.sourceBlockTo, inf.sourceBlockTo);
+      checkEq(
+        `${flPrefix}.sourceBlockFrom`,
+        cf.sourceBlockFrom + cDelta,
+        inf.sourceBlockFrom + iDelta,
+      );
+      checkEq(`${flPrefix}.sourceBlockTo`, cf.sourceBlockTo + cDelta, inf.sourceBlockTo + iDelta);
       checkEq(`${flPrefix}.x`, cf.x, inf.x);
       checkEq(`${flPrefix}.y`, cf.y, inf.y);
       checkEq(`${flPrefix}.width`, cf.width, inf.width);
@@ -431,7 +466,7 @@ export function compareIncrementalVsColdLayout(
       const tcPrefix = `${pPrefix}.tableCells[${tc}]`;
 
       checkEq(`${tcPrefix}.cellId`, cc.cellId, ic.cellId);
-      checkEq(`${tcPrefix}.cellOpenPos`, cc.cellOpenPos, ic.cellOpenPos);
+      checkEq(`${tcPrefix}.cellOpenPos`, cc.cellOpenPos + cDelta, ic.cellOpenPos + iDelta);
       checkEq(`${tcPrefix}.originRow`, cc.originRow, ic.originRow);
       checkEq(`${tcPrefix}.endRowExclusive`, cc.endRowExclusive, ic.endRowExclusive);
       checkEq(`${tcPrefix}.sliceStartRow`, cc.sliceStartRow, ic.sliceStartRow);
@@ -476,7 +511,7 @@ export function compareIncrementalVsColdLayout(
       const kPrefix = `${pPrefix}.collapsedCarriers[${k}]`;
 
       checkEq(`${kPrefix}.paragraphId`, ck.paragraphId, ik.paragraphId);
-      checkEq(`${kPrefix}.caretPos`, ck.caretPos, ik.caretPos);
+      checkEq(`${kPrefix}.caretPos`, ck.caretPos + cDelta, ik.caretPos + iDelta);
       checkEq(`${kPrefix}.projectedX`, ck.projectedX, ik.projectedX);
       checkEq(`${kPrefix}.projectedY`, ck.projectedY, ik.projectedY);
     }
