@@ -73,6 +73,8 @@ export interface TableGridBreakToken {
   readonly tableOpenPos: number;
   readonly nextGridRow: number;
   readonly cellLineOffsets: Readonly<Record<string, number>>;
+  /** Authoritative consumed document token watermark (`posTo` / block end) per continued cell. */
+  readonly cellTokenOffsets: Readonly<Record<string, number>>;
 }
 
 export type SplitCellBorderClosurePolicy = "close_at_page_break" | "open_seam";
@@ -172,6 +174,8 @@ interface MeasuredLineTemplate {
  */
 interface MeasuredCellBand {
   readonly height: number;
+  /** Document token position watermark immediately after consuming this band. */
+  readonly endDocPos: number;
   readonly lineTemplates: readonly MeasuredLineTemplate[];
 }
 
@@ -214,20 +218,23 @@ function measureStringWidth(str: string, marks: MarkSet): number {
   return Math.ceil(w);
 }
 
-function breakParagraphIntoLines(
+function breakParagraphIntoLinesFrom(
   para: ParagraphNode,
+  skipRel: number,
   maxWidth: number,
   displayPageStr: string,
   totalPagesStr: string,
 ): readonly RawMeasuredLine[] {
   if (para.children.length === 0) {
-    return [{ relFrom: 0, relTo: 0, height: DEFAULT_LINE_HEIGHT, fragments: [] }];
+    return skipRel === 0
+      ? [{ relFrom: 0, relTo: 0, height: DEFAULT_LINE_HEIGHT, fragments: [] }]
+      : [];
   }
 
   const lines: RawMeasuredLine[] = [];
   let currentFrags: RawMeasuredFragment[] = [];
   let lineX = 0;
-  let lineStartRel = 0;
+  let lineStartRel = skipRel;
   let relCursor = 0;
 
   const flushLine = (endRel: number): void => {
@@ -243,18 +250,24 @@ function breakParagraphIntoLines(
   };
 
   for (const child of para.children) {
-    if (isZeroWidthMarkerKind(child.kind)) {
-      relCursor += 1;
-      continue;
-    }
-
-    if (child.kind === "hard_break") {
-      relCursor += 1;
-      flushLine(relCursor);
-      continue;
-    }
-
     if (child.kind !== "text") {
+      const childEnd = relCursor + 1;
+      if (childEnd <= skipRel) {
+        relCursor = childEnd;
+        continue;
+      }
+
+      if (isZeroWidthMarkerKind(child.kind)) {
+        relCursor = childEnd;
+        continue;
+      }
+
+      if (child.kind === "hard_break") {
+        relCursor = childEnd;
+        flushLine(relCursor);
+        continue;
+      }
+
       const label =
         child.kind === "page_number"
           ? displayPageStr
@@ -272,19 +285,26 @@ function breakParagraphIntoLines(
         text: label,
         marks: child.marks,
         relFrom: relCursor,
-        relTo: relCursor + 1,
+        relTo: childEnd,
         width: atomWidth,
         isDynamicField: isDynamicLayoutFeedbackKind(child.kind),
       });
       lineX += atomWidth;
-      relCursor += 1;
+      relCursor = childEnd;
       continue;
     }
 
     const text = child.text;
-    let segStart = 0;
+    const childEnd = relCursor + text.length;
+    if (childEnd <= skipRel) {
+      relCursor = childEnd;
+      continue;
+    }
+
+    const startInChild = Math.max(0, skipRel - relCursor);
+    let segStart = startInChild;
     let segWidth = 0;
-    let i = 0;
+    let i = startInChild;
 
     while (i < text.length) {
       const cp = text.codePointAt(i)!;
@@ -319,17 +339,17 @@ function breakParagraphIntoLines(
         text: text.slice(segStart),
         marks: child.marks,
         relFrom: relCursor + segStart,
-        relTo: relCursor + text.length,
+        relTo: childEnd,
         width: w,
         isDynamicField: false,
       });
       lineX += w;
     }
 
-    relCursor += text.length;
+    relCursor = childEnd;
   }
 
-  if (currentFrags.length > 0 || lines.length === 0) {
+  if (currentFrags.length > 0 || (lines.length === 0 && skipRel < relCursor)) {
     flushLine(relCursor);
   }
 
@@ -672,21 +692,31 @@ function measureCellBands(
   tableId: string,
   displayPageStr: string,
   totalPagesStr: string,
+  consumedTokenWatermark = 0,
 ): MeasuredGridCell {
   const bands: MeasuredCellBand[] = [];
   let blockOpenCursor = resolvedCell.cellOpenPos + 1;
   const contentMaxWidth = Math.max(40, resolvedCell.width - CELL_PADDING_H * 2);
 
   for (const block of resolvedCell.cell.children) {
+    const blockEnd = blockOpenCursor + nodeSize(block);
+    if (consumedTokenWatermark >= blockEnd) {
+      blockOpenCursor = blockEnd;
+      continue;
+    }
+
     if (block.kind === "paragraph") {
       const innerContentStart = blockOpenCursor + 1;
-      const rawLines = breakParagraphIntoLines(
+      const skipRel = Math.max(0, consumedTokenWatermark - innerContentStart);
+      const rawLines = breakParagraphIntoLinesFrom(
         block,
+        skipRel,
         contentMaxWidth,
         displayPageStr,
         totalPagesStr,
       );
-      for (const rl of rawLines) {
+      for (let li = 0; li < rawLines.length; li += 1) {
+        const rl = rawLines[li]!;
         let fx = CELL_PADDING_H;
         const frags = rl.fragments.map((rf) => {
           const f = {
@@ -703,8 +733,10 @@ function measureCellBands(
           fx += rf.width;
           return f;
         });
+        const endDocPos = li === rawLines.length - 1 ? blockEnd : innerContentStart + rl.relTo;
         bands.push({
           height: rl.height,
+          endDocPos,
           lineTemplates: [
             {
               blockId: tableId,
@@ -756,16 +788,18 @@ function measureCellBands(
 
       bands.push({
         height: Math.max(DEFAULT_LINE_HEIGHT, ny),
+        endDocPos: blockEnd,
         lineTemplates: nestedTemplates,
       });
     }
 
-    blockOpenCursor += nodeSize(block);
+    blockOpenCursor = blockEnd;
   }
 
-  if (bands.length === 0) {
+  if (bands.length === 0 && consumedTokenWatermark === 0) {
     bands.push({
       height: DEFAULT_LINE_HEIGHT,
+      endDocPos: resolvedCell.cellOpenPos + nodeSize(resolvedCell.cell),
       lineTemplates: [
         {
           blockId: tableId,
@@ -797,28 +831,31 @@ function measureAllGridCells(
   grid: ResolvedTableGrid,
   displayPageStr: string,
   totalPagesStr: string,
+  tokenWatermarks: Readonly<Record<string, number>> = {},
 ): readonly MeasuredGridCell[] {
-  return grid.cells.map((c) => measureCellBands(c, grid.table.id, displayPageStr, totalPagesStr));
+  return grid.cells.map((c) =>
+    measureCellBands(
+      c,
+      grid.table.id,
+      displayPageStr,
+      totalPagesStr,
+      tokenWatermarks[c.cell.id] ?? 0,
+    ),
+  );
 }
 
 function solveRowHeights(
   numRows: number,
   measuredCells: readonly MeasuredGridCell[],
   startRow = 0,
-  incomingOffsets: Readonly<Record<string, number>> = {},
 ): readonly number[] {
   const heights = new Array<number>(numRows).fill(DEFAULT_LINE_HEIGHT + TABLE_ROW_PADDING_V);
 
   const remainingHeightOf = (mc: MeasuredGridCell): number => {
-    const consumed = incomingOffsets[mc.resolved.cell.id] ?? 0;
-    if (consumed >= mc.bands.length) {
+    if (mc.bands.length === 0) {
       return DEFAULT_LINE_HEIGHT + TABLE_ROW_PADDING_V;
     }
-    let h = 0;
-    for (let i = consumed; i < mc.bands.length; i += 1) {
-      h += mc.bands[i]!.height;
-    }
-    return Math.max(DEFAULT_LINE_HEIGHT, h) + TABLE_ROW_PADDING_V;
+    return Math.max(DEFAULT_LINE_HEIGHT, mc.totalContentHeight) + TABLE_ROW_PADDING_V;
   };
 
   // Pass 1: cells whose remaining span covers exactly 1 row
@@ -926,11 +963,15 @@ function buildBorders(
  */
 export function serializeTableGridBreakKey(token: TableGridBreakToken | null): string {
   if (!token) return "done";
-  const entries = Object.entries(token.cellLineOffsets)
+  const lineEntries = Object.entries(token.cellLineOffsets)
     .filter(([, offset]) => offset > 0)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const offsetsPart = entries.map(([id, off]) => `${id}=${off}`).join(",");
-  return `tbl:${token.tableId}@b${token.tableBlockIndex}:r${token.nextGridRow}:o[${offsetsPart}]`;
+  const tokenEntries = Object.entries(token.cellTokenOffsets)
+    .filter(([, offset]) => offset > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const linesPart = lineEntries.map(([id, off]) => `${id}=${off}`).join(",");
+  const tokensPart = tokenEntries.map(([id, off]) => `${id}=${off}`).join(",");
+  return `tbl:${token.tableId}@b${token.tableBlockIndex}:r${token.nextGridRow}:o[${linesPart}]:t[${tokensPart}]`;
 }
 
 /**
@@ -970,13 +1011,20 @@ export function paginateTableGrid(
     };
   }
 
-  const incomingOffsets: Readonly<Record<string, number>> = incomingToken
+  const incomingLineOffsets: Readonly<Record<string, number>> = incomingToken
     ? incomingToken.cellLineOffsets
     : {};
+  const incomingTokenOffsets: Readonly<Record<string, number>> = incomingToken
+    ? incomingToken.cellTokenOffsets
+    : {};
 
-  const measuredCells = measureAllGridCells(grid, displayPageStr, totalPagesStr);
-  const fullRowHeights = solveRowHeights(grid.numRows, measuredCells);
-  const remRowHeights = solveRowHeights(grid.numRows, measuredCells, startRow, incomingOffsets);
+  const remMeasuredCells = measureAllGridCells(
+    grid,
+    displayPageStr,
+    totalPagesStr,
+    incomingTokenOffsets,
+  );
+  const remRowHeights = solveRowHeights(grid.numRows, remMeasuredCells, startRow);
 
   const pageLines: TableLineBox[] = [];
   const realizedCells: RealizedTableCellBox[] = [];
@@ -984,6 +1032,8 @@ export function paginateTableGrid(
 
   // 1. Continuation page repeated header group (skipped if header >= page budget to guarantee forward progress)
   if (incomingToken !== null && grid.headerRowCount > 0 && startRow >= grid.headerRowCount) {
+    const headerMeasuredCells = measureAllGridCells(grid, displayPageStr, totalPagesStr);
+    const fullRowHeights = solveRowHeights(grid.numRows, headerMeasuredCells);
     let headerHeight = 0;
     for (let r = 0; r < grid.headerRowCount; r += 1) {
       headerHeight += fullRowHeights[r]!;
@@ -997,7 +1047,7 @@ export function paginateTableGrid(
         hy += fullRowHeights[r]!;
       }
 
-      for (const mc of measuredCells) {
+      for (const mc of headerMeasuredCells) {
         if (mc.resolved.originRow >= grid.headerRowCount) continue;
         const cStart = mc.resolved.originRow;
         const cEnd = Math.min(mc.resolved.endRowExclusive, grid.headerRowCount);
@@ -1049,6 +1099,32 @@ export function paginateTableGrid(
     endRow += 1;
   }
 
+  // D-2: Never emit an orphaned table header group alone at the bottom of a page that already has
+  // prior content when zero body rows fit below the header. Push the entire table to the next page.
+  if (
+    startRow === 0 &&
+    grid.headerRowCount > 0 &&
+    options.pageHasPriorContent &&
+    localY === options.cursorY &&
+    endRow <= grid.headerRowCount
+  ) {
+    const deferToken: TableGridBreakToken = {
+      tableBlockIndex: options.tableBlockIndex,
+      tableId: grid.table.id,
+      tableOpenPos: grid.tableOpenPos,
+      nextGridRow: 0,
+      cellLineOffsets: {},
+      cellTokenOffsets: {},
+    };
+    return {
+      lines: [],
+      cells: [],
+      consumedHeight: 0,
+      outgoingToken: deferToken,
+      breakKeyFragment: serializeTableGridBreakKey(deferToken),
+    };
+  }
+
   // Case A: At least one whole grid row fits on this page
   if (endRow > startRow) {
     const rowTopY = new Map<number, number>();
@@ -1059,8 +1135,9 @@ export function paginateTableGrid(
     }
 
     const nextCellLineOffsets: Record<string, number> = {};
+    const nextCellTokenOffsets: Record<string, number> = {};
 
-    for (const mc of measuredCells) {
+    for (const mc of remMeasuredCells) {
       if (mc.resolved.originRow >= endRow || mc.resolved.endRowExclusive <= startRow) {
         continue;
       }
@@ -1072,30 +1149,41 @@ export function paginateTableGrid(
       const lastRowTop = rowTopY.get(sliceEndRowExclusive - 1)!;
       const cellH = lastRowTop + remRowHeights[sliceEndRowExclusive - 1]! - cellY;
 
-      const lineStart = incomingOffsets[mc.resolved.cell.id] ?? 0;
+      const prevConsumedLines = incomingLineOffsets[mc.resolved.cell.id] ?? 0;
+      const prevWatermark = incomingTokenOffsets[mc.resolved.cell.id] ?? 0;
       const continuesOnNextPage = mc.resolved.endRowExclusive > endRow;
-      const isContinuationFromPrevPage = mc.resolved.originRow < startRow || lineStart > 0;
+      const isContinuationFromPrevPage =
+        mc.resolved.originRow < startRow || prevConsumedLines > 0 || prevWatermark > 0;
 
-      let lineEnd: number;
+      let consumeCount: number;
       if (!continuesOnNextPage) {
-        // All remaining lines are guaranteed to fit because `remRowHeights` covers `remainingHeightOf(mc)`
-        lineEnd = mc.bands.length;
+        // All remaining bands are guaranteed to fit because `remRowHeights` covers `remainingHeightOf(mc)`
+        consumeCount = mc.bands.length;
       } else {
-        // Consume as many lines as fit inside this partial row-span slice
+        // Consume as many remaining bands as fit inside this partial row-span slice
         const availContentH = Math.max(0, cellH - TABLE_ROW_PADDING_V);
         let accH = 0;
-        let idx = lineStart;
+        let idx = 0;
         while (idx < mc.bands.length && accH + mc.bands[idx]!.height <= availContentH) {
           accH += mc.bands[idx]!.height;
           idx += 1;
         }
-        lineEnd = idx;
-        if (lineEnd > 0) {
-          nextCellLineOffsets[mc.resolved.cell.id] = lineEnd;
+        consumeCount = idx;
+      }
+
+      const newLineOffset = prevConsumedLines + consumeCount;
+      const newWatermark = consumeCount > 0 ? mc.bands[consumeCount - 1]!.endDocPos : prevWatermark;
+
+      if (continuesOnNextPage) {
+        if (newLineOffset > 0) {
+          nextCellLineOffsets[mc.resolved.cell.id] = newLineOffset;
+        }
+        if (newWatermark > 0) {
+          nextCellTokenOffsets[mc.resolved.cell.id] = newWatermark;
         }
       }
 
-      materializeCellSliceLines(mc, lineStart, lineEnd, cellX, cellY, false, pageLines);
+      materializeCellSliceLines(mc, 0, consumeCount, cellX, cellY, false, pageLines);
       realizedCells.push({
         cellId: mc.resolved.cell.id,
         cellOpenPos: mc.resolved.cellOpenPos,
@@ -1113,9 +1201,9 @@ export function paginateTableGrid(
         isRepeatedTableHeader: false,
         isContinuationFromPrevPage,
         continuesOnNextPage,
-        consumedLineStart: lineStart,
-        consumedLineEnd: lineEnd,
-        totalMeasuredLines: mc.bands.length,
+        consumedLineStart: prevConsumedLines,
+        consumedLineEnd: newLineOffset,
+        totalMeasuredLines: prevConsumedLines + mc.bands.length,
         borders: buildBorders(isContinuationFromPrevPage, continuesOnNextPage, borderPolicy),
       });
     }
@@ -1130,6 +1218,7 @@ export function paginateTableGrid(
             tableOpenPos: grid.tableOpenPos,
             nextGridRow: endRow,
             cellLineOffsets: nextCellLineOffsets,
+            cellTokenOffsets: nextCellTokenOffsets,
           }
         : null;
 
@@ -1145,16 +1234,21 @@ export function paginateTableGrid(
   // Case B: Even the single row `startRow` does not fit in `remainingBudget`
   // If prior content exists on this page (and we haven't placed anything yet), defer to next page
   if (options.pageHasPriorContent && localY === options.cursorY) {
-    const deferOffsets: Record<string, number> = {};
-    for (const [k, v] of Object.entries(incomingOffsets)) {
-      if (v > 0) deferOffsets[k] = v;
+    const deferLineOffsets: Record<string, number> = {};
+    for (const [k, v] of Object.entries(incomingLineOffsets)) {
+      if (v > 0) deferLineOffsets[k] = v;
+    }
+    const deferTokenOffsets: Record<string, number> = {};
+    for (const [k, v] of Object.entries(incomingTokenOffsets)) {
+      if (v > 0) deferTokenOffsets[k] = v;
     }
     const deferToken: TableGridBreakToken = {
       tableBlockIndex: options.tableBlockIndex,
       tableId: grid.table.id,
       tableOpenPos: grid.tableOpenPos,
       nextGridRow: startRow,
-      cellLineOffsets: deferOffsets,
+      cellLineOffsets: deferLineOffsets,
+      cellTokenOffsets: deferTokenOffsets,
     };
     return {
       lines: [],
@@ -1166,15 +1260,16 @@ export function paginateTableGrid(
   }
 
   // Mid-row line-granularity split at `startRow` (guarantees strict forward progress on oversized cells)
-  const activeCells = measuredCells.filter(
+  const activeCells = remMeasuredCells.filter(
     (mc) => mc.resolved.originRow <= startRow && startRow < mc.resolved.endRowExclusive,
   );
   const contentBudget = Math.max(DEFAULT_LINE_HEIGHT, remainingBudget - TABLE_ROW_PADDING_V);
 
   const plannedSlices: Array<{
     readonly mc: MeasuredGridCell;
-    readonly lineStart: number;
-    readonly lineEnd: number;
+    readonly prevConsumedLines: number;
+    readonly prevWatermark: number;
+    readonly consumeCount: number;
     readonly sliceContentH: number;
   }> = [];
 
@@ -1182,17 +1277,18 @@ export function paginateTableGrid(
   let anyEndingCellIncomplete = false;
 
   for (const mc of activeCells) {
-    const lineStart = incomingOffsets[mc.resolved.cell.id] ?? 0;
+    const prevConsumedLines = incomingLineOffsets[mc.resolved.cell.id] ?? 0;
+    const prevWatermark = incomingTokenOffsets[mc.resolved.cell.id] ?? 0;
     let accH = 0;
-    let idx = lineStart;
+    let idx = 0;
     while (idx < mc.bands.length && accH + mc.bands[idx]!.height <= contentBudget) {
       accH += mc.bands[idx]!.height;
       idx += 1;
     }
     // Guarantee forward progress even if a single band exceeds `contentBudget`
-    if (idx === lineStart && lineStart < mc.bands.length) {
-      accH += mc.bands[idx]!.height;
-      idx += 1;
+    if (idx === 0 && mc.bands.length > 0) {
+      accH += mc.bands[0]!.height;
+      idx = 1;
     }
     if (accH > maxSliceContentH) {
       maxSliceContentH = accH;
@@ -1200,24 +1296,41 @@ export function paginateTableGrid(
     if (mc.resolved.endRowExclusive === startRow + 1 && idx < mc.bands.length) {
       anyEndingCellIncomplete = true;
     }
-    plannedSlices.push({ mc, lineStart, lineEnd: idx, sliceContentH: accH });
+    plannedSlices.push({
+      mc,
+      prevConsumedLines,
+      prevWatermark,
+      consumeCount: idx,
+      sliceContentH: accH,
+    });
   }
 
   const sliceHeight = Math.max(DEFAULT_LINE_HEIGHT, maxSliceContentH) + TABLE_ROW_PADDING_V;
   const nextCellLineOffsets: Record<string, number> = {};
+  const nextCellTokenOffsets: Record<string, number> = {};
 
   for (const ps of plannedSlices) {
     const cellX = options.xStart + ps.mc.resolved.xOffset;
     const cellY = localY;
-    const isContinuationFromPrevPage = ps.mc.resolved.originRow < startRow || ps.lineStart > 0;
+    const isContinuationFromPrevPage =
+      ps.mc.resolved.originRow < startRow || ps.prevConsumedLines > 0 || ps.prevWatermark > 0;
     const continuesOnNextPage =
       anyEndingCellIncomplete || ps.mc.resolved.endRowExclusive > startRow + 1;
 
-    if (continuesOnNextPage && ps.lineEnd > 0) {
-      nextCellLineOffsets[ps.mc.resolved.cell.id] = ps.lineEnd;
+    const newLineOffset = ps.prevConsumedLines + ps.consumeCount;
+    const newWatermark =
+      ps.consumeCount > 0 ? ps.mc.bands[ps.consumeCount - 1]!.endDocPos : ps.prevWatermark;
+
+    if (continuesOnNextPage) {
+      if (newLineOffset > 0) {
+        nextCellLineOffsets[ps.mc.resolved.cell.id] = newLineOffset;
+      }
+      if (newWatermark > 0) {
+        nextCellTokenOffsets[ps.mc.resolved.cell.id] = newWatermark;
+      }
     }
 
-    materializeCellSliceLines(ps.mc, ps.lineStart, ps.lineEnd, cellX, cellY, false, pageLines);
+    materializeCellSliceLines(ps.mc, 0, ps.consumeCount, cellX, cellY, false, pageLines);
     realizedCells.push({
       cellId: ps.mc.resolved.cell.id,
       cellOpenPos: ps.mc.resolved.cellOpenPos,
@@ -1235,9 +1348,9 @@ export function paginateTableGrid(
       isRepeatedTableHeader: false,
       isContinuationFromPrevPage,
       continuesOnNextPage,
-      consumedLineStart: ps.lineStart,
-      consumedLineEnd: ps.lineEnd,
-      totalMeasuredLines: ps.mc.bands.length,
+      consumedLineStart: ps.prevConsumedLines,
+      consumedLineEnd: newLineOffset,
+      totalMeasuredLines: ps.prevConsumedLines + ps.mc.bands.length,
       borders: buildBorders(isContinuationFromPrevPage, continuesOnNextPage, borderPolicy),
     });
   }
@@ -1253,6 +1366,7 @@ export function paginateTableGrid(
           tableOpenPos: grid.tableOpenPos,
           nextGridRow,
           cellLineOffsets: nextCellLineOffsets,
+          cellTokenOffsets: nextCellTokenOffsets,
         }
       : null;
 

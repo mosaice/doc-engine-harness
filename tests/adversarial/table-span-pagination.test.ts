@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createAtom,
   createDocument,
   createParagraph,
   createTable,
@@ -506,5 +507,212 @@ describe("Track 2B: Cross-page rowSpan/colSpan table grid & pagination", () => {
     expect(actual.map((f) => ({ posFrom: f.posFrom, posTo: f.posTo, text: f.text }))).toEqual(
       expected,
     );
+  });
+
+  it("D-1(a): does not duplicate tokens when {PAGE} widens from '9' to '10' across a split cell", () => {
+    // Width chosen so `"A".repeat(20)` (170px) + `"9"` (18px) = 188px fits on 1 line (contentMaxWidth = 190px),
+    // while `"A".repeat(20)` + `"10"` (25px) = 195px wraps onto 2 lines!
+    const tbl = createTable(
+      [
+        createTableRow(
+          [
+            createTableCell(
+              [
+                createParagraph([createText("A".repeat(20)), createAtom("page_number")]),
+                createParagraph([createText("SECOND_PARA")]),
+              ],
+              {},
+              "c_widen",
+            ),
+          ],
+          {},
+          "r0",
+        ),
+      ],
+      {},
+      "tbl_d1a",
+    );
+
+    const grid = resolveTableGrid(tbl, 0, 202); // cell width 202 -> contentMaxWidth = 190
+    // Page 1 (page "9"): fits 1 line (32px <= 40px), so para0 finishes on page 1 and para1 overflows
+    const p1 = paginateTableGrid(grid, {
+      tableBlockIndex: 0,
+      xStart: 56,
+      cursorY: 56,
+      bodyBottom: 56 + 40,
+      displayPageStr: "9",
+      totalPagesStr: "20",
+      incomingToken: null,
+      pageHasPriorContent: false,
+    });
+    expect(p1.outgoingToken).not.toBeNull();
+
+    // Page 2 (page "10"): resumes strictly after consumed token watermark
+    const p2 = paginateTableGrid(grid, {
+      tableBlockIndex: 0,
+      xStart: 56,
+      cursorY: 56,
+      bodyBottom: 56 + 200,
+      displayPageStr: "10",
+      totalPagesStr: "20",
+      incomingToken: p1.outgoingToken,
+      pageHasPriorContent: false,
+    });
+    expect(p2.outgoingToken).toBeNull();
+
+    const allFrags = [...p1.lines, ...p2.lines]
+      .filter((l) => !l.isRepeatedTableHeader)
+      .flatMap((l) => l.fragments);
+
+    // Every single token position across both pages must appear once and only once
+    const seenPositions = new Set<number>();
+    for (const f of allFrags) {
+      for (let pos = f.posFrom; pos < f.posTo; pos += 1) {
+        expect(seenPositions.has(pos)).toBe(false);
+        seenPositions.add(pos);
+      }
+    }
+    // 20 ('A's) + 1 (page_number) + 11 ('SECOND_PARA') = 32 tokens total
+    expect(seenPositions.size).toBe(32);
+    expect(allFrags.filter((f) => f.kind === "page_number")).toHaveLength(1);
+    expect(allFrags.some((f) => f.text === "SECOND_PARA")).toBe(true);
+  });
+
+  it("D-1(b): does not drop tokens when {PAGE} narrows from '10' to '1' across a split cell", () => {
+    // With displayPageStr="10", `"A".repeat(20)` (170px) fits line 1 while `page_number` (25px) + `"TAIL"` wraps to line 2.
+    // On page 2 with displayPageStr="1" (18px), full para WOULD fit on 1 line, so line-index resume would drop `page_number + "TAIL"`!
+    const tbl = createTable(
+      [
+        createTableRow(
+          [
+            createTableCell(
+              [
+                createParagraph([
+                  createText("A".repeat(20)),
+                  createAtom("page_number"),
+                  createText("TAIL"),
+                ]),
+              ],
+              {},
+              "c_narrow",
+            ),
+          ],
+          {},
+          "r0",
+        ),
+      ],
+      {},
+      "tbl_d1b",
+    );
+
+    const grid = resolveTableGrid(tbl, 0, 202); // contentMaxWidth = 190
+    const p1 = paginateTableGrid(grid, {
+      tableBlockIndex: 0,
+      xStart: 56,
+      cursorY: 56,
+      bodyBottom: 56 + 40,
+      displayPageStr: "10",
+      totalPagesStr: "20",
+      incomingToken: null,
+      pageHasPriorContent: false,
+    });
+    expect(p1.outgoingToken).not.toBeNull();
+
+    const p2 = paginateTableGrid(grid, {
+      tableBlockIndex: 0,
+      xStart: 56,
+      cursorY: 56,
+      bodyBottom: 56 + 200,
+      displayPageStr: "1",
+      totalPagesStr: "20",
+      incomingToken: p1.outgoingToken,
+      pageHasPriorContent: false,
+    });
+    expect(p2.outgoingToken).toBeNull();
+
+    const allFrags = [...p1.lines, ...p2.lines]
+      .filter((l) => !l.isRepeatedTableHeader)
+      .flatMap((l) => l.fragments);
+
+    const seenPositions = new Set<number>();
+    for (const f of allFrags) {
+      for (let pos = f.posFrom; pos < f.posTo; pos += 1) {
+        expect(seenPositions.has(pos)).toBe(false);
+        seenPositions.add(pos);
+      }
+    }
+    // 20 ('A's) + 1 (page_number) + 4 ('TAIL') = 25 tokens total (zero dropped!)
+    expect(seenPositions.size).toBe(25);
+    expect(allFrags.filter((f) => f.kind === "page_number")).toHaveLength(1);
+    const tailText = allFrags
+      .filter((f) => f.kind === "text")
+      .map((f) => f.text)
+      .join("");
+    expect(tailText).toBe(`${"A".repeat(20)}TAIL`);
+  });
+
+  it("D-2: defers whole table to next page instead of emitting an orphan header at page bottom when pageHasPriorContent is true", () => {
+    const tbl = createTable(
+      [
+        createTableRow(
+          [createTableCell([createParagraph([createText("HeaderCol")])], {}, "h0_c0")],
+          { isHeader: true },
+          "h0",
+        ),
+        createTableRow(
+          [createTableCell([createParagraph([createText("BodyRow1")])], {}, "b0_c0")],
+          {},
+          "b0",
+        ),
+        createTableRow(
+          [createTableCell([createParagraph([createText("BodyRow2")])], {}, "b1_c0")],
+          {},
+          "b1",
+        ),
+      ],
+      {},
+      "tbl_orphan_hdr",
+    );
+
+    const grid = resolveTableGrid(tbl, 0, 300);
+    // Remaining budget = 40px: fits header row (32px) alone, but NOT header + body row (64px)
+    const p1 = paginateTableGrid(grid, {
+      tableBlockIndex: 2,
+      xStart: 56,
+      cursorY: 500,
+      bodyBottom: 540,
+      incomingToken: null,
+      pageHasPriorContent: true,
+    });
+
+    expect(p1.lines).toHaveLength(0);
+    expect(p1.cells).toHaveLength(0);
+    expect(p1.consumedHeight).toBe(0);
+    expect(p1.outgoingToken).not.toBeNull();
+    expect(p1.outgoingToken?.nextGridRow).toBe(0);
+
+    // Next fresh page (`pageHasPriorContent: false`) renders header + body together!
+    const p2 = paginateTableGrid(grid, {
+      tableBlockIndex: 2,
+      xStart: 56,
+      cursorY: 56,
+      bodyBottom: 56 + 200,
+      incomingToken: p1.outgoingToken,
+      pageHasPriorContent: false,
+    });
+    expect(p2.outgoingToken).toBeNull();
+    expect(p2.cells.map((c) => c.cellId)).toEqual(["h0_c0", "b0_c0", "b1_c0"]);
+
+    // When `pageHasPriorContent: false` on a tiny 40px page, still makes forward progress (no infinite loop)
+    const tinyP1 = paginateTableGrid(grid, {
+      tableBlockIndex: 2,
+      xStart: 56,
+      cursorY: 56,
+      bodyBottom: 56 + 40,
+      incomingToken: null,
+      pageHasPriorContent: false,
+    });
+    expect(tinyP1.cells.length).toBeGreaterThan(0);
+    expect(tinyP1.outgoingToken?.nextGridRow).toBe(1);
   });
 });
