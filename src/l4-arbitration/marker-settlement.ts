@@ -160,12 +160,14 @@ export function buildCellClearFourStepPlan(
   const steps: Step[] = [];
 
   // Step 2 (Step 1 attr update omitted when attrs unchanged): Insert fresh empty paragraph after old children
-  steps.push({
+  const insertFreshStep: Step = {
     kind: "replace",
     from: cellContentEnd,
     to: cellContentEnd,
     slice: new Slice([freshPara], 0, 0),
-  });
+  };
+  steps.push(insertFreshStep);
+  const insertFreshMap = getStepMap(insertFreshStep);
 
   // Fresh paragraph's inner caret slot after Step 2 is at `cellContentEnd + 1`
   const freshInnerSlotBeforeOldRemoval = cellContentEnd + 1;
@@ -193,7 +195,11 @@ export function buildCellClearFourStepPlan(
       steps.push({
         kind: "annotation",
         action: "upsert",
-        entry: { ...ann, start: freshInnerSlotBeforeOldRemoval },
+        entry: {
+          ...ann,
+          start: freshInnerSlotBeforeOldRemoval,
+          end: insertFreshMap.map(ann.end, ann.endAssoc),
+        },
       });
     } else if (!startInside && endInside) {
       steps.push({
