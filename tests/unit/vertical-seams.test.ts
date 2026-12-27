@@ -500,4 +500,28 @@ describe("Vertical Seam Contracts & Blind-Review Ratchets (L0-L9)", () => {
     const badMirrorEmpty = new Mapping([rollback, StepMap.EMPTY]).setMirror(0, 1);
     expect(badMirrorEmpty.mapResult(6, 1)).toEqual({ pos: 5, deleted: true });
   });
+
+  it("L5 StepMap.mapResult touching-range assoc > 0 law (touching deletions & co-located insertions)", () => {
+    const touchingDeletes = new StepMap([
+      [12, 2, 0],
+      [14, 8, 0],
+    ]);
+    // p = 22 forward then inverse round-trips cleanly to 22
+    const mapped22 = touchingDeletes.map(22, 1);
+    expect(mapped22).toBe(12);
+    expect(touchingDeletes.invert().map(mapped22, 1)).toBe(22);
+
+    // p = 14 with assoc = 1 enters the touching second triple [14, 8, 0] -> deleted: true
+    expect(touchingDeletes.mapResult(14, 1)).toEqual({ pos: 12, deleted: true });
+    // p = 12 with assoc = -1 stays attached to the left of [12, 2, 0] -> deleted: false
+    expect(touchingDeletes.mapResult(12, -1)).toEqual({ pos: 12, deleted: false });
+
+    // Co-located zero-oldSize insertions [[12, 0, 2], [12, 0, 8]]
+    const colocatedInserts = new StepMap([
+      [12, 0, 2],
+      [12, 0, 8],
+    ]);
+    expect(colocatedInserts.mapResult(12, -1)).toEqual({ pos: 12, deleted: false });
+    expect(colocatedInserts.mapResult(12, 1)).toEqual({ pos: 22, deleted: false });
+  });
 });

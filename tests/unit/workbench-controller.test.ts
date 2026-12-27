@@ -441,4 +441,67 @@ describe("WorkbenchController (Headless L1-L9 Dual-Client & Time-Travel Lab)", (
       "Corp Report · Page 2 of 2",
     );
   });
+
+  it("E-4a: stepVisualArrow applies pageTokenDelta on === reused Page 2+ after a +10 char Page 1 edit", () => {
+    const ctrl = new WorkbenchController();
+    ctrl.runScenario(1);
+    const beforeLayout = ctrl.getEngine("A").getLayout();
+    expect(beforeLayout.pages.length).toBeGreaterThanOrEqual(2);
+    const reusedIdx = beforeLayout.pages.length - 1;
+    const trailingPageBefore = beforeLayout.pages[reusedIdx]!;
+
+    // Insert +10 chars on Page 1 so the trailing page is === reference-reused with pageTokenDelta === 10
+    ctrl.setSelection({ kind: "text", anchor: 1, head: 1 }, "A");
+    ctrl.dispatchCommand("insert_text", { text: "0123456789" }, "A");
+    const afterLayout = ctrl.getEngine("A").getLayout();
+    expect(afterLayout.pages[reusedIdx]).toBe(trailingPageBefore);
+    expect(afterLayout.pageTokenDeltas[reusedIdx]).toBe(10);
+
+    // Place caret at the adjusted start of the reused trailing page's first non-header line
+    const firstBodyLine = trailingPageBefore.lines.find((l) => !l.isRepeatedTableHeader)!;
+    const adjustedStart = firstBodyLine.posFrom + 10;
+    ctrl.setSelection({ kind: "text", anchor: adjustedStart, head: adjustedStart }, "A");
+
+    const steppedRight = ctrl.stepVisualArrow("right", "A");
+    expect(steppedRight.pos).toBe(adjustedStart + 1);
+    const steppedLeft = ctrl.stepVisualArrow("left", "A");
+    expect(steppedLeft.pos).toBe(adjustedStart);
+  });
+
+  it("E-4b: flushSendableCollabBatch seals top history coalescing so Client A undo after sync never traps un-undoable text", () => {
+    const ctrl = new WorkbenchController();
+    ctrl.runScenario(3); // Manual queue mode, Client A has "Alice:" and Client B has " [BobPeerEdit]"
+
+    // Flush Client A's "Alice:" to server (seals top history item!)
+    expect(ctrl.sendClientToServer("A").ok).toBe(true);
+
+    // Client A immediately types "SecondA:" (would have coalesced into "Alice:" if unsealed!)
+    ctrl.dispatchCommand("insert_text", { text: "SecondA:" }, "A");
+
+    // Sync all queues with Client B
+    const net = ctrl.syncAllNetwork();
+    expect(net.convergenceStatus).toBe("CONVERGED");
+    expect(ctrl.getPlainText("A")).toContain("Alice:SecondA:");
+    expect(ctrl.getPlainText("A")).toContain("[BobPeerEdit]");
+
+    // First Undo removes ONLY "SecondA:" while cleanly preserving "Alice:" and Bob's peer edit
+    expect(ctrl.undo("A")).toBe(true);
+    expect(ctrl.getPlainText("A")).toContain("Alice:");
+    expect(ctrl.getPlainText("A")).not.toContain("SecondA:");
+    expect(ctrl.getPlainText("A")).toContain("[BobPeerEdit]");
+
+    // Second Undo removes "Alice:" cleanly while still preserving Bob's peer edit
+    expect(ctrl.undo("A")).toBe(true);
+    expect(ctrl.getPlainText("A")).not.toContain("Alice:");
+    expect(ctrl.getPlainText("A")).toContain("[BobPeerEdit]");
+  });
+
+  it("Scenario 7: runs 65p/167-float incremental keystroke benchmark and reports PASS telemetry", () => {
+    const ctrl = new WorkbenchController();
+    const res = ctrl.runScenario(7);
+    expect(res.scenarioId).toBe(7);
+    expect(res.message).toContain("PASSED");
+    expect(res.message).toContain("167 floats");
+    expect(res.message).toContain("=== reuse");
+  });
 });

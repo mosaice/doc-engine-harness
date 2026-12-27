@@ -71,6 +71,16 @@ pnpm gate
 # L2 发版与高危架构门禁：L1 高轮次仿真 + 护栏违规注入自测 + Stryker 代码变异测试 + 本机 dv 语义规则分叉扫描
 pnpm gate:deep
 
-# 启动双栏交互式架构透视工作台（左 Canvas 分页交互画布 + 右 L1-L9 实时事务/双树复用/协同变基观测仪）
+# 启动双栏交互式架构透视工作台（双端协同沙盒 + Step 时间旅行 + BiDi/页眉页脚子流 + 65 页 167 浮图性能门禁）
 pnpm dev
 ```
+
+---
+
+## 四、深度工业能力覆盖
+
+- **OOXML / VML 反腐败与 6 类跨文档依赖对账**：`spec/ooxml-vml-anticorruption.json`、`spec/dependency-reconciliation.json`（样式/编号/脚注/尾注/批注/书签双边重映射）。
+- **UAX #9 双向排版与跨页合并单元格**：`src/l8-layout/bidi.ts`（视觉光标步进与分裂光标亲和）、`src/l8-layout/table-grid.ts`（2D `rowSpan`/`colSpan` 跨页切分与重复表头）。
+- **页眉页脚独立子流与 `linkToPrevious`**：`src/l8-layout/header-footer.ts` + `src/l1-input/subflow-session.ts`。
+- **65 页 167 浮动对象增量性能门禁**：`spec/performance-budgets.json` + `src/l8-layout/perf-harness.ts`（`PageBox ===` 99%+ 零重排复用、冷/增排版全量等价校验、`<1ms` 首页键入）。
+- **纯 L7 多端飞行队列沙盒 & 纯 L6 Step 时间旅行**：`src/l7-collab/network-sandbox.ts`（乱序投递、离线缓冲、OT 变基与选择性撤销）、`src/l6-history/time-travel.ts`（零整树克隆回放/回滚）。

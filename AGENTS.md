@@ -38,6 +38,10 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | UAX #9 BiDi classification, visual reordering & split-caret affinity | `spec/bidi-direction.json` -> `src/l8-layout/bidi.ts` |
 | Cross-page `rowSpan`/`colSpan` 2D table grid solver & paginator | `src/l8-layout/table-grid.ts` (shared primitives in `src/l8-layout/primitives.ts`) |
 | Header/Footer subflows, `linkToPrevious` & isolated subflow sessions | `spec/header-footer-subflow.json` -> `src/l8-layout/header-footer.ts` + `src/l1-input/subflow-session.ts` |
+| 65-page / 167-float perf budgets & incremental layout equivalence | `spec/performance-budgets.json` -> `src/l8-layout/perf-harness.ts` |
+| Step-delta transaction time-travel log & cursor scrub | `src/l6-history/time-travel.ts` |
+| Deterministic N-peer OT flight-queue network sandbox | `src/l7-collab/network-sandbox.ts` |
+| Headless dual-client workbench controller & interactive UI | `workbench/workbench-controller.ts` + `workbench/main.ts` |
 
 ## Hard Prohibitions (Enforced by Compiler & `pnpm gate`)
 

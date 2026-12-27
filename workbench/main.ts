@@ -1,5 +1,9 @@
 import { selectionComparisonKey } from "../src/l2-selection/index.ts";
-import type { HeaderFooterBandLayout, RealizedTableCellBox } from "../src/l8-layout/index.ts";
+import {
+  type HeaderFooterBandLayout,
+  type RealizedTableCellBox,
+  resolveEffectivePageTokenDelta,
+} from "../src/l8-layout/index.ts";
 import { paintFormOfCaret } from "../src/l9-view/index.ts";
 import { type ClientId, WorkbenchController } from "./workbench-controller.ts";
 
@@ -258,6 +262,7 @@ function renderClientCanvas(canvasId: string, clientId: ClientId): void {
     }
 
     // Lines & Inline fragments
+    const pageDelta = resolveEffectivePageTokenDelta(layout, page.pageIndex);
     for (const line of page.lines) {
       const ly = toScreenY(line.y);
 
@@ -266,10 +271,12 @@ function renderClientCanvas(canvasId: string, clientId: ClientId): void {
         ctx.fillRect(pageLeft + line.x, ly - 2, line.width, line.height);
       }
 
-      // Selection range highlight
+      // Selection range highlight (adjusted by O(1) pageTokenDelta for === reused pages)
       if (!selection.empty) {
-        const overlapFrom = Math.max(line.posFrom, selection.from);
-        const overlapTo = Math.min(line.posTo, selection.to);
+        const lineFrom = line.posFrom + pageDelta;
+        const lineTo = line.posTo + pageDelta;
+        const overlapFrom = Math.max(lineFrom, selection.from);
+        const overlapTo = Math.min(lineTo, selection.to);
         if (
           overlapTo > overlapFrom ||
           (selection.kind === "cell" &&
@@ -832,13 +839,17 @@ function renderAll(): void {
 
 function mountScenarioButtons(): void {
   const bar = document.getElementById("scenario-bar")!;
-  const scenarios: ReadonlyArray<{ readonly id: 1 | 2 | 3 | 4 | 5 | 6; readonly label: string }> = [
+  const scenarios: ReadonlyArray<{
+    readonly id: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+    readonly label: string;
+  }> = [
     { id: 1, label: "1. Multi-Domain Showcase" },
     { id: 2, label: "2. Page 1 Edit -> === Early-Exit" },
     { id: 3, label: "3. Dual-Client OT + Selective Undo" },
     { id: 4, label: "4. BiDi Split-Caret & Arrows" },
     { id: 5, label: "5. Header/Footer Subflow" },
     { id: 6, label: "6. 6-Cat Paste & Fallback" },
+    { id: 7, label: "7. 65p/167-Float Perf Gate" },
   ];
 
   for (const sc of scenarios) {

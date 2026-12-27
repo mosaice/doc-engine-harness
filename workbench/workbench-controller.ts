@@ -22,31 +22,38 @@ import {
   type SubflowCloseOutcome,
   type SubflowCommandOutcome,
 } from "../src/l1-input/index.ts";
-import {
-  type CanonicalSelection,
-  commitSelectionWrite,
-  type SelectionCandidate,
-} from "../src/l2-selection/index.ts";
+import type { CanonicalSelection, SelectionCandidate } from "../src/l2-selection/index.ts";
 import type {
   CommandExecutionOutcome,
   CommandId,
   CommandParams,
 } from "../src/l3-commands/index.ts";
-import { applyStep, invertStep, type KernelDocState, type Step } from "../src/l5-step/index.ts";
+import type { KernelDocState, Step } from "../src/l5-step/index.ts";
+import {
+  createTimeTravelLog,
+  recordTimeTravelTransaction,
+  scrubToFrame,
+  type TimeTravelFrame,
+  type TimeTravelSource,
+  type TransactionTimeTravelLog,
+} from "../src/l6-history/index.ts";
 import { AuthoritativeCollabServer, type WireStepEnvelope } from "../src/l7-collab/index.ts";
 import {
   type BidiAffinity,
   type BidiVisualFragment,
   computePageOffsetInSection,
+  evaluateIncrementalKeystrokeBenchmark,
   extractSectionPropsList,
   type HeaderFooterCatalog,
   type HeaderFooterSlotKey,
   type HitTestResult,
+  type IncrementalKeystrokeBenchmarkReport,
   type LayoutSnapshot,
   layoutDocument,
   layoutPageHeaderFooterBands,
   type PageBox,
   type PageHeaderFooterLayout,
+  resolveEffectivePageTokenDelta,
   resolveEffectiveSubflow,
   type SubflowKind,
   stepVisualCaret,
@@ -61,18 +68,9 @@ export type ClientId = "A" | "B";
 export type CanvasViewMode = "single" | "dual";
 export type ConvergenceStatus = "CONVERGED" | "IN_FLIGHT_DIVERGED" | "OFFLINE_BUFFERED";
 
-export type TimelineFrameSource = "command" | "paste" | "undo" | "redo" | "remote_ot";
+export type TimelineFrameSource = TimeTravelSource;
 
-export interface TimelineStepFrame {
-  readonly frameIndex: number;
-  readonly source: TimelineFrameSource;
-  readonly label: string;
-  readonly forwardSteps: readonly Step[];
-  readonly inverseSteps: readonly Step[];
-  readonly selectionBefore: SelectionCandidate;
-  readonly selectionAfter: SelectionCandidate;
-  readonly stepsSummary: readonly string[];
-}
+export type TimelineStepFrame = TimeTravelFrame;
 
 export interface TimeTravelProjection {
   readonly clientId: ClientId;
@@ -138,65 +136,6 @@ export type WorkbenchCommandResult =
 
 export type WorkbenchPasteResult =
   ClipboardPasteOutcome | { readonly status: "blocked_time_travel"; readonly message: string };
-
-interface ClientTimeline {
-  readonly baselineDoc: DocumentNode;
-  readonly baselineAnnotations: AnnotationTable;
-  readonly baselineSelection: SelectionCandidate;
-  frames: TimelineStepFrame[];
-  scrubIndex: number | null;
-  projection: TimeTravelProjection | null;
-}
-
-function toSelectionCandidate(sel: CanonicalSelection): SelectionCandidate {
-  if (sel.kind === "cell") {
-    return {
-      kind: "cell",
-      tablePos: sel.tablePos,
-      anchorCellPos: sel.anchorCellPos,
-      headCellPos: sel.headCellPos,
-    };
-  }
-  if (sel.kind === "node") {
-    return { kind: "node", pos: sel.from };
-  }
-  return {
-    kind: "text",
-    anchor: sel.anchor,
-    head: sel.head,
-    affinity: sel.affinity,
-    storedMarks: sel.storedMarks,
-  };
-}
-
-function summarizeSteps(steps: readonly Step[]): readonly string[] {
-  return steps.map((s) =>
-    s.kind === "replace"
-      ? `Replace(${s.from}..${s.to}, slice=${s.slice.size})`
-      : s.kind === "attr"
-        ? `Attr(pos=${s.pos})`
-        : s.kind === "mark"
-          ? `Mark(${s.op} ${s.mark} ${s.from}..${s.to})`
-          : `Annotation(${s.action} ${s.entry.kind}:${s.entry.id} [${s.entry.start}..${s.entry.end}])`,
-  );
-}
-
-function computeInverseSteps(
-  beforeState: KernelDocState,
-  forwardSteps: readonly Step[],
-): readonly Step[] {
-  let cursor = beforeState;
-  const perStepInvs: Array<readonly Step[]> = [];
-  for (const step of forwardSteps) {
-    perStepInvs.push(invertStep(cursor, step));
-    cursor = applyStep(cursor, step);
-  }
-  const inverseSteps: Step[] = [];
-  for (let i = perStepInvs.length - 1; i >= 0; i -= 1) {
-    inverseSteps.push(...perStepInvs[i]!);
-  }
-  return inverseSteps;
-}
 
 export function buildMultiDomainShowcaseDocument(): {
   doc: DocumentNode;
@@ -277,6 +216,9 @@ export function buildMultiDomainShowcaseDocument(): {
         createTableCell([createParagraph([createText("Mirror-Pair + Selective Undo")])]),
       ]),
     ]),
+    createParagraph([], {
+      sectionProps: { ...compactPageSection, sectionType: "nextPage" },
+    }),
     createParagraph([
       createText(
         "Trailing Page Paragraph: Edit paragraph 1 and watch trailing PageBox instances highlight GREEN (=== reference reused)!",
@@ -339,7 +281,8 @@ export function buildMultiDomainShowcaseDocument(): {
 export class WorkbenchController {
   private clients!: Record<ClientId, DocumentEngineCoordinator>;
   private subflows!: Record<ClientId, HeaderFooterSubflowSessionManager>;
-  private timelines!: Record<ClientId, ClientTimeline>;
+  private timelines!: Record<ClientId, TransactionTimeTravelLog>;
+  private timeTravelProjections!: Record<ClientId, TimeTravelProjection | null>;
   private prevPages!: Record<ClientId, readonly PageBox[]>;
   private server!: AuthoritativeCollabServer;
 
@@ -419,11 +362,11 @@ export class WorkbenchController {
     for (const cid of ["A", "B"] as const) {
       this.prevPages[cid] = this.clients[cid].getLayout().pages;
       this.clients[cid].setHidePageWhitespace(hide);
-      const tl = this.timelines[cid];
-      if (tl.projection) {
-        tl.projection = {
-          ...tl.projection,
-          placements: computePageViewPlacements(tl.projection.layout, {
+      const proj = this.timeTravelProjections[cid];
+      if (proj) {
+        this.timeTravelProjections[cid] = {
+          ...proj,
+          placements: computePageViewPlacements(proj.layout, {
             hidePageWhitespace: hide,
             pageGap: 24,
           }),
@@ -475,7 +418,7 @@ export class WorkbenchController {
     };
   }
 
-  public getTimelineFrames(clientId: ClientId = this.activeClient): readonly TimelineStepFrame[] {
+  public getTimelineFrames(clientId: ClientId = this.activeClient): readonly TimeTravelFrame[] {
     return this.timelines[clientId].frames;
   }
 
@@ -484,37 +427,37 @@ export class WorkbenchController {
   }
 
   public getScrubIndex(clientId: ClientId = this.activeClient): number {
-    const tl = this.timelines[clientId];
-    return tl.scrubIndex ?? tl.frames.length;
+    return this.timelines[clientId].cursorIndex;
   }
 
   public isTimeTraveling(clientId: ClientId = this.activeClient): boolean {
     const tl = this.timelines[clientId];
-    return tl.scrubIndex !== null && tl.scrubIndex < tl.frames.length;
+    return tl.cursorIndex < tl.frames.length;
   }
 
   public getTimeTravelBanner(clientId: ClientId = this.activeClient): string | null {
     const tl = this.timelines[clientId];
-    if (tl.scrubIndex === null || tl.scrubIndex >= tl.frames.length) return null;
-    return `TIME-TRAVEL PREVIEW (Frame ${tl.scrubIndex} / ${tl.frames.length} — Read-Only)`;
+    if (tl.cursorIndex >= tl.frames.length) return null;
+    return `TIME-TRAVEL PREVIEW (Frame ${tl.cursorIndex} / ${tl.frames.length} — Read-Only)`;
   }
 
   public getClientRenderSnapshot(clientId: ClientId = this.activeClient): ClientRenderSnapshot {
     const tl = this.timelines[clientId];
+    const proj = this.timeTravelProjections[clientId];
     const engine = this.clients[clientId];
     const activeSubflow = this.subflows[clientId].getActiveSession();
 
-    if (tl.projection && tl.scrubIndex !== null && tl.scrubIndex < tl.frames.length) {
+    if (proj && tl.cursorIndex < tl.frames.length) {
       return {
         clientId,
-        doc: tl.projection.doc,
-        annotations: tl.projection.annotations,
-        selection: tl.projection.selection,
-        layout: tl.projection.layout,
-        placements: tl.projection.placements,
+        doc: proj.doc,
+        annotations: proj.annotations,
+        selection: proj.selection,
+        layout: proj.layout,
+        placements: proj.placements,
         prevPages: [],
         isTimeTraveling: true,
-        timeTravelFrameIndex: tl.scrubIndex,
+        timeTravelFrameIndex: tl.cursorIndex,
         timeTravelHeadIndex: tl.frames.length,
         timeTravelBanner: this.getTimeTravelBanner(clientId),
         activeSubflow: null,
@@ -539,8 +482,8 @@ export class WorkbenchController {
   }
 
   /**
-   * Projects historical Frame `k` (`0 <= k <= N`) by replaying stored `Step[]` deltas
-   * (inverse steps backward from live head), without ever storing full document clones per frame.
+   * Projects historical Frame `k` (`0 <= k <= N`) via L6 `scrubToFrame` (`O(|target - current|)`),
+   * without ever storing full document clones per frame.
    */
   public scrubTimeline(
     frameIndex: number,
@@ -551,70 +494,52 @@ export class WorkbenchController {
     const clamped = Math.max(0, Math.min(headIndex, Math.floor(frameIndex)));
 
     if (clamped >= headIndex) {
-      const wasTimeTraveling = tl.scrubIndex !== null && tl.scrubIndex < headIndex;
-      tl.scrubIndex = null;
-      tl.projection = null;
+      const wasTimeTraveling = tl.cursorIndex < headIndex;
+      // CRITICAL D-3 x E-2 ordering: advance timeline cursor to head BEFORE draining deferred sync!
+      if (wasTimeTraveling) {
+        this.timelines[clientId] = scrubToFrame(tl, headIndex).log;
+      }
+      this.timeTravelProjections[clientId] = null;
       if (wasTimeTraveling && this.autoSync) {
         this.syncAllNetwork();
       }
       return null;
     }
 
-    const engine = this.clients[clientId];
-    const liveState = engine.getState();
-    let projected: KernelDocState = {
-      doc: liveState.doc,
-      annotations: liveState.annotations,
-    };
+    const scrubbed = scrubToFrame(tl, clamped);
+    this.timelines[clientId] = scrubbed.log;
 
-    for (let i = headIndex - 1; i >= clamped; i -= 1) {
-      const frame = tl.frames[i]!;
-      for (const invStep of frame.inverseSteps) {
-        projected = applyStep(projected, invStep);
-      }
-    }
-
-    const targetSelCandidate =
-      clamped === 0 ? tl.baselineSelection : tl.frames[clamped - 1]!.selectionAfter;
-    let selection: CanonicalSelection;
-    try {
-      selection = commitSelectionWrite(projected.doc, targetSelCandidate, "history_restore");
-    } catch {
-      selection = commitSelectionWrite(
-        projected.doc,
-        { kind: "text", anchor: 1, head: 1 },
-        "history_restore",
-      );
-    }
-
-    const layout = layoutDocument(projected.doc, null, null);
+    const layout = layoutDocument(scrubbed.snapshot.doc, null, null);
     const placements = computePageViewPlacements(layout, {
       hidePageWhitespace: this.hidePageWhitespace,
       pageGap: 24,
     });
 
-    const label = clamped === 0 ? "Frame 0 (Baseline)" : tl.frames[clamped - 1]!.label;
+    const label = clamped === 0 ? "Frame 0 (Baseline)" : scrubbed.snapshot.frameMeta.label;
     const projection: TimeTravelProjection = {
       clientId,
       frameIndex: clamped,
       headIndex,
       label,
-      doc: projected.doc,
-      annotations: projected.annotations,
-      selection,
+      doc: scrubbed.snapshot.doc,
+      annotations: scrubbed.snapshot.annotations,
+      selection: scrubbed.snapshot.selection,
       layout,
       placements,
     };
-    tl.scrubIndex = clamped;
-    tl.projection = projection;
+    this.timeTravelProjections[clientId] = projection;
     return projection;
   }
 
   public resumeLiveTimeline(clientId: ClientId = this.activeClient): void {
     const tl = this.timelines[clientId];
-    const wasTimeTraveling = tl.scrubIndex !== null && tl.scrubIndex < tl.frames.length;
-    tl.scrubIndex = null;
-    tl.projection = null;
+    const headIndex = tl.frames.length;
+    const wasTimeTraveling = tl.cursorIndex < headIndex;
+    // CRITICAL D-3 x E-2 ordering: advance timeline cursor to head BEFORE draining deferred sync!
+    if (wasTimeTraveling) {
+      this.timelines[clientId] = scrubToFrame(tl, headIndex).log;
+    }
+    this.timeTravelProjections[clientId] = null;
     if (wasTimeTraveling && this.autoSync) {
       this.syncAllNetwork();
     }
@@ -663,7 +588,17 @@ export class WorkbenchController {
     }
 
     const layout = engine.getLayout();
-    const allLines = layout.pages.flatMap((p) => p.lines.filter((l) => !l.isRepeatedTableHeader));
+    const allLines = layout.pages.flatMap((p) => {
+      const pageDelta = resolveEffectivePageTokenDelta(layout, p.pageIndex);
+      return p.lines
+        .filter((l) => !l.isRepeatedTableHeader)
+        .map((line) => ({
+          line,
+          pageDelta,
+          posFrom: line.posFrom + pageDelta,
+          posTo: line.posTo + pageDelta,
+        }));
+    });
     const curLineIdx = allLines.findIndex((l) => sel.head >= l.posFrom && sel.head <= l.posTo);
     if (curLineIdx === -1) {
       const maxPos = contentSize(engine.getState().doc);
@@ -673,15 +608,16 @@ export class WorkbenchController {
       return { pos: nextPos, affinity: "forward" };
     }
 
-    const line = allLines[curLineIdx]!;
+    const entry = allLines[curLineIdx]!;
+    const { line, pageDelta } = entry;
     const visualFrags: BidiVisualFragment[] = line.fragments.map((f) => {
       const level = f.bidiLevel ?? 0;
       return {
         kind: f.kind,
         text: f.text,
         marks: f.marks,
-        posFrom: f.posFrom,
-        posTo: f.posTo,
+        posFrom: f.posFrom + pageDelta,
+        posTo: f.posTo + pageDelta,
         x: f.x,
         width: f.width,
         bidiLevel: level,
@@ -692,7 +628,7 @@ export class WorkbenchController {
       };
     });
 
-    const stepped = stepVisualCaret(visualFrags, line.posFrom, sel.head, sel.affinity, arrow);
+    const stepped = stepVisualCaret(visualFrags, entry.posFrom, sel.head, sel.affinity, arrow);
 
     // If visual caret stayed at the exact same (pos, affinity), step to adjacent line if available
     if (stepped.pos === sel.head && stepped.affinity === sel.affinity) {
@@ -808,14 +744,14 @@ export class WorkbenchController {
 
     const redoTop = engine.getHistory().redoBranch[engine.getHistory().redoBranch.length - 1];
     if (redoTop && redoTop.forwardSteps.length > 0) {
-      this.recordTimelineFrameWithInverses(
+      this.recordTimelineFrame(
         clientId,
         "undo",
         `undo (${redoTop.commandId})`,
+        { doc: beforeState.doc, annotations: beforeState.annotations },
         beforeState.selection,
         engine.getState().selection,
         redoTop.forwardSteps,
-        redoTop.inverseSteps,
       );
     }
     this.subflows[clientId].setHostDocument(engine.getState().doc);
@@ -839,14 +775,14 @@ export class WorkbenchController {
 
     const undoTop = engine.getHistory().undoBranch[engine.getHistory().undoBranch.length - 1];
     if (undoTop && undoTop.forwardSteps.length > 0) {
-      this.recordTimelineFrameWithInverses(
+      this.recordTimelineFrame(
         clientId,
         "redo",
         `redo (${undoTop.commandId})`,
+        { doc: beforeState.doc, annotations: beforeState.annotations },
         beforeState.selection,
         engine.getState().selection,
         undoTop.forwardSteps,
-        undoTop.inverseSteps,
       );
     }
     this.subflows[clientId].setHostDocument(engine.getState().doc);
@@ -1005,8 +941,9 @@ export class WorkbenchController {
 
   public getPageHeaderFooterBands(clientId: ClientId, pageIndex: number): PageHeaderFooterLayout {
     const tl = this.timelines[clientId];
-    if (tl.projection && tl.scrubIndex !== null && tl.scrubIndex < tl.frames.length) {
-      const { doc, layout } = tl.projection;
+    const proj = this.timeTravelProjections[clientId];
+    if (proj && tl.cursorIndex < tl.frames.length) {
+      const { doc, layout } = proj;
       const clampedPageIdx = Math.max(0, Math.min(layout.pages.length - 1, pageIndex));
       const pageBox = layout.pages[clampedPageIdx]!;
       const pageOffsetInSection = computePageOffsetInSection(layout.pages, clampedPageIdx);
@@ -1187,7 +1124,13 @@ export class WorkbenchController {
     return { scenarioId: 1, message };
   }
 
-  public runScenario(scenarioId: 1 | 2 | 3 | 4 | 5 | 6): ScenarioResult {
+  public run65PageBenchmark(
+    nowMs: () => number = () => (typeof performance !== "undefined" ? performance.now() : 0),
+  ): IncrementalKeystrokeBenchmarkReport {
+    return evaluateIncrementalKeystrokeBenchmark({ nowMs });
+  }
+
+  public runScenario(scenarioId: 1 | 2 | 3 | 4 | 5 | 6 | 7): ScenarioResult {
     switch (scenarioId) {
       case 1:
         return this.resetWithShowcase();
@@ -1418,6 +1361,15 @@ export class WorkbenchController {
         this.lastBannerMessage = message;
         return { scenarioId: 6, message };
       }
+
+      case 7: {
+        const report = this.run65PageBenchmark();
+        const reusePct = (report.pageBoxReuseRatio * 100).toFixed(1);
+        const msStr = report.elapsedIncrementalMs.toFixed(2);
+        const message = `65p/167-Float Perf Gate ${report.passesBudgets ? "PASSED" : "FAILED"}: ${report.totalPagesIncremental} pages, ${report.totalFloatingObstacles} floats, ${reusePct}% === reuse (${report.strictPageBoxRefReuseCount}/${report.totalPagesIncremental}), keystroke=${msStr}ms.`;
+        this.lastBannerMessage = message;
+        return { scenarioId: 7, message };
+      }
     }
   }
 
@@ -1447,26 +1399,11 @@ export class WorkbenchController {
     this.server = new AuthoritativeCollabServer({ doc, annotations });
     this.prevPages = { A: [], B: [] };
 
-    const initSelA = toSelectionCandidate(clientA.getState().selection);
-    const initSelB = toSelectionCandidate(clientB.getState().selection);
     this.timelines = {
-      A: {
-        baselineDoc: doc,
-        baselineAnnotations: annotations,
-        baselineSelection: initSelA,
-        frames: [],
-        scrubIndex: null,
-        projection: null,
-      },
-      B: {
-        baselineDoc: doc,
-        baselineAnnotations: annotations,
-        baselineSelection: initSelB,
-        frames: [],
-        scrubIndex: null,
-        projection: null,
-      },
+      A: createTimeTravelLog({ doc, annotations }, clientA.getState().selection),
+      B: createTimeTravelLog({ doc, annotations }, clientB.getState().selection),
     };
+    this.timeTravelProjections = { A: null, B: null };
 
     this.activeClient = "A";
     this.autoSync = opts.autoSync;
@@ -1541,38 +1478,13 @@ export class WorkbenchController {
     forwardSteps: readonly Step[],
   ): void {
     if (forwardSteps.length === 0) return;
-    const inverseSteps = computeInverseSteps(beforeDocState, forwardSteps);
-    this.recordTimelineFrameWithInverses(
-      clientId,
-      source,
+    this.timelines[clientId] = recordTimeTravelTransaction(this.timelines[clientId], {
+      beforeState: beforeDocState,
+      beforeSelection: selectionBefore,
+      afterSelection: selectionAfter,
+      steps: forwardSteps,
       label,
-      selectionBefore,
-      selectionAfter,
-      forwardSteps,
-      inverseSteps,
-    );
-  }
-
-  private recordTimelineFrameWithInverses(
-    clientId: ClientId,
-    source: TimelineFrameSource,
-    label: string,
-    selectionBefore: CanonicalSelection,
-    selectionAfter: CanonicalSelection,
-    forwardSteps: readonly Step[],
-    inverseSteps: readonly Step[],
-  ): void {
-    const tl = this.timelines[clientId];
-    const frameIndex = tl.frames.length + 1;
-    tl.frames.push({
-      frameIndex,
       source,
-      label,
-      forwardSteps,
-      inverseSteps,
-      selectionBefore: toSelectionCandidate(selectionBefore),
-      selectionAfter: toSelectionCandidate(selectionAfter),
-      stepsSummary: summarizeSteps(forwardSteps),
     });
   }
 }

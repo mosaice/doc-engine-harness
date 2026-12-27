@@ -21,7 +21,7 @@ import {
   executeCommand,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
-import { Mapping, type Step } from "../l5-step/index.ts";
+import { formatStepSummary, Mapping, type Step } from "../l5-step/index.ts";
 import {
   createHistoryState,
   type HistoryState,
@@ -29,6 +29,7 @@ import {
   performUndo,
   rebaseHistoryAcrossRemote,
   recordLocalHistoryTransaction,
+  sealTopHistoryCoalescing,
 } from "../l6-history/index.ts";
 import {
   type CollabClientState,
@@ -36,6 +37,7 @@ import {
   getSendableSteps,
   receiveAuthoritativeSteps,
   recordLocalCollabSteps,
+  retagUnconfirmedHistoryEntryId,
   type SendableBatch,
   type WireStepEnvelope,
 } from "../l7-collab/index.ts";
@@ -249,12 +251,7 @@ export class DocumentEngineCoordinator {
         topEntryId !== undefined &&
         prevTopId !== topEntryId
       ) {
-        this.collab = {
-          ...this.collab,
-          unconfirmed: this.collab.unconfirmed.map((u) =>
-            u.historyEntryId === prevTopId ? { ...u, historyEntryId: topEntryId } : u,
-          ),
-        };
+        this.collab = retagUnconfirmedHistoryEntryId(this.collab, prevTopId, topEntryId);
       }
       this.collab = recordLocalCollabSteps(
         this.collab,
@@ -344,7 +341,11 @@ export class DocumentEngineCoordinator {
   }
 
   public flushSendableCollabBatch(): SendableBatch | null {
-    return getSendableSteps(this.collab);
+    const batch = getSendableSteps(this.collab);
+    if (batch) {
+      this.history = sealTopHistoryCoalescing(this.history);
+    }
+    return batch;
   }
 
   public receiveRemoteCollabSteps(envelopes: readonly WireStepEnvelope[]): void {
@@ -395,15 +396,7 @@ export class DocumentEngineCoordinator {
     steps: readonly Step[],
     mapping: Mapping,
   ): void {
-    const stepsSummary = steps.map((s) =>
-      s.kind === "replace"
-        ? `Replace(${s.from}..${s.to}, slice=${s.slice.size})`
-        : s.kind === "attr"
-          ? `Attr(pos=${s.pos})`
-          : s.kind === "mark"
-            ? `Mark(${s.op} ${s.mark} ${s.from}..${s.to})`
-            : `Annotation(${s.action} ${s.entry.kind}:${s.entry.id} [${s.entry.start}..${s.entry.end}])`,
-    );
+    const stepsSummary = steps.map(formatStepSummary);
     const mapRanges = mapping.maps.flatMap((m) =>
       m.ranges.map(([f, o, n]) => `[${f}, -${o}, +${n}]`),
     );

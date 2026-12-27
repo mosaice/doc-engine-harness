@@ -449,3 +449,5 @@ export function rebaseHistoryAcrossRemote(
     ),
   };
 }
+
+export * from "./time-travel.ts";

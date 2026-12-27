@@ -7,6 +7,7 @@ import {
 import type { CanonicalSelection } from "../l2-selection/index.ts";
 import {
   applyStep,
+  formatStepSummary,
   getStepMap,
   invertStep,
   type KernelDocState,
@@ -94,19 +95,6 @@ export interface FrameDiffSummary {
   readonly mapping: Mapping;
   readonly touchedRange: { readonly oldFrom: number; readonly oldTo: number } | null;
   readonly stepSummaries: readonly string[];
-}
-
-function summarizeStep(step: Step): string {
-  if (step.kind === "replace") {
-    return `Replace(${step.from}..${step.to}, slice=${step.slice.size})`;
-  }
-  if (step.kind === "attr") {
-    return `Attr(pos=${step.pos})`;
-  }
-  if (step.kind === "mark") {
-    return `Mark(${step.op} ${step.mark} ${step.from}..${step.to})`;
-  }
-  return `Annotation(${step.action} ${step.entry.kind}:${step.entry.id} [${step.entry.start}..${step.entry.end}])`;
 }
 
 /**
@@ -409,7 +397,7 @@ export function summarizeFrameDiff(
       const frame = log.frames[f - 1]!;
       composed = composed.appendMapping(frame.mapping);
       for (const step of frame.forwardSteps) {
-        stepSummaries.push(summarizeStep(step));
+        stepSummaries.push(formatStepSummary(step));
       }
     }
     return {
@@ -427,7 +415,7 @@ export function summarizeFrameDiff(
     const frame = log.frames[f - 1]!;
     composed = composed.appendMapping(frame.mapping.invert());
     for (const invStep of frame.inverseSteps) {
-      stepSummaries.push(summarizeStep(invStep));
+      stepSummaries.push(formatStepSummary(invStep));
     }
   }
 

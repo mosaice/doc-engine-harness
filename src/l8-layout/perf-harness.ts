@@ -21,7 +21,7 @@ import {
   layoutDocument,
   queryCaretGeometry,
   resolveEffectivePageTokenDelta,
-} from "./index.ts";
+} from "./layout-engine.ts";
 
 export type PerformanceBudgetDiagnosticCode = keyof typeof perfBudgetsJson.diagnostics;
 

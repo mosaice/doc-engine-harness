@@ -69,6 +69,20 @@ export interface AnnotationStep {
  */
 export type Step = ReplaceStep | AttrStep | MarkStep | AnnotationStep;
 
+/** Canonical single-line human-readable summary of an atomic L5 Step. */
+export function formatStepSummary(step: Step): string {
+  if (step.kind === "replace") {
+    return `Replace(${step.from}..${step.to}, slice=${step.slice.size})`;
+  }
+  if (step.kind === "attr") {
+    return `Attr(pos=${step.pos})`;
+  }
+  if (step.kind === "mark") {
+    return `Mark(${step.op} ${step.mark} ${step.from}..${step.to})`;
+  }
+  return `Annotation(${step.action} ${step.entry.kind}:${step.entry.id} [${step.entry.start}..${step.entry.end}])`;
+}
+
 export function getStepMap(step: Step): StepMap {
   if (step.kind === "replace") {
     if (step.from === step.to && step.slice.size === 0) return StepMap.EMPTY;

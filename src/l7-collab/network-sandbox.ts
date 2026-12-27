@@ -30,7 +30,7 @@ import {
   retagUnconfirmedHistoryEntryId,
   type SendableBatch,
   type WireStepEnvelope,
-} from "./index.ts";
+} from "./ot-collab.ts";
 
 export type ReceiveRemoteResult = CollabReceiveResult;
 

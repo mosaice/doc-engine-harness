@@ -30,15 +30,12 @@ export class StepMap {
         return { pos: pos + diff, deleted: false };
       }
       if (pos <= end) {
-        if (oldSize === 0) {
-          const offset = assoc < 0 ? 0 : newSize;
-          return { pos: start + diff + offset, deleted: false };
-        }
-        if (pos === start && assoc < 0) {
-          return { pos: start + diff, deleted: false };
-        }
         if (pos === end && assoc > 0) {
-          return { pos: start + diff + newSize, deleted: false };
+          diff += newSize - oldSize;
+          continue;
+        }
+        if (oldSize === 0 || (pos === start && assoc < 0)) {
+          return { pos: start + diff, deleted: false };
         }
         const mappedSide = assoc < 0 ? start + diff : start + diff + newSize;
         return { pos: mappedSide, deleted: true };
