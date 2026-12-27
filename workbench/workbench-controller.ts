@@ -37,13 +37,17 @@ import { AuthoritativeCollabServer, type WireStepEnvelope } from "../src/l7-coll
 import {
   type BidiAffinity,
   type BidiVisualFragment,
+  computePageOffsetInSection,
+  extractSectionPropsList,
   type HeaderFooterCatalog,
   type HeaderFooterSlotKey,
   type HitTestResult,
   type LayoutSnapshot,
   layoutDocument,
+  layoutPageHeaderFooterBands,
   type PageBox,
   type PageHeaderFooterLayout,
+  resolveEffectiveSubflow,
   type SubflowKind,
   stepVisualCaret,
 } from "../src/l8-layout/index.ts";
@@ -390,7 +394,7 @@ export class WorkbenchController {
 
   public setAutoSync(enabled: boolean): void {
     this.autoSync = enabled;
-    if (enabled && !this.isAnyClientTimeTraveling()) {
+    if (enabled) {
       this.syncAllNetwork();
     }
   }
@@ -401,7 +405,7 @@ export class WorkbenchController {
 
   public setClientOnline(clientId: ClientId, online: boolean): void {
     this.clientOnline = { ...this.clientOnline, [clientId]: online };
-    if (online && this.autoSync && !this.isAnyClientTimeTraveling()) {
+    if (online && this.autoSync) {
       this.syncAllNetwork();
     }
   }
@@ -432,6 +436,7 @@ export class WorkbenchController {
     flags: { readonly readOnly?: boolean; readonly trackRevisions?: boolean },
     clientId: ClientId = this.activeClient,
   ): void {
+    if (this.isTimeTraveling(clientId)) return;
     this.clients[clientId].setDocumentFlags(flags);
     this.subflows[clientId].setHostDocument(this.clients[clientId].getState().doc);
   }
@@ -486,10 +491,6 @@ export class WorkbenchController {
   public isTimeTraveling(clientId: ClientId = this.activeClient): boolean {
     const tl = this.timelines[clientId];
     return tl.scrubIndex !== null && tl.scrubIndex < tl.frames.length;
-  }
-
-  private isAnyClientTimeTraveling(): boolean {
-    return this.isTimeTraveling("A") || this.isTimeTraveling("B");
   }
 
   public getTimeTravelBanner(clientId: ClientId = this.activeClient): string | null {
@@ -550,8 +551,12 @@ export class WorkbenchController {
     const clamped = Math.max(0, Math.min(headIndex, Math.floor(frameIndex)));
 
     if (clamped >= headIndex) {
+      const wasTimeTraveling = tl.scrubIndex !== null && tl.scrubIndex < headIndex;
       tl.scrubIndex = null;
       tl.projection = null;
+      if (wasTimeTraveling && this.autoSync) {
+        this.syncAllNetwork();
+      }
       return null;
     }
 
@@ -607,8 +612,12 @@ export class WorkbenchController {
 
   public resumeLiveTimeline(clientId: ClientId = this.activeClient): void {
     const tl = this.timelines[clientId];
+    const wasTimeTraveling = tl.scrubIndex !== null && tl.scrubIndex < tl.frames.length;
     tl.scrubIndex = null;
     tl.projection = null;
+    if (wasTimeTraveling && this.autoSync) {
+      this.syncAllNetwork();
+    }
   }
 
   public setSelection(
@@ -623,8 +632,11 @@ export class WorkbenchController {
   public toggleCaretAffinity(clientId: ClientId = this.activeClient): BidiAffinity {
     const engine = this.clients[clientId];
     const sel = engine.getState().selection;
+    if (this.isTimeTraveling(clientId)) {
+      return sel.affinity;
+    }
     const nextAffinity: BidiAffinity = sel.affinity === "forward" ? "backward" : "forward";
-    if (!this.isTimeTraveling(clientId) && sel.kind === "text") {
+    if (sel.kind === "text") {
       engine.setSelection({
         kind: "text",
         anchor: sel.anchor,
@@ -975,13 +987,10 @@ export class WorkbenchController {
    * Drains all online client outbound/inbound flight queues to full quiescence.
    */
   public syncAllNetwork(): NetworkStatusSnapshot {
-    if (this.isAnyClientTimeTraveling()) {
-      return this.getNetworkStatus();
-    }
     for (let round = 0; round < 16; round += 1) {
       let progressed = false;
       for (const cid of ["A", "B"] as const) {
-        if (!this.clientOnline[cid]) continue;
+        if (!this.clientOnline[cid] || this.isTimeTraveling(cid)) continue;
         const delivered = this.deliverServerToClient(cid);
         if (delivered.stepsTransferred > 0) progressed = true;
         const sent = this.sendClientToServer(cid);
@@ -995,6 +1004,37 @@ export class WorkbenchController {
   // --- Header/Footer Subflow Interactive Mode ---
 
   public getPageHeaderFooterBands(clientId: ClientId, pageIndex: number): PageHeaderFooterLayout {
+    const tl = this.timelines[clientId];
+    if (tl.projection && tl.scrubIndex !== null && tl.scrubIndex < tl.frames.length) {
+      const { doc, layout } = tl.projection;
+      const clampedPageIdx = Math.max(0, Math.min(layout.pages.length - 1, pageIndex));
+      const pageBox = layout.pages[clampedPageIdx]!;
+      const pageOffsetInSection = computePageOffsetInSection(layout.pages, clampedPageIdx);
+      const sectionPropsList = extractSectionPropsList(doc);
+      const catalog = this.subflows[clientId].getCatalog();
+      const resolvedHeader = resolveEffectiveSubflow(
+        catalog,
+        sectionPropsList,
+        pageBox.sectionIndex,
+        pageOffsetInSection,
+        pageBox.displayPageNumber,
+        "header",
+      );
+      const resolvedFooter = resolveEffectiveSubflow(
+        catalog,
+        sectionPropsList,
+        pageBox.sectionIndex,
+        pageOffsetInSection,
+        pageBox.displayPageNumber,
+        "footer",
+      );
+      return layoutPageHeaderFooterBands(
+        pageBox,
+        resolvedHeader,
+        resolvedFooter,
+        layout.pages.length,
+      );
+    }
     return this.subflows[clientId].layoutPageBands(pageIndex);
   }
 
@@ -1002,7 +1042,16 @@ export class WorkbenchController {
     kind: SubflowKind = "header",
     pageIndex = 0,
     clientId: ClientId = this.activeClient,
-  ): OpenSubflowOutcome | SubflowCloseOutcome {
+  ):
+    | OpenSubflowOutcome
+    | SubflowCloseOutcome
+    | { readonly status: "blocked_time_travel"; readonly message: string } {
+    if (this.isTimeTraveling(clientId)) {
+      return {
+        status: "blocked_time_travel",
+        message: `${this.getTimeTravelBanner(clientId)} — Resume Live to edit header/footer.`,
+      };
+    }
     const mgr = this.subflows[clientId];
     if (mgr.getActiveSession()) {
       return mgr.closeSubflowSession("toolbar_toggle");
@@ -1103,6 +1152,9 @@ export class WorkbenchController {
     linked: boolean,
     clientId: ClientId = this.activeClient,
   ): HeaderFooterCatalog {
+    if (this.isTimeTraveling(clientId)) {
+      return this.subflows[clientId].getCatalog();
+    }
     return this.subflows[clientId].setLinkToPrevious(sectionIndex, slotKey, linked);
   }
 

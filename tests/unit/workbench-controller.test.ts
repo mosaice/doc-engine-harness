@@ -255,17 +255,20 @@ describe("WorkbenchController (Headless L1-L9 Dual-Client & Time-Travel Lab)", (
     expect(ctrl.toggleCaretAffinity("A")).toBe("backward");
     expect(ctrl.getClientRenderSnapshot("A").selection.affinity).toBe("backward");
 
-    // Step visually right across the BiDi line without stalling
-    const visited: string[] = [];
+    // Step visually right across the BiDi line without stalling, then verify ArrowLeft reverses the last step cleanly
+    const visited: Array<{ pos: number; affinity: "backward" | "forward" }> = [];
     for (let i = 0; i < 6; i += 1) {
-      const step = ctrl.stepVisualArrow("right", "A");
-      visited.push(`${step.pos}:${step.affinity}`);
+      visited.push(ctrl.stepVisualArrow("right", "A"));
     }
-    expect(new Set(visited).size).toBeGreaterThanOrEqual(4);
+    expect(new Set(visited.map((s) => `${s.pos}:${s.affinity}`)).size).toBeGreaterThanOrEqual(4);
 
-    // Step visually left back
+    // Step visually left back to the exact previous visual stop
+    const prevStop = visited[visited.length - 2]!;
     const leftStep = ctrl.stepVisualArrow("left", "A");
-    expect(typeof leftStep.pos).toBe("number");
+    expect(leftStep.pos).toBe(prevStop.pos);
+    expect(leftStep.affinity).toBe(prevStop.affinity);
+    expect(ctrl.getClientRenderSnapshot("A").selection.head).toBe(prevStop.pos);
+    expect(ctrl.getClientRenderSnapshot("A").selection.affinity).toBe(prevStop.affinity);
   });
 
   it("executes all 6 interactive Showcase Scenarios cleanly", () => {
@@ -317,5 +320,125 @@ describe("WorkbenchController (Headless L1-L9 Dual-Client & Time-Travel Lab)", (
       .map((a) => a.id);
     expect(bmIds).toContain("bm_spine");
     expect(bmIds.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("E-1: blocks setSubflowLinkToPrevious, toggleHeaderFooterSubflow, setDocumentFlags, and returns unchanged affinity during time-travel", () => {
+    const ctrl = new WorkbenchController();
+    ctrl.runScenario(5);
+
+    // Exit subflow and create 1 body edit so we can scrub back to Frame 0
+    ctrl.toggleHeaderFooterSubflow("header", 0, "A");
+    expect(ctrl.getSubflowManager("A").getActiveSession()).toBeNull();
+    ctrl.setSelection({ kind: "text", anchor: 1, head: 1 }, "A");
+    ctrl.dispatchCommand("insert_text", { text: "Edit1 " }, "A");
+
+    const beforeCatalog = ctrl.getSubflowManager("A").getCatalog();
+    const beforeFocus = ctrl.getSubflowManager("A").getFocusOwner().getSnapshot();
+    const beforeFlags = {
+      readOnly: Boolean(ctrl.getEngine("A").getState().doc.attrs.readOnly),
+      trackRevisions: Boolean(ctrl.getEngine("A").getState().doc.attrs.trackRevisions),
+    };
+    const beforeAffinity = ctrl.getEngine("A").getState().selection.affinity;
+
+    // Scrub to Frame 0 (Read-Only Time-Travel Preview)
+    ctrl.scrubTimeline(0, "A");
+    expect(ctrl.isTimeTraveling("A")).toBe(true);
+
+    // 1. setSubflowLinkToPrevious must be a no-op returning unchanged catalog
+    const catalogRes = ctrl.setSubflowLinkToPrevious(1, "header:default", false, "A");
+    expect(catalogRes).toBe(beforeCatalog);
+    expect(ctrl.getSubflowManager("A").getCatalog()).toBe(beforeCatalog);
+
+    // 2. toggleHeaderFooterSubflow must NOT open a session or mutate FocusOwnerStatechart
+    const toggleRes = ctrl.toggleHeaderFooterSubflow("header", 0, "A");
+    expect("status" in toggleRes && toggleRes.status === "blocked_time_travel").toBe(true);
+    expect(ctrl.getSubflowManager("A").getActiveSession()).toBeNull();
+    expect(ctrl.getSubflowManager("A").getFocusOwner().getSnapshot().epoch).toBe(beforeFocus.epoch);
+
+    // 3. setDocumentFlags must NOT mutate doc.attrs.readOnly / trackRevisions
+    ctrl.setDocumentFlags({ readOnly: true, trackRevisions: true }, "A");
+    expect(Boolean(ctrl.getEngine("A").getState().doc.attrs.readOnly)).toBe(beforeFlags.readOnly);
+    expect(Boolean(ctrl.getEngine("A").getState().doc.attrs.trackRevisions)).toBe(
+      beforeFlags.trackRevisions,
+    );
+
+    // 4. toggleCaretAffinity must return the UNCHANGED sel.affinity during time-travel
+    expect(ctrl.toggleCaretAffinity("A")).toBe(beforeAffinity);
+    expect(ctrl.getEngine("A").getState().selection.affinity).toBe(beforeAffinity);
+  });
+
+  it("E-2: autoSync drains deferred peer edits to CONVERGED when Client A exits time-travel via resumeLiveTimeline or scrubTimeline(head)", () => {
+    const ctrl = new WorkbenchController();
+    expect(ctrl.isAutoSync()).toBe(true);
+
+    // Create Frame 1 on Client A (auto-synced to B)
+    ctrl.setSelection({ kind: "text", anchor: 1, head: 1 }, "A");
+    ctrl.dispatchCommand("insert_text", { text: "[BaseA] " }, "A");
+    expect(ctrl.getNetworkStatus().convergenceStatus).toBe("CONVERGED");
+
+    // Client A scrubs into Frame 0 (time-traveling)
+    ctrl.scrubTimeline(0, "A");
+    expect(ctrl.isTimeTraveling("A")).toBe(true);
+
+    // Meanwhile, Client B makes an edit while autoSync is ON
+    ctrl.setSelection({ kind: "text", anchor: 1, head: 1 }, "B");
+    ctrl.dispatchCommand("insert_text", { text: "[PeerB] " }, "B");
+
+    // B's edit reached server (syncAllNetwork still syncs non-time-traveling peer B),
+    // while A has deferred inbound waiting until A exits time-travel!
+    const midNet = ctrl.getNetworkStatus();
+    expect(midNet.pendingOutboundB).toBe(0);
+    expect(midNet.pendingInboundA).toBeGreaterThan(0);
+    expect(midNet.convergenceStatus).toBe("IN_FLIGHT_DIVERGED");
+
+    // Client A resumes live timeline -> autoSync automatically drains to CONVERGED!
+    ctrl.resumeLiveTimeline("A");
+    expect(ctrl.isTimeTraveling("A")).toBe(false);
+    expect(ctrl.getNetworkStatus().convergenceStatus).toBe("CONVERGED");
+    expect(ctrl.getPlainText("A")).toBe(ctrl.getPlainText("B"));
+    expect(ctrl.getPlainText("A")).toContain("[PeerB] ");
+
+    // Verify the exact same auto-drain when exiting time-travel via scrubTimeline(headIndex)
+    ctrl.scrubTimeline(0, "A");
+    ctrl.dispatchCommand("insert_text", { text: "[PeerB2] " }, "B");
+    expect(ctrl.getNetworkStatus().convergenceStatus).toBe("IN_FLIGHT_DIVERGED");
+
+    ctrl.scrubTimeline(ctrl.getTimelineHeadIndex("A"), "A");
+    expect(ctrl.isTimeTraveling("A")).toBe(false);
+    expect(ctrl.getNetworkStatus().convergenceStatus).toBe("CONVERGED");
+    expect(ctrl.getPlainText("A")).toBe(ctrl.getPlainText("B"));
+    expect(ctrl.getPlainText("A")).toContain("[PeerB2] ");
+  });
+
+  it("E-3: getPageHeaderFooterBands projects historical {PAGE}/{NUMPAGES} page count during time-travel", () => {
+    const ctrl = new WorkbenchController();
+    ctrl.runScenario(5);
+    // Exit subflow so we edit body
+    ctrl.toggleHeaderFooterSubflow("header", 0, "A");
+
+    // Baseline Frame 0 has 2 pages with header "Corp Report · Page {PAGE} of {NUMPAGES}"
+    expect(ctrl.getClientRenderSnapshot("A").layout.pages.length).toBe(2);
+    expect(ctrl.getPageHeaderFooterBands("A", 0).header.renderedText).toBe(
+      "Corp Report · Page 1 of 2",
+    );
+
+    // Insert two nextPage section breaks to grow the live document to 4 pages
+    ctrl.setSelection({ kind: "text", anchor: 1, head: 1 }, "A");
+    ctrl.dispatchCommand("insert_section_break", { sectionType: "nextPage" }, "A");
+    ctrl.dispatchCommand("insert_section_break", { sectionType: "nextPage" }, "A");
+    expect(ctrl.getClientRenderSnapshot("A").layout.pages.length).toBe(4);
+    expect(ctrl.getPageHeaderFooterBands("A", 0).header.renderedText).toBe(
+      "Corp Report · Page 1 of 4",
+    );
+
+    // Scrub back to Frame 0 (2-page historical doc) -> header MUST show "Page 1 of 2", NEVER "Page 1 of 4"!
+    ctrl.scrubTimeline(0, "A");
+    expect(ctrl.getClientRenderSnapshot("A").layout.pages.length).toBe(2);
+    expect(ctrl.getPageHeaderFooterBands("A", 0).header.renderedText).toBe(
+      "Corp Report · Page 1 of 2",
+    );
+    expect(ctrl.getPageHeaderFooterBands("A", 1).header.renderedText).toBe(
+      "Corp Report · Page 2 of 2",
+    );
   });
 });

@@ -510,8 +510,10 @@ function renderNetworkPanel(): void {
 
 function renderSubflowPanel(): void {
   const activeId = controller.getActiveClientId();
+  const snap = controller.getClientRenderSnapshot(activeId);
+  const isScrubbing = snap.isTimeTraveling;
   const mgr = controller.getSubflowManager(activeId);
-  const session = mgr.getActiveSession();
+  const session = snap.activeSubflow;
 
   const badge = document.getElementById("subflow-badge")!;
   if (session) {
@@ -529,9 +531,11 @@ function renderSubflowPanel(): void {
 
   const status = document.createElement("span");
   status.className = "mono-pill";
-  status.textContent = session
-    ? `Active: ${session.slotKey} | Focus: ${mgr.getFocusOwner().getSnapshot().owner}`
-    : `Body Focus (${mgr.getFocusOwner().getSnapshot().owner})`;
+  status.textContent = isScrubbing
+    ? "Time-Travel Preview (Read-Only)"
+    : session
+      ? `Active: ${session.slotKey} | Focus: ${mgr.getFocusOwner().getSnapshot().owner}`
+      : `Body Focus (${mgr.getFocusOwner().getSnapshot().owner})`;
 
   const btns = document.createElement("div");
   btns.className = "net-btn-group";
@@ -539,6 +543,7 @@ function renderSubflowPanel(): void {
   const toggleHeaderBtn = document.createElement("button");
   toggleHeaderBtn.className = session?.kind === "header" ? "mini-btn active" : "mini-btn";
   toggleHeaderBtn.textContent = session?.kind === "header" ? "Exit Header" : "Edit Header";
+  toggleHeaderBtn.disabled = isScrubbing;
   toggleHeaderBtn.onclick = () => {
     controller.toggleHeaderFooterSubflow("header", 0, activeId);
     renderAll();
@@ -547,6 +552,7 @@ function renderSubflowPanel(): void {
   const toggleFooterBtn = document.createElement("button");
   toggleFooterBtn.className = session?.kind === "footer" ? "mini-btn active" : "mini-btn";
   toggleFooterBtn.textContent = session?.kind === "footer" ? "Exit Footer" : "Edit Footer";
+  toggleFooterBtn.disabled = isScrubbing;
   toggleFooterBtn.onclick = () => {
     controller.toggleHeaderFooterSubflow("footer", 0, activeId);
     renderAll();
@@ -560,6 +566,7 @@ function renderSubflowPanel(): void {
     linkBtn.textContent = session.inherited
       ? "LinkToPrev: ON (Detach)"
       : "LinkToPrev: OFF (Relink)";
+    linkBtn.disabled = isScrubbing;
     linkBtn.onclick = () => {
       controller.setSubflowLinkToPrevious(
         session.sectionIndex,
@@ -693,6 +700,7 @@ function renderInspectorAndToolbar(): void {
   const revOn = Boolean(state.doc.attrs.trackRevisions);
   revBtn.textContent = revOn ? "Track Changes: ON" : "Track Changes: OFF";
   if (revOn) revBtn.classList.add("active");
+  revBtn.disabled = snap.isTimeTraveling;
   revBtn.onclick = () => {
     controller.setDocumentFlags({ trackRevisions: !revOn }, activeId);
     showToast(
@@ -709,6 +717,7 @@ function renderInspectorAndToolbar(): void {
   const roOn = Boolean(state.doc.attrs.readOnly);
   roBtn.textContent = roOn ? "Read-Only: ON" : "Read-Only: OFF";
   if (roOn) roBtn.classList.add("active");
+  roBtn.disabled = snap.isTimeTraveling;
   roBtn.onclick = () => {
     controller.setDocumentFlags({ readOnly: !roOn }, activeId);
     renderAll();
