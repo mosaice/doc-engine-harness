@@ -31,11 +31,24 @@ const BIDI_CHAR_POOL = [
   "ي",
   "١",
   "٢",
+  "😀",
+  "\u{10900}",
 ];
 
 const bidiTextArb = fc
   .array(fc.constantFrom(...BIDI_CHAR_POOL), { minLength: 1, maxLength: 24 })
   .map((chars) => chars.join(""));
+
+function validCodePointBoundaries(text: string, posFrom: number): number[] {
+  const out = [posFrom];
+  let i = 0;
+  while (i < text.length) {
+    const cp = text.codePointAt(i)!;
+    i += cp > 0xffff ? 2 : 1;
+    out.push(posFrom + i);
+  }
+  return out;
+}
 
 const baseDirArb: fc.Arbitrary<"ltr" | "rtl"> = fc.constantFrom("ltr", "rtl");
 
@@ -114,7 +127,8 @@ describe("UAX #9 BiDi property-based invariants (fast-check)", () => {
 
           const singleFrag = [frag];
           const xs: number[] = [];
-          for (let pos = frag.posFrom; pos <= frag.posTo; pos += 1) {
+          const boundaries = validCodePointBoundaries(frag.text, frag.posFrom);
+          for (const pos of boundaries) {
             const affinity = pos === frag.posTo ? "backward" : "forward";
             xs.push(queryBidiCaretX(singleFrag, frag.posFrom, 0, 600, baseDir, pos, affinity));
           }
@@ -171,9 +185,9 @@ describe("UAX #9 BiDi property-based invariants (fast-check)", () => {
         // Every stop visited without cycle
         expect(visitedRight).toEqual(stops);
 
-        // Every logical caret boundary [0..text.length] visited at least once
+        // Every valid code-point caret boundary visited at least once
         const visitedPositions = new Set(visitedRight.map((s) => s.pos));
-        for (let p = posFrom; p <= posFrom + text.length; p += 1) {
+        for (const p of validCodePointBoundaries(text, posFrom)) {
           expect(visitedPositions.has(p)).toBe(true);
         }
 

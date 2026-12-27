@@ -259,4 +259,102 @@ describe("UAX #9 BiDi direction, split-caret affinity & hit-testing", () => {
     }
     expect([...backwardVisited].reverse()).toEqual(forwardVisited);
   });
+
+  it("C-1: classifies SMP astral RTL scripts and resolves them to level 1", () => {
+    expect(classifyBidiCodePoint(0x10800)).toBe("R"); // Cypriot
+    expect(classifyBidiCodePoint(0x10900)).toBe("R"); // Phoenician
+    expect(classifyBidiCodePoint(0x10a00)).toBe("R"); // Kharoshthi
+    expect(classifyBidiCodePoint(0x1e900)).toBe("R"); // Adlam
+    expect(classifyBidiCodePoint(0x1ee00)).toBe("AL"); // Arabic Mathematical Alphabetic Symbols
+
+    expect(resolveBaseDirection("\u{10900}\u{10901}", "auto")).toBe("rtl");
+
+    const runs = resolveBidiRuns("abc \u{10900}\u{10901} xyz", "ltr");
+    expect(runs.map((r) => ({ text: r.text, level: r.level, dir: r.direction }))).toEqual([
+      { text: "abc ", level: 0, dir: "ltr" },
+      { text: "\u{10900}\u{10901}", level: 1, dir: "rtl" },
+      { text: " xyz", level: 0, dir: "ltr" },
+    ]);
+  });
+
+  it("C-2: clamps mid-surrogate offsets and never teleports in stepVisualCaret on surrogate pairs", () => {
+    const text = "a😀ש😀b";
+    const posFrom = 10;
+    const raw: BidiRawFragment[] = [
+      {
+        kind: "text",
+        text,
+        marks: [],
+        posFrom,
+        posTo: posFrom + text.length, // 17
+        width: measureSimple(text),
+        isDynamicField: false,
+      },
+    ];
+
+    const visual = layoutLineVisualFragments(raw, 0, 400, "ltr");
+    // Mid-surrogate offset 12 (low surrogate of first emoji at [11..13)) clamps to 11
+    const xMid = queryBidiCaretX(visual, posFrom, 0, 400, "ltr", 12, "forward");
+    const xHigh = queryBidiCaretX(visual, posFrom, 0, 400, "ltr", 11, "forward");
+    expect(xMid).toBe(xHigh);
+
+    // Stepping right from mid-surrogate 12 must NOT teleport to end of line (pos 17)
+    const stepped = stepVisualCaret(visual, posFrom, 12, "backward", "right");
+    expect(stepped.pos).not.toBe(17);
+  });
+
+  it("C-3: tracks overflowIsolateCount & overflowEmbeddingCount beyond MAX_DEPTH=125 (UAX #9 X5a-X6a)", () => {
+    const deep = `${"\u2067".repeat(130)}X${"\u2069".repeat(65)}abc${"\u2069".repeat(65)}`;
+    const runs = resolveBidiRuns(deep, "ltr");
+    const abcRun = runs.find((r) => r.text.includes("abc"));
+    expect(abcRun).toBeDefined();
+    // Active RLI stack must stay at odd RTL level 125 (so strong 'L' resolves to 126 via I2, never 0!)
+    expect(abcRun!.level).toBeGreaterThanOrEqual(125);
+  });
+
+  it("C-4: treats LRI..PDI as neutral ON in outer Isolating Run Sequence (UAX #9 BD13/X10)", () => {
+    const text = "א \u2066abc\u2069 ב";
+    const visual = reorderVisualRuns(resolveBidiRuns(text, "ltr"));
+    const visualTexts = visual.map((r) => r.text);
+    const betIdx = visualTexts.findIndex((t) => t.includes("ב"));
+    const abcIdx = visualTexts.findIndex((t) => t.includes("abc"));
+    const alefIdx = visualTexts.findIndex((t) => t.includes("א"));
+    expect(betIdx).toBeGreaterThanOrEqual(0);
+    expect(abcIdx).toBeGreaterThan(betIdx);
+    expect(alefIdx).toBeGreaterThan(abcIdx);
+  });
+
+  it("C-5: resets trailing whitespace to baseLevel (L1) and deduplicates same-direction caret stops", () => {
+    const trailing = "Hello \u202Eworld 123   ";
+    const runs = resolveBidiRuns(trailing, "ltr");
+    const lastRun = runs[runs.length - 1]!;
+    expect(lastRun.text.endsWith("   ")).toBe(true);
+    expect(lastRun.level).toBe(0);
+
+    // Adjacent same-direction LTR fragments (bold "ab" + plain "cd") must NOT emit duplicate stop at pos=3
+    const sameDirRaw: BidiRawFragment[] = [
+      {
+        kind: "text",
+        text: "ab",
+        marks: ["bold"],
+        posFrom: 1,
+        posTo: 3,
+        width: measureSimple("ab"),
+        isDynamicField: false,
+      },
+      {
+        kind: "text",
+        text: "cd",
+        marks: [],
+        posFrom: 3,
+        posTo: 5,
+        width: measureSimple("cd"),
+        isDynamicField: false,
+      },
+    ];
+    const visual = layoutLineVisualFragments(sameDirRaw, 0, 200, "ltr");
+    const stops = buildVisualCaretStops(visual, 1);
+    const stopsAtBoundary = stops.filter((s) => s.pos === 3);
+    expect(stopsAtBoundary.length).toBe(1);
+  });
 });
