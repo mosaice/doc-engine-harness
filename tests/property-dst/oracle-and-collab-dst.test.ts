@@ -736,6 +736,87 @@ describe("Property-Based Oracle & Collaborative DST Falsifier", () => {
       );
     });
 
+    it("Ratchet seed 342649523: enter + local undo + concurrent remote edit converges without unbalanced stitch error", async () => {
+      await fc.assert(
+        fc.property(fc.array(dstEventArb, { minLength: 10, maxLength: 28 }), (events) => {
+          const seedDoc = createDocument([createParagraph([createText("Base")])]);
+          const server = new AuthoritativeCollabServer({ doc: seedDoc, annotations: [] });
+          const clients = [
+            new DocumentEngineCoordinator(seedDoc, [], "client_A"),
+            new DocumentEngineCoordinator(seedDoc, [], "client_B"),
+            new DocumentEngineCoordinator(seedDoc, [], "client_C"),
+          ] as const;
+
+          for (const ev of events) {
+            const client = clients[ev.clientIdx]!;
+            if (ev.kind === "edit") {
+              if (ev.action === "move") {
+                const carets = collectParagraphCaretPositions(client.getState().doc);
+                const pos = carets[ev.posSeed % carets.length] ?? 1;
+                client.setSelection({ kind: "text", anchor: pos, head: pos });
+              } else if (ev.action === "insert") {
+                client.dispatchCommand("insert_text", { text: ev.text });
+              } else if (ev.action === "bold") {
+                const carets = collectParagraphCaretPositions(client.getState().doc);
+                if (carets.length >= 2) {
+                  const a = carets[ev.posSeed % carets.length]!;
+                  const b = carets[(ev.posSeed + 1) % carets.length]!;
+                  client.setSelection({
+                    kind: "text",
+                    anchor: Math.min(a, b),
+                    head: Math.max(a, b),
+                  });
+                }
+                client.dispatchCommand("toggle_bold");
+              } else if (ev.action === "enter") {
+                client.dispatchCommand("enter_key");
+              } else {
+                client.dispatchCommand("delete_backward");
+              }
+            } else if (ev.kind === "flush") {
+              const { newEnvelopes } = flushClientToServer(client, server);
+              if (newEnvelopes.length > 0) {
+                for (let peerIdx = 0; peerIdx < clients.length; peerIdx += 1) {
+                  if (peerIdx === ev.clientIdx) continue;
+                  if ((ev.broadcastMask & (1 << peerIdx)) !== 0) {
+                    deliverServerToClient(clients[peerIdx]!, server);
+                  }
+                }
+              }
+            } else if (ev.kind === "deliver") {
+              deliverServerToClient(client, server, ev.maxCount);
+            } else {
+              client.undo();
+            }
+
+            const s = client.getState();
+            expect(validateDocumentInvariants(s.doc, s.annotations)).toEqual([]);
+          }
+
+          for (const client of clients) {
+            const res = flushClientToServer(client, server);
+            expect(res.accepted).toBe(true);
+          }
+          for (const client of clients) {
+            deliverServerToClient(client, server);
+            expect(client.getCollabState().unconfirmed.length).toBe(0);
+            expect(client.getCollabState().version).toBe(server.getVersion());
+          }
+
+          const serverState = server.getCanonicalState();
+          const serverText = extractPlainText(serverState.doc);
+          const serverSize = contentSize(serverState.doc);
+          for (const client of clients) {
+            const cs = client.getState();
+            expect(validateDocumentInvariants(cs.doc, cs.annotations)).toEqual([]);
+            expect(extractPlainText(cs.doc)).toBe(serverText);
+            expect(contentSize(cs.doc)).toBe(serverSize);
+          }
+        }),
+        { seed: 342649523, numRuns: 1 },
+      );
+    });
+
     it("preserves peer edits under selective collaborative undo isolation", async () => {
       await fc.assert(
         fc.property(

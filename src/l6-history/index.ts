@@ -181,11 +181,28 @@ function applyHistoryBranchPop(
   const applied: Step[] = [];
   const reverseInverses: Array<readonly Step[]> = [];
 
-  for (const invStep of item.inverseSteps) {
-    reverseInverses.push(invertStep(working, invStep));
-    working = applyStep(working, invStep);
-    mapping = mapping.appendMap(getStepMap(invStep));
-    applied.push(invStep);
+  try {
+    for (const invStep of item.inverseSteps) {
+      reverseInverses.push(invertStep(working, invStep));
+      working = applyStep(working, invStep);
+      mapping = mapping.appendMap(getStepMap(invStep));
+      applied.push(invStep);
+    }
+  } catch (err) {
+    if (!(err instanceof Error)) throw err;
+    return {
+      performed: false,
+      history: {
+        nextEntryId,
+        undoBranch: sourceBranch.slice(0, -1),
+        redoBranch: targetBranch,
+      },
+      doc: currentState.doc,
+      annotations: currentState.annotations,
+      selection: currentSelection,
+      appliedSteps: [],
+      mapping: new Mapping(),
+    };
   }
 
   // Fail-closed schema safety check: if concurrent remote edit rendered this history item invalid, skip safely

@@ -12,6 +12,7 @@ import {
   Mapping,
   rebaseStep,
   type Step,
+  type StepMap,
 } from "../l5-step/index.ts";
 
 export interface UnconfirmedStepEntry {
@@ -201,20 +202,43 @@ export function receiveAuthoritativeSteps(
   let replayForwardMapping = new Mapping();
   let droppedConflictSteps = 0;
 
+  const prependRollbackToFrontier = (
+    frontier: Mapping,
+    rollbackMap: StepMap,
+    rebasedMap?: StepMap,
+  ): Mapping => {
+    const shiftedMirrors = new Map<number, number>();
+    for (const [k, v] of frontier.mirrors) {
+      shiftedMirrors.set(k + 1, v + 1);
+    }
+    if (rebasedMap) {
+      const rebasedIdx = frontier.maps.length + 1;
+      shiftedMirrors.set(0, rebasedIdx);
+      return new Mapping([rollbackMap, ...frontier.maps, rebasedMap], shiftedMirrors);
+    }
+    return new Mapping([rollbackMap, ...frontier.maps], shiftedMirrors);
+  };
+
   for (const pending of remainingLocal) {
     const originalMap = getStepMap(pending.step);
     const rebased = rebaseStep(pending.step, rebaseFrontierMapping, workingState.doc);
 
     if (!rebased) {
       droppedConflictSteps += 1;
-      rebaseFrontierMapping = new Mapping([originalMap.invert(), ...rebaseFrontierMapping.maps]);
+      rebaseFrontierMapping = prependRollbackToFrontier(
+        rebaseFrontierMapping,
+        originalMap.invert(),
+      );
       continue;
     }
 
     const candidateState = applyStep(workingState, rebased);
     if (validateDocumentInvariants(candidateState.doc, candidateState.annotations).length > 0) {
       droppedConflictSteps += 1;
-      rebaseFrontierMapping = new Mapping([originalMap.invert(), ...rebaseFrontierMapping.maps]);
+      rebaseFrontierMapping = prependRollbackToFrontier(
+        rebaseFrontierMapping,
+        originalMap.invert(),
+      );
       continue;
     }
 
@@ -238,11 +262,11 @@ export function receiveAuthoritativeSteps(
     }
 
     replayForwardMapping = replayForwardMapping.appendMap(rebasedMap);
-    rebaseFrontierMapping = new Mapping([
+    rebaseFrontierMapping = prependRollbackToFrontier(
+      rebaseFrontierMapping,
       originalMap.invert(),
-      ...rebaseFrontierMapping.maps,
       rebasedMap,
-    ]);
+    );
   }
 
   const rebasedByHistoryId = new Map<number, RebasedHistoryStepGroup>();

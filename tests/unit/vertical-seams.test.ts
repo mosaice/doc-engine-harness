@@ -453,4 +453,51 @@ describe("Vertical Seam Contracts & Blind-Review Ratchets (L0-L9)", () => {
       ),
     ).toEqual({ allowed: false, denialCode: "SECTION_BREAK_INSIDE_TABLE_FORBIDDEN" });
   });
+
+  it("L5 Mapping mirror-pair OT recovery (setMirror, appendMap mirrorIndex, appendMapping offset shift, boundary clamping)", () => {
+    // Rollback deletes [5..7] (size 2), remote inserts 3 at pos 2, rebased inserts [8..10] (size 2)
+    const rollback = new StepMap([[5, 2, 0]]);
+    const remote = new StepMap([[2, 0, 3]]);
+    const rebased = new StepMap([[8, 0, 2]]);
+
+    // Via appendMap(..., mirrorIndex)
+    const mirrored = new Mapping().appendMap(rollback).appendMap(remote).appendMap(rebased, 0);
+
+    // Position 6 inside deleted [5..7] recovers to 8 + (6 - 5) = 9 with deleted: false!
+    expect(mirrored.mapResult(6, 1)).toEqual({ pos: 9, deleted: false });
+    expect(mirrored.mapResult(6, -1)).toEqual({ pos: 9, deleted: false });
+    // Position outside rollback [5..7] maps normally through all 3 maps
+    expect(mirrored.mapResult(1, 1)).toEqual({ pos: 1, deleted: false });
+    expect(mirrored.mapResult(9, 1)).toEqual({ pos: 12, deleted: false });
+
+    // Via setMirror + trailing map after mirror target (verifies jump to mirrorIdx + 1)
+    const afterRemote = new StepMap([[0, 0, 1]]);
+    const withTrailing = new Mapping([rollback, remote, rebased, afterRemote]).setMirror(0, 2);
+    expect(withTrailing.mapResult(6, 1)).toEqual({ pos: 10, deleted: false });
+
+    // Clamping when rebased newSize < oldSize (e.g. rollback [5, 4, 0], rebased [8, 0, 2])
+    const shrinkMirror = new Mapping([
+      new StepMap([[5, 4, 0]]),
+      new StepMap([[8, 0, 2]]),
+    ]).setMirror(0, 1);
+    expect(shrinkMirror.mapResult(8, 1)).toEqual({ pos: 10, deleted: false });
+
+    // appendMapping shifts mirror indices by prefix length
+    const prefix = new Mapping([new StepMap([[0, 0, 1]])]);
+    const shifted = prefix.appendMapping(mirrored);
+    expect(shifted.mirrors.get(1)).toBe(3);
+    expect(shifted.mapResult(5, 1)).toEqual({ pos: 9, deleted: false });
+
+    // Unmirrored deletion still reports deleted: true
+    const unmirrored = new Mapping([rollback, remote]);
+    expect(unmirrored.mapResult(6, 1)).toEqual({ pos: 8, deleted: true });
+
+    // Invalid mirror target (mirrorIdx <= i or out-of-bounds or empty target ranges) falls back to deleted: true
+    const badMirrorBack = new Mapping([rollback, remote]).setMirror(0, 0);
+    expect(badMirrorBack.mapResult(6, 1)).toEqual({ pos: 8, deleted: true });
+    const badMirrorOob = new Mapping([rollback, remote]).setMirror(0, 9);
+    expect(badMirrorOob.mapResult(6, 1)).toEqual({ pos: 8, deleted: true });
+    const badMirrorEmpty = new Mapping([rollback, StepMap.EMPTY]).setMirror(0, 1);
+    expect(badMirrorEmpty.mapResult(6, 1)).toEqual({ pos: 5, deleted: true });
+  });
 });

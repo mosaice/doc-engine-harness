@@ -63,30 +63,83 @@ export class StepMap {
   }
 }
 
+function recoverThroughMirror(
+  rollbackMap: StepMap,
+  rebasedMap: StepMap,
+  pos: number,
+): number | null {
+  for (let r = 0; r < rollbackMap.ranges.length; r += 1) {
+    const [start, oldSize] = rollbackMap.ranges[r]!;
+    if (pos >= start && pos <= start + oldSize) {
+      const target = rebasedMap.ranges[r] ?? rebasedMap.ranges[0];
+      if (!target) return null;
+      const [rebasedStart, , newSize] = target;
+      const relOffset = pos - start;
+      return rebasedStart + Math.min(newSize, Math.max(0, relOffset));
+    }
+  }
+  return null;
+}
+
 export class Mapping {
   public readonly maps: readonly StepMap[];
+  public readonly mirrors: ReadonlyMap<number, number>;
 
-  public constructor(maps: readonly StepMap[] = []) {
+  public constructor(
+    maps: readonly StepMap[] = [],
+    mirrors: ReadonlyMap<number, number> = new Map(),
+  ) {
     this.maps = maps;
+    this.mirrors = mirrors;
   }
 
-  public appendMap(map: StepMap): Mapping {
+  public setMirror(a: number, b: number): Mapping {
+    const next = new Map(this.mirrors);
+    next.set(a, b);
+    return new Mapping(this.maps, next);
+  }
+
+  public appendMap(map: StepMap, mirrorIndex?: number): Mapping {
     if (map.isEmpty()) return this;
-    return new Mapping([...this.maps, map]);
+    const nextIdx = this.maps.length;
+    const nextMaps = [...this.maps, map];
+    if (mirrorIndex === undefined) {
+      return new Mapping(nextMaps, this.mirrors);
+    }
+    const nextMirrors = new Map(this.mirrors);
+    nextMirrors.set(mirrorIndex, nextIdx);
+    return new Mapping(nextMaps, nextMirrors);
   }
 
   public appendMapping(other: Mapping): Mapping {
     if (other.maps.length === 0) return this;
-    return new Mapping([...this.maps, ...other.maps]);
+    const offset = this.maps.length;
+    const nextMirrors = new Map(this.mirrors);
+    for (const [k, v] of other.mirrors) {
+      nextMirrors.set(k + offset, v + offset);
+    }
+    return new Mapping([...this.maps, ...other.maps], nextMirrors);
   }
 
   public mapResult(pos: number, assoc: -1 | 1 = 1): MapResult {
     let current = pos;
     let deleted = false;
-    for (const stepMap of this.maps) {
+    for (let i = 0; i < this.maps.length; i += 1) {
+      const stepMap = this.maps[i]!;
       const res = stepMap.mapResult(current, assoc);
+      if (res.deleted) {
+        const mirrorIdx = this.mirrors.get(i);
+        if (mirrorIdx !== undefined && mirrorIdx > i && mirrorIdx < this.maps.length) {
+          const recovered = recoverThroughMirror(stepMap, this.maps[mirrorIdx]!, current);
+          if (recovered !== null) {
+            current = recovered;
+            i = mirrorIdx;
+            continue;
+          }
+        }
+        deleted = true;
+      }
       current = res.pos;
-      if (res.deleted) deleted = true;
     }
     return { pos: current, deleted };
   }

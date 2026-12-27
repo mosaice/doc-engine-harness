@@ -6,16 +6,18 @@ import {
   createText,
   DEFAULT_SECTION_PROPS,
   type DocumentNode,
-  type ElementKind,
-  isDynamicLayoutFeedbackKind,
-  isZeroWidthMarkerKind,
-  type MarkSet,
   nodeSize,
-  type ParagraphNode,
   type SectionProps,
-  type TableRowNode,
 } from "../l0-model/index.ts";
-import type { HitTestResult, InlineFragmentBox, LineBox, PageBox } from "./index.ts";
+import {
+  breakParagraphIntoLines,
+  type HitTestResult,
+  hitTestLines,
+  type InlineFragmentBox,
+  type LineBox,
+  type PageBox,
+} from "./primitives.ts";
+import { paginateTableGrid, resolveTableGrid } from "./table-grid.ts";
 
 export type SubflowKind = "header" | "footer";
 export type HeaderFooterSlotVariant = "default" | "first" | "even";
@@ -261,251 +263,6 @@ export function resolveEffectiveSubflow(
   return resolveEffectiveSubflowForSlot(catalog, sectionPropsList, safeSectionIndex, slotKey);
 }
 
-interface BandMeasuredFragment {
-  readonly kind: ElementKind;
-  readonly text: string;
-  readonly marks: MarkSet;
-  readonly relFrom: number;
-  readonly relTo: number;
-  readonly width: number;
-  readonly isDynamicField: boolean;
-}
-
-interface BandMeasuredLine {
-  readonly relFrom: number;
-  readonly relTo: number;
-  readonly height: number;
-  readonly fragments: readonly BandMeasuredFragment[];
-}
-
-function charAdvanceWidth(cp: number, bold: boolean): number {
-  const base = cp > 0x2e7f ? 15 : 8.5;
-  return bold ? base * 1.06 : base;
-}
-
-function measureStringWidth(str: string, marks: MarkSet): number {
-  const bold = marks.includes("bold");
-  let w = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    const cp = str.codePointAt(i)!;
-    if (cp > 0xffff) i += 1;
-    w += charAdvanceWidth(cp, bold);
-  }
-  return Math.ceil(w);
-}
-
-function breakSubflowParagraph(
-  para: ParagraphNode,
-  maxWidth: number,
-  displayPageStr: string,
-  totalPagesStr: string,
-): readonly BandMeasuredLine[] {
-  if (para.children.length === 0) {
-    return [{ relFrom: 0, relTo: 0, height: BAND_LINE_HEIGHT, fragments: [] }];
-  }
-
-  const lines: BandMeasuredLine[] = [];
-  let currentFrags: BandMeasuredFragment[] = [];
-  let lineX = 0;
-  let lineStartRel = 0;
-  let relCursor = 0;
-
-  const flushLine = (endRel: number): void => {
-    lines.push({
-      relFrom: lineStartRel,
-      relTo: endRel,
-      height: BAND_LINE_HEIGHT,
-      fragments: currentFrags,
-    });
-    currentFrags = [];
-    lineX = 0;
-    lineStartRel = endRel;
-  };
-
-  for (const child of para.children) {
-    if (isZeroWidthMarkerKind(child.kind)) {
-      relCursor += 1;
-      continue;
-    }
-
-    if (child.kind === "hard_break") {
-      relCursor += 1;
-      flushLine(relCursor);
-      continue;
-    }
-
-    if (child.kind !== "text") {
-      const label =
-        child.kind === "page_number"
-          ? displayPageStr
-          : child.kind === "num_pages"
-            ? totalPagesStr
-            : child.kind === "inline_image"
-              ? "[IMG]"
-              : `[${String(child.attrs.latex ?? "MATH")}]`;
-      const atomWidth = Math.max(18, measureStringWidth(label, child.marks) + 8);
-      if (lineX + atomWidth > maxWidth && currentFrags.length > 0) {
-        flushLine(relCursor);
-      }
-      currentFrags.push({
-        kind: child.kind,
-        text: label,
-        marks: child.marks,
-        relFrom: relCursor,
-        relTo: relCursor + 1,
-        width: atomWidth,
-        isDynamicField: isDynamicLayoutFeedbackKind(child.kind),
-      });
-      lineX += atomWidth;
-      relCursor += 1;
-      continue;
-    }
-
-    const text = child.text;
-    let segStart = 0;
-    let segWidth = 0;
-    let i = 0;
-
-    while (i < text.length) {
-      const cp = text.codePointAt(i)!;
-      const step = cp > 0xffff ? 2 : 1;
-      const cw = charAdvanceWidth(cp, child.marks.includes("bold"));
-
-      if (lineX + segWidth + cw > maxWidth && (currentFrags.length > 0 || i > segStart)) {
-        if (i > segStart) {
-          currentFrags.push({
-            kind: "text",
-            text: text.slice(segStart, i),
-            marks: child.marks,
-            relFrom: relCursor + segStart,
-            relTo: relCursor + i,
-            width: Math.ceil(segWidth),
-            isDynamicField: false,
-          });
-        }
-        flushLine(relCursor + i);
-        segStart = i;
-        segWidth = 0;
-      }
-
-      segWidth += cw;
-      i += step;
-    }
-
-    if (segStart < text.length) {
-      const w = Math.ceil(segWidth);
-      currentFrags.push({
-        kind: "text",
-        text: text.slice(segStart),
-        marks: child.marks,
-        relFrom: relCursor + segStart,
-        relTo: relCursor + text.length,
-        width: w,
-        isDynamicField: false,
-      });
-      lineX += w;
-    }
-
-    relCursor += text.length;
-  }
-
-  if (currentFrags.length > 0 || lines.length === 0) {
-    flushLine(relCursor);
-  }
-
-  return lines;
-}
-
-function materializeSubflowTableRowLines(
-  row: TableRowNode,
-  rowOpenPos: number,
-  tableId: string,
-  xStart: number,
-  yStart: number,
-  availableWidth: number,
-  displayPageStr: string,
-  totalPagesStr: string,
-): { readonly lines: readonly LineBox[]; readonly rowHeight: number } {
-  const colCount = Math.max(1, row.children.length);
-  const colWidth = Math.floor(availableWidth / colCount);
-  const lines: LineBox[] = [];
-  let maxCellHeight = BAND_LINE_HEIGHT;
-  let cellOpenCursor = rowOpenPos + 1;
-
-  for (let c = 0; c < row.children.length; c += 1) {
-    const cell = row.children[c]!;
-    const cellX = xStart + c * colWidth;
-    let cellY = yStart;
-    let blockOpenCursor = cellOpenCursor + 1;
-
-    for (const block of cell.children) {
-      if (block.kind === "paragraph") {
-        const innerStart = blockOpenCursor + 1;
-        const rawLines = breakSubflowParagraph(
-          block,
-          Math.max(40, colWidth - 8),
-          displayPageStr,
-          totalPagesStr,
-        );
-        for (const rl of rawLines) {
-          let fx = cellX + 4;
-          const frags: InlineFragmentBox[] = rl.fragments.map((rf) => {
-            const box: InlineFragmentBox = {
-              kind: rf.kind,
-              text: rf.text,
-              marks: rf.marks,
-              posFrom: innerStart + rf.relFrom,
-              posTo: innerStart + rf.relTo,
-              x: fx,
-              y: cellY,
-              width: rf.width,
-              height: rl.height,
-              isDynamicField: rf.isDynamicField,
-            };
-            fx += rf.width;
-            return box;
-          });
-          lines.push({
-            blockId: tableId,
-            x: cellX,
-            y: cellY,
-            width: colWidth,
-            height: rl.height,
-            posFrom: innerStart + rl.relFrom,
-            posTo: innerStart + rl.relTo,
-            fragments: frags,
-          });
-          cellY += rl.height;
-        }
-      } else {
-        let nestedRowPos = blockOpenCursor + 1;
-        for (const nestedRow of block.children) {
-          const nested = materializeSubflowTableRowLines(
-            nestedRow,
-            nestedRowPos,
-            block.id,
-            cellX + 4,
-            cellY,
-            Math.max(40, colWidth - 8),
-            displayPageStr,
-            totalPagesStr,
-          );
-          lines.push(...nested.lines);
-          cellY += nested.rowHeight;
-          nestedRowPos += nodeSize(nestedRow);
-        }
-      }
-      blockOpenCursor += nodeSize(block);
-    }
-
-    const usedHeight = cellY - yStart;
-    if (usedHeight > maxCellHeight) maxCellHeight = usedHeight;
-    cellOpenCursor += nodeSize(cell);
-  }
-
-  return { lines, rowHeight: maxCellHeight };
-}
-
 function layoutSingleBand(
   resolved: ResolvedHeaderFooterSubflow,
   bandX: number,
@@ -523,10 +280,13 @@ function layoutSingleBand(
   let overflowed = false;
   const bandBottom = bandY + bandHeight;
 
-  for (const block of resolved.subflowDoc.children) {
+  for (let blockIdx = 0; blockIdx < resolved.subflowDoc.children.length; blockIdx += 1) {
+    const block = resolved.subflowDoc.children[blockIdx]!;
     if (block.kind === "paragraph") {
       const innerStart = openPos + 1;
-      const rawLines = breakSubflowParagraph(block, bandWidth, displayPageStr, totalPagesStr);
+      const rawLines = breakParagraphIntoLines(block, bandWidth, displayPageStr, totalPagesStr, {
+        lineHeight: BAND_LINE_HEIGHT,
+      });
       for (const rl of rawLines) {
         if (cursorY + rl.height > bandBottom && lines.length > 0) {
           overflowed = true;
@@ -562,25 +322,22 @@ function layoutSingleBand(
         cursorY += rl.height;
       }
     } else {
-      let rowOpenPos = openPos + 1;
-      for (const row of block.children) {
-        const measured = materializeSubflowTableRowLines(
-          row,
-          rowOpenPos,
-          block.id,
-          bandX,
-          cursorY,
-          bandWidth,
-          displayPageStr,
-          totalPagesStr,
-        );
-        if (cursorY + measured.rowHeight > bandBottom && lines.length > 0) {
-          overflowed = true;
-        }
-        lines.push(...measured.lines);
-        cursorY += measured.rowHeight;
-        rowOpenPos += nodeSize(row);
+      const grid = resolveTableGrid(block, openPos, bandWidth);
+      const measured = paginateTableGrid(grid, {
+        tableBlockIndex: blockIdx,
+        xStart: bandX,
+        cursorY,
+        bodyBottom: cursorY + 100_000,
+        displayPageStr,
+        totalPagesStr,
+        incomingToken: null,
+        pageHasPriorContent: false,
+      });
+      if (cursorY + measured.consumedHeight > bandBottom && lines.length > 0) {
+        overflowed = true;
       }
+      lines.push(...measured.lines);
+      cursorY += measured.consumedHeight;
     }
     openPos += nodeSize(block);
   }
@@ -672,74 +429,7 @@ export function hitTestHeaderFooterPoint(
   pageLocalY: number,
 ): HitTestResult {
   const maxPos = contentSize(bandLayout.subflowDoc);
-  if (bandLayout.lines.length === 0) {
-    return { pos: Math.min(1, maxPos), affinity: "forward", hitDynamicField: false };
-  }
-
-  let bestLine = bandLayout.lines[0]!;
-  let bestDistY = Number.POSITIVE_INFINITY;
-  let bestDistX = Number.POSITIVE_INFINITY;
-  for (const line of bandLayout.lines) {
-    const distY =
-      pageLocalY < line.y
-        ? line.y - pageLocalY
-        : pageLocalY > line.y + line.height
-          ? pageLocalY - (line.y + line.height)
-          : 0;
-    const distX =
-      pageLocalX < line.x
-        ? line.x - pageLocalX
-        : pageLocalX > line.x + line.width
-          ? pageLocalX - (line.x + line.width)
-          : 0;
-    if (distY < bestDistY || (distY === bestDistY && distX < bestDistX)) {
-      bestDistY = distY;
-      bestDistX = distX;
-      bestLine = line;
-    }
-  }
-
-  if (bestLine.fragments.length === 0) {
-    return { pos: bestLine.posFrom, affinity: "forward", hitDynamicField: false };
-  }
-
-  for (const frag of bestLine.fragments) {
-    if (pageLocalX >= frag.x && pageLocalX <= frag.x + frag.width) {
-      if (frag.isDynamicField) {
-        return { pos: frag.posFrom, affinity: "forward", hitDynamicField: true };
-      }
-
-      if (frag.kind !== "text" || frag.text.length === 0) {
-        const mid = frag.x + frag.width / 2;
-        return pageLocalX <= mid
-          ? { pos: frag.posFrom, affinity: "forward", hitDynamicField: false }
-          : { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
-      }
-
-      let accX = frag.x;
-      const bold = frag.marks.includes("bold");
-      let i = 0;
-      while (i < frag.text.length) {
-        const cp = frag.text.codePointAt(i)!;
-        const step = cp > 0xffff ? 2 : 1;
-        const gw = charAdvanceWidth(cp, bold);
-        if (pageLocalX <= accX + gw / 2) {
-          return { pos: frag.posFrom + i, affinity: "forward", hitDynamicField: false };
-        }
-        accX += gw;
-        i += step;
-      }
-      return { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
-    }
-  }
-
-  const firstFrag = bestLine.fragments[0]!;
-  if (pageLocalX < firstFrag.x) {
-    return { pos: firstFrag.posFrom, affinity: "forward", hitDynamicField: false };
-  }
-
-  const lastFrag = bestLine.fragments[bestLine.fragments.length - 1]!;
-  return { pos: lastFrag.posTo, affinity: "backward", hitDynamicField: false };
+  return hitTestLines(bandLayout.lines, maxPos, pageLocalX, pageLocalY);
 }
 
 /**

@@ -1,46 +1,31 @@
 import {
   type ElementKind,
-  isDynamicLayoutFeedbackKind,
-  isZeroWidthMarkerKind,
   type MarkSet,
   nodeSize,
-  type ParagraphNode,
   type TableCellNode,
   type TableNode,
 } from "../l0-model/index.ts";
+import {
+  breakParagraphIntoLines,
+  DEFAULT_LINE_HEIGHT,
+  type InlineFragmentBox,
+  type LineBox,
+  type RealizedTableCellBox,
+  type SplitCellBorderClosurePolicy,
+  TABLE_ROW_PADDING_V,
+  type TableCellBorderState,
+  type TableGridBreakToken,
+} from "./primitives.ts";
 
-/**
- * Structurally identical to `InlineFragmentBox` in `src/l8-layout/index.ts`.
- * Declared locally to avoid circular imports once `src/l8-layout/index.ts` imports this module.
- */
-export interface TableInlineFragmentBox {
-  readonly kind: ElementKind;
-  readonly text: string;
-  readonly marks: MarkSet;
-  readonly posFrom: number;
-  readonly posTo: number;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly isDynamicField: boolean;
-}
+export type {
+  RealizedTableCellBox,
+  SplitCellBorderClosurePolicy,
+  TableCellBorderState,
+  TableGridBreakToken,
+};
 
-/**
- * Structurally identical to `LineBox` in `src/l8-layout/index.ts`.
- */
-export interface TableLineBox {
-  readonly blockId: string;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly posFrom: number;
-  readonly posTo: number;
-  readonly listMarkerText?: string;
-  readonly isRepeatedTableHeader?: boolean;
-  readonly fragments: readonly TableInlineFragmentBox[];
-}
+export type TableInlineFragmentBox = InlineFragmentBox;
+export type TableLineBox = LineBox;
 
 export interface ResolvedGridCell {
   readonly cell: TableCellNode;
@@ -67,48 +52,6 @@ export interface ResolvedTableGrid {
   readonly rowOpenPositions: readonly number[];
 }
 
-export interface TableGridBreakToken {
-  readonly tableBlockIndex: number;
-  readonly tableId: string;
-  readonly tableOpenPos: number;
-  readonly nextGridRow: number;
-  readonly cellLineOffsets: Readonly<Record<string, number>>;
-  /** Authoritative consumed document token watermark (`posTo` / block end) per continued cell. */
-  readonly cellTokenOffsets: Readonly<Record<string, number>>;
-}
-
-export type SplitCellBorderClosurePolicy = "close_at_page_break" | "open_seam";
-
-export interface TableCellBorderState {
-  readonly topClosed: boolean;
-  readonly bottomClosed: boolean;
-  readonly leftClosed: boolean;
-  readonly rightClosed: boolean;
-}
-
-export interface RealizedTableCellBox {
-  readonly cellId: string;
-  readonly cellOpenPos: number;
-  readonly originRow: number;
-  readonly endRowExclusive: number;
-  readonly sliceStartRow: number;
-  readonly sliceEndRowExclusive: number;
-  readonly gridCol: number;
-  readonly colSpan: number;
-  readonly effectiveRowSpan: number;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly isRepeatedTableHeader: boolean;
-  readonly isContinuationFromPrevPage: boolean;
-  readonly continuesOnNextPage: boolean;
-  readonly consumedLineStart: number;
-  readonly consumedLineEnd: number;
-  readonly totalMeasuredLines: number;
-  readonly borders: TableCellBorderState;
-}
-
 export interface PaginateTableGridOptions {
   readonly tableBlockIndex: number;
   readonly xStart: number;
@@ -127,23 +70,6 @@ export interface PaginateTableGridResult {
   readonly consumedHeight: number;
   readonly outgoingToken: TableGridBreakToken | null;
   readonly breakKeyFragment: string;
-}
-
-interface RawMeasuredFragment {
-  readonly kind: ElementKind;
-  readonly text: string;
-  readonly marks: MarkSet;
-  readonly relFrom: number;
-  readonly relTo: number;
-  readonly width: number;
-  readonly isDynamicField: boolean;
-}
-
-interface RawMeasuredLine {
-  readonly relFrom: number;
-  readonly relTo: number;
-  readonly height: number;
-  readonly fragments: readonly RawMeasuredFragment[];
 }
 
 interface MeasuredLineTemplate {
@@ -185,8 +111,6 @@ interface MeasuredGridCell {
   readonly totalContentHeight: number;
 }
 
-const DEFAULT_LINE_HEIGHT = 24;
-const TABLE_ROW_PADDING_V = 8;
 const CELL_PADDING_H = 6;
 const MIN_COLUMN_WIDTH_TARGET = 24;
 
@@ -199,161 +123,6 @@ function normalizeSpan(raw: number | undefined): number {
 
 function isValidWidthPct(raw: number | undefined): raw is number {
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 && raw <= 100;
-}
-
-function charAdvanceWidth(cp: number, bold: boolean): number {
-  // Matches `src/l8-layout/index.ts` deterministic cross-platform metric model
-  const base = cp > 0x2e7f ? 15 : 8.5;
-  return bold ? base * 1.06 : base;
-}
-
-function measureStringWidth(str: string, marks: MarkSet): number {
-  const bold = marks.includes("bold");
-  let w = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    const cp = str.codePointAt(i)!;
-    if (cp > 0xffff) i += 1;
-    w += charAdvanceWidth(cp, bold);
-  }
-  return Math.ceil(w);
-}
-
-function breakParagraphIntoLinesFrom(
-  para: ParagraphNode,
-  skipRel: number,
-  maxWidth: number,
-  displayPageStr: string,
-  totalPagesStr: string,
-): readonly RawMeasuredLine[] {
-  if (para.children.length === 0) {
-    return skipRel === 0
-      ? [{ relFrom: 0, relTo: 0, height: DEFAULT_LINE_HEIGHT, fragments: [] }]
-      : [];
-  }
-
-  const lines: RawMeasuredLine[] = [];
-  let currentFrags: RawMeasuredFragment[] = [];
-  let lineX = 0;
-  let lineStartRel = skipRel;
-  let relCursor = 0;
-
-  const flushLine = (endRel: number): void => {
-    lines.push({
-      relFrom: lineStartRel,
-      relTo: endRel,
-      height: DEFAULT_LINE_HEIGHT,
-      fragments: currentFrags,
-    });
-    currentFrags = [];
-    lineX = 0;
-    lineStartRel = endRel;
-  };
-
-  for (const child of para.children) {
-    if (child.kind !== "text") {
-      const childEnd = relCursor + 1;
-      if (childEnd <= skipRel) {
-        relCursor = childEnd;
-        continue;
-      }
-
-      if (isZeroWidthMarkerKind(child.kind)) {
-        relCursor = childEnd;
-        continue;
-      }
-
-      if (child.kind === "hard_break") {
-        relCursor = childEnd;
-        flushLine(relCursor);
-        continue;
-      }
-
-      const label =
-        child.kind === "page_number"
-          ? displayPageStr
-          : child.kind === "num_pages"
-            ? totalPagesStr
-            : child.kind === "inline_image"
-              ? "[IMG]"
-              : `[${String(child.attrs.latex ?? "MATH")}]`;
-      const atomWidth = Math.max(18, measureStringWidth(label, child.marks) + 8);
-      if (lineX + atomWidth > maxWidth && currentFrags.length > 0) {
-        flushLine(relCursor);
-      }
-      currentFrags.push({
-        kind: child.kind,
-        text: label,
-        marks: child.marks,
-        relFrom: relCursor,
-        relTo: childEnd,
-        width: atomWidth,
-        isDynamicField: isDynamicLayoutFeedbackKind(child.kind),
-      });
-      lineX += atomWidth;
-      relCursor = childEnd;
-      continue;
-    }
-
-    const text = child.text;
-    const childEnd = relCursor + text.length;
-    if (childEnd <= skipRel) {
-      relCursor = childEnd;
-      continue;
-    }
-
-    const startInChild = Math.max(0, skipRel - relCursor);
-    let segStart = startInChild;
-    let segWidth = 0;
-    let i = startInChild;
-
-    while (i < text.length) {
-      const cp = text.codePointAt(i)!;
-      const step = cp > 0xffff ? 2 : 1;
-      const cw = charAdvanceWidth(cp, child.marks.includes("bold"));
-
-      if (lineX + segWidth + cw > maxWidth && (currentFrags.length > 0 || i > segStart)) {
-        if (i > segStart) {
-          currentFrags.push({
-            kind: "text",
-            text: text.slice(segStart, i),
-            marks: child.marks,
-            relFrom: relCursor + segStart,
-            relTo: relCursor + i,
-            width: Math.ceil(segWidth),
-            isDynamicField: false,
-          });
-        }
-        flushLine(relCursor + i);
-        segStart = i;
-        segWidth = 0;
-      }
-
-      segWidth += cw;
-      i += step;
-    }
-
-    if (segStart < text.length) {
-      const w = Math.ceil(segWidth);
-      currentFrags.push({
-        kind: "text",
-        text: text.slice(segStart),
-        marks: child.marks,
-        relFrom: relCursor + segStart,
-        relTo: childEnd,
-        width: w,
-        isDynamicField: false,
-      });
-      lineX += w;
-    }
-
-    relCursor = childEnd;
-  }
-
-  if (currentFrags.length > 0 || (lines.length === 0 && skipRel < relCursor)) {
-    flushLine(relCursor);
-  }
-
-  return lines;
 }
 
 interface PreliminaryCell {
@@ -708,12 +477,12 @@ function measureCellBands(
     if (block.kind === "paragraph") {
       const innerContentStart = blockOpenCursor + 1;
       const skipRel = Math.max(0, consumedTokenWatermark - innerContentStart);
-      const rawLines = breakParagraphIntoLinesFrom(
+      const rawLines = breakParagraphIntoLines(
         block,
-        skipRel,
         contentMaxWidth,
         displayPageStr,
         totalPagesStr,
+        { skipRel },
       );
       for (let li = 0; li < rawLines.length; li += 1) {
         const rl = rawLines[li]!;

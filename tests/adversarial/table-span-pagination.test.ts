@@ -10,6 +10,7 @@ import {
   nodeSize,
   type TableNode,
 } from "../../src/l0-model/index.ts";
+import { layoutDocument } from "../../src/l8-layout/index.ts";
 import {
   type PaginateTableGridResult,
   paginateTableGrid,
@@ -714,5 +715,65 @@ describe("Track 2B: Cross-page rowSpan/colSpan table grid & pagination", () => {
     });
     expect(tinyP1.cells.length).toBeGreaterThan(0);
     expect(tinyP1.outgoingToken?.nextGridRow).toBe(1);
+  });
+
+  it("Round 3 E2E: layoutDocument paginates rowSpan/colSpan tables across pages and populates PageBox.tableCells", () => {
+    const tbl = createTable(
+      [
+        createTableRow(
+          [
+            createTableCell(
+              [
+                createParagraph([createText("SpanA")]),
+                createParagraph([createText("SpanB")]),
+                createParagraph([createText("SpanC")]),
+              ],
+              { rowSpan: 3 },
+              "e2e_span",
+            ),
+            createTableCell([createParagraph([createText("R0")])], {}, "e2e_r0"),
+          ],
+          {},
+          "er0",
+        ),
+        createTableRow(
+          [createTableCell([createParagraph([createText("R1")])], {}, "e2e_r1")],
+          {},
+          "er1",
+        ),
+        createTableRow(
+          [createTableCell([createParagraph([createText("R2")])], {}, "e2e_r2")],
+          {},
+          "er2",
+        ),
+      ],
+      {},
+      "e2e_tbl",
+    );
+
+    const doc = createDocument([tbl], {
+      sectionProps: {
+        sectionType: "nextPage",
+        orientation: "portrait",
+        pageWidth: 500,
+        pageHeight: 170,
+        marginTop: 50,
+        marginBottom: 50,
+        marginLeft: 50,
+        marginRight: 50,
+        columns: 1,
+      },
+    });
+
+    const snap = layoutDocument(doc);
+    expect(snap.pages.length).toBe(2);
+    expect(
+      snap.pages[0]!.tableCells?.some((c) => c.cellId === "e2e_span" && c.continuesOnNextPage),
+    ).toBe(true);
+    expect(
+      snap.pages[1]!.tableCells?.some(
+        (c) => c.cellId === "e2e_span" && c.isContinuationFromPrevPage,
+      ),
+    ).toBe(true);
   });
 });

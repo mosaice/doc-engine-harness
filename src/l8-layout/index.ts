@@ -2,91 +2,53 @@ import {
   type BlockNode,
   contentSize,
   type DocumentNode,
-  type ElementKind,
   isBodySectionBoundaryCarrier,
-  isDynamicLayoutFeedbackKind,
-  isZeroWidthMarkerKind,
-  type MarkSet,
   nodeSize,
   type ParagraphNode,
   type SectionProps,
   type TableNode,
-  type TableRowNode,
 } from "../l0-model/index.ts";
 import type { Mapping } from "../l5-step/index.ts";
+import {
+  type BidiRawFragment,
+  type BidiVisualFragment,
+  classifyBidiCodePoint,
+  hitTestBidiFragments,
+  layoutLineVisualFragments,
+  queryBidiCaretX,
+} from "./bidi.ts";
+import {
+  type BreakToken,
+  breakParagraphIntoLines,
+  type CollapsedCarrierAnchor,
+  DEFAULT_LINE_HEIGHT,
+  type HitTestResult,
+  hitTestLines,
+  type InlineFragmentBox,
+  type LineBox,
+  measureStringWidth,
+  type PageBox,
+  type RawMeasuredFragment,
+  type RawMeasuredLine,
+  type RealizedFloatingBox,
+  type RealizedTableCellBox,
+} from "./primitives.ts";
+import { paginateTableGrid, resolveTableGrid, serializeTableGridBreakKey } from "./table-grid.ts";
 
-export interface BreakToken {
-  readonly blockIndex: number;
-  readonly blockId: string;
-  readonly blockOpenPos: number;
-  /** Next line index inside a split paragraph, or next row index inside a split table. */
-  readonly subIndex: number;
-}
-
-export interface InlineFragmentBox {
-  readonly kind: ElementKind;
-  readonly text: string;
-  readonly marks: MarkSet;
-  readonly posFrom: number;
-  readonly posTo: number;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly isDynamicField: boolean;
-}
-
-export interface LineBox {
-  readonly blockId: string;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly posFrom: number;
-  readonly posTo: number;
-  readonly listMarkerText?: string;
-  readonly isRepeatedTableHeader?: boolean;
-  readonly fragments: readonly InlineFragmentBox[];
-}
-
-export interface CollapsedCarrierAnchor {
-  readonly paragraphId: string;
-  readonly caretPos: number;
-  readonly projectedX: number;
-  readonly projectedY: number;
-}
-
-export interface RealizedFloatingBox {
-  readonly id: string;
-  readonly sourceBlockId: string;
-  readonly sourceBlockFrom: number;
-  readonly sourceBlockTo: number;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface PageBox {
-  readonly pageIndex: number;
-  readonly displayPageNumber: number;
-  readonly sectionIndex: number;
-  readonly pageWidth: number;
-  readonly pageHeight: number;
-  readonly marginTop: number;
-  readonly marginBottom: number;
-  readonly marginLeft: number;
-  readonly marginRight: number;
-  readonly headerText: string;
-  readonly footerText: string;
-  readonly incomingBreakKey: string;
-  readonly outgoingBreakToken: BreakToken | null;
-  readonly startBlockIndex: number;
-  readonly endBlockIndexExclusive: number;
-  readonly lines: readonly LineBox[];
-  readonly floats: readonly RealizedFloatingBox[];
-  readonly collapsedCarriers: readonly CollapsedCarrierAnchor[];
-}
+export * from "./bidi.ts";
+export * from "./header-footer.ts";
+export * from "./primitives.ts";
+export {
+  type PaginateTableGridOptions,
+  type PaginateTableGridResult,
+  paginateTableGrid,
+  type ResolvedGridCell,
+  type ResolvedTableGrid,
+  resolveTableGrid,
+  serializeTableGridBreakKey,
+  type TableInlineFragmentBox,
+  type TableLineBox,
+} from "./table-grid.ts";
 
 export interface LayoutDiagnostics {
   readonly totalPages: number;
@@ -115,165 +77,56 @@ interface CachedParagraphLines {
   readonly lines: readonly RawMeasuredLine[];
 }
 
-interface RawMeasuredFragment {
-  readonly kind: ElementKind;
-  readonly text: string;
-  readonly marks: MarkSet;
-  readonly relFrom: number;
-  readonly relTo: number;
-  readonly width: number;
-  readonly isDynamicField: boolean;
-}
-
-interface RawMeasuredLine {
-  readonly relFrom: number;
-  readonly relTo: number;
-  readonly height: number;
-  readonly fragments: readonly RawMeasuredFragment[];
-}
-
-const DEFAULT_LINE_HEIGHT = 24;
-const TABLE_ROW_PADDING_V = 8;
 const MAX_LAYOUT_FEEDBACK_PASSES = 3;
 
-function charAdvanceWidth(cp: number, bold: boolean): number {
-  // Deterministic cross-platform metric model (CJK wide = 15px, ASCII = 8.5px) so headless & Canvas align 100%
-  const base = cp > 0x2e7f ? 15 : 8.5;
-  return bold ? base * 1.06 : base;
+const BIDI_TRIGGER_CLASSES = new Set([
+  "R",
+  "AL",
+  "AN",
+  "RLE",
+  "RLO",
+  "RLI",
+  "FSI",
+  "LRE",
+  "LRO",
+  "LRI",
+  "RLM",
+]);
+
+function rawLineNeedsBidi(fragments: readonly RawMeasuredFragment[]): boolean {
+  for (const rf of fragments) {
+    if (rf.kind !== "text") continue;
+    for (let i = 0; i < rf.text.length; i += 1) {
+      const cp = rf.text.codePointAt(i)!;
+      if (cp > 0xffff) i += 1;
+      if (BIDI_TRIGGER_CLASSES.has(classifyBidiCodePoint(cp))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
-function measureStringWidth(str: string, marks: MarkSet): number {
-  const bold = marks.includes("bold");
-  let w = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    const cp = str.codePointAt(i)!;
-    if (cp > 0xffff) i += 1;
-    w += charAdvanceWidth(cp, bold);
-  }
-  return Math.ceil(w);
-}
-
-function breakParagraphIntoLines(
-  para: ParagraphNode,
-  maxWidth: number,
-  displayPageStr: string,
-  totalPagesStr: string,
-): readonly RawMeasuredLine[] {
-  if (para.children.length === 0) {
-    return [{ relFrom: 0, relTo: 0, height: DEFAULT_LINE_HEIGHT, fragments: [] }];
-  }
-
-  const lines: RawMeasuredLine[] = [];
-  let currentFrags: RawMeasuredFragment[] = [];
-  let lineX = 0;
-  let lineStartRel = 0;
-  let relCursor = 0;
-
-  const flushLine = (endRel: number): void => {
-    lines.push({
-      relFrom: lineStartRel,
-      relTo: endRel,
-      height: DEFAULT_LINE_HEIGHT,
-      fragments: currentFrags,
-    });
-    currentFrags = [];
-    lineX = 0;
-    lineStartRel = endRel;
-  };
-
-  for (const child of para.children) {
-    if (isZeroWidthMarkerKind(child.kind)) {
-      relCursor += 1;
-      continue;
-    }
-
-    if (child.kind === "hard_break") {
-      relCursor += 1;
-      flushLine(relCursor);
-      continue;
-    }
-
-    if (child.kind !== "text") {
-      const label =
-        child.kind === "page_number"
-          ? displayPageStr
-          : child.kind === "num_pages"
-            ? totalPagesStr
-            : child.kind === "inline_image"
-              ? "[IMG]"
-              : `[${String(child.attrs.latex ?? "MATH")}]`;
-      const atomWidth = Math.max(18, measureStringWidth(label, child.marks) + 8);
-      if (lineX + atomWidth > maxWidth && currentFrags.length > 0) {
-        flushLine(relCursor);
-      }
-      currentFrags.push({
-        kind: child.kind,
-        text: label,
-        marks: child.marks,
-        relFrom: relCursor,
-        relTo: relCursor + 1,
-        width: atomWidth,
-        isDynamicField: isDynamicLayoutFeedbackKind(child.kind),
-      });
-      lineX += atomWidth;
-      relCursor += 1;
-      continue;
-    }
-
-    // Text run: wrap cleanly by grapheme/code-point against `maxWidth`
-    const text = child.text;
-    let segStart = 0;
-    let segWidth = 0;
-    let i = 0;
-
-    while (i < text.length) {
-      const cp = text.codePointAt(i)!;
-      const step = cp > 0xffff ? 2 : 1;
-      const cw = charAdvanceWidth(cp, child.marks.includes("bold"));
-
-      if (lineX + segWidth + cw > maxWidth && (currentFrags.length > 0 || i > segStart)) {
-        if (i > segStart) {
-          currentFrags.push({
-            kind: "text",
-            text: text.slice(segStart, i),
-            marks: child.marks,
-            relFrom: relCursor + segStart,
-            relTo: relCursor + i,
-            width: Math.ceil(segWidth),
-            isDynamicField: false,
-          });
-        }
-        flushLine(relCursor + i);
-        segStart = i;
-        segWidth = 0;
-      }
-
-      segWidth += cw;
-      i += step;
-    }
-
-    if (segStart < text.length) {
-      const w = Math.ceil(segWidth);
-      currentFrags.push({
-        kind: "text",
-        text: text.slice(segStart),
-        marks: child.marks,
-        relFrom: relCursor + segStart,
-        relTo: relCursor + text.length,
-        width: w,
-        isDynamicField: false,
-      });
-      lineX += w;
-    }
-
-    relCursor += text.length;
-  }
-
-  if (currentFrags.length > 0 || lines.length === 0) {
-    flushLine(relCursor);
-  }
-
-  return lines;
+function toBidiVisualFragments(
+  fragments: readonly InlineFragmentBox[],
+): readonly BidiVisualFragment[] {
+  return fragments.map((f) => {
+    const level = f.bidiLevel ?? 0;
+    return {
+      kind: f.kind,
+      text: f.text,
+      marks: f.marks,
+      posFrom: f.posFrom,
+      posTo: f.posTo,
+      x: f.x,
+      width: f.width,
+      bidiLevel: level,
+      direction: level % 2 === 0 ? "ltr" : "rtl",
+      isDynamicField: f.isDynamicField,
+      y: f.y,
+      height: f.height,
+    };
+  });
 }
 
 interface BlockSectionMeta {
@@ -360,102 +213,10 @@ function makeBreakKey(
   secProps: SectionProps,
   displayPageNumber: number,
   totalPagesEstimate: number,
+  tableBreakKeyFragment = "",
 ): string {
-  return `b${blockIndex}:s${subIndex}:sec${sectionIndex}[${sectionPropsSignature(secProps)}]:p${displayPageNumber}:tot${totalPagesEstimate}`;
-}
-
-function materializeTableRowLines(
-  row: TableRowNode,
-  rowOpenPos: number,
-  tableId: string,
-  xStart: number,
-  yStart: number,
-  availableWidth: number,
-  displayPageStr: string,
-  totalPagesStr: string,
-  isRepeatedHeader: boolean,
-): { lines: LineBox[]; rowHeight: number } {
-  const colCount = Math.max(1, row.children.length);
-  const colWidth = Math.floor(availableWidth / colCount);
-  const lines: LineBox[] = [];
-  let maxCellHeight = DEFAULT_LINE_HEIGHT;
-  let cellOpenCursor = rowOpenPos + 1;
-
-  for (let c = 0; c < row.children.length; c += 1) {
-    const cell = row.children[c]!;
-    const cellX = xStart + c * colWidth;
-    let cellY = yStart + TABLE_ROW_PADDING_V / 2;
-    let blockOpenCursor = cellOpenCursor + 1;
-
-    for (const block of cell.children) {
-      if (block.kind === "paragraph") {
-        const innerContentStart = blockOpenCursor + 1;
-        const rawLines = breakParagraphIntoLines(
-          block,
-          Math.max(40, colWidth - 12),
-          displayPageStr,
-          totalPagesStr,
-        );
-        for (const rl of rawLines) {
-          let fx = cellX + 6;
-          const frags: InlineFragmentBox[] = rl.fragments.map((rf) => {
-            const box: InlineFragmentBox = {
-              kind: rf.kind,
-              text: rf.text,
-              marks: rf.marks,
-              posFrom: innerContentStart + rf.relFrom,
-              posTo: innerContentStart + rf.relTo,
-              x: fx,
-              y: cellY,
-              width: rf.width,
-              height: rl.height,
-              isDynamicField: rf.isDynamicField,
-            };
-            fx += rf.width;
-            return box;
-          });
-          lines.push({
-            blockId: tableId,
-            x: cellX,
-            y: cellY,
-            width: colWidth,
-            height: rl.height,
-            posFrom: innerContentStart + rl.relFrom,
-            posTo: innerContentStart + rl.relTo,
-            ...(isRepeatedHeader ? { isRepeatedTableHeader: true } : {}),
-            fragments: frags,
-          });
-          cellY += rl.height;
-        }
-      } else {
-        // Recursive nested table inside table_cell
-        let nestedRowPos = blockOpenCursor + 1;
-        for (const nestedRow of block.children) {
-          const nested = materializeTableRowLines(
-            nestedRow,
-            nestedRowPos,
-            block.id,
-            cellX + 4,
-            cellY,
-            Math.max(40, colWidth - 8),
-            displayPageStr,
-            totalPagesStr,
-            isRepeatedHeader,
-          );
-          lines.push(...nested.lines);
-          cellY += nested.rowHeight;
-          nestedRowPos += nodeSize(nestedRow);
-        }
-      }
-      blockOpenCursor += nodeSize(block);
-    }
-
-    const usedHeight = cellY - yStart + TABLE_ROW_PADDING_V / 2;
-    if (usedHeight > maxCellHeight) maxCellHeight = usedHeight;
-    cellOpenCursor += nodeSize(cell);
-  }
-
-  return { lines, rowHeight: maxCellHeight };
+  const tblSuffix = tableBreakKeyFragment ? `:tg[${tableBreakKeyFragment}]` : "";
+  return `b${blockIndex}:s${subIndex}:sec${sectionIndex}[${sectionPropsSignature(secProps)}]:p${displayPageNumber}:tot${totalPagesEstimate}${tblSuffix}`;
 }
 
 function runSinglePaginationPass(
@@ -492,6 +253,9 @@ function runSinglePaginationPass(
     const startMeta = schedule[blockIdx]!;
     const secProps = startMeta.sectionProps;
     const subIdx = resumeToken ? resumeToken.subIndex : 0;
+    const tableKeyFrag = resumeToken?.tableGridToken
+      ? serializeTableGridBreakKey(resumeToken.tableGridToken)
+      : "";
     const incomingKey = makeBreakKey(
       blockIdx,
       subIdx,
@@ -499,6 +263,7 @@ function runSinglePaginationPass(
       secProps,
       currentDisplayPage,
       breakKeyTotal,
+      tableKeyFrag,
     );
 
     // Tier-3 Acceleration: Page-level Early-Exit & `PageBox ===` Reference Suffix Reuse!
@@ -548,6 +313,7 @@ function runSinglePaginationPass(
     const pageLines: LineBox[] = [];
     const pageFloats: RealizedFloatingBox[] = [];
     const collapsedCarriers: CollapsedCarrierAnchor[] = [];
+    const pageTableCells: RealizedTableCellBox[] = [];
     let outgoingToken: BreakToken | null = null;
     const pageStartBlockIdx = blockIdx;
     const displayPageStr = String(currentDisplayPage);
@@ -672,23 +438,57 @@ function runSinglePaginationPass(
           }
 
           const listOffset = l === 0 && meta.listLabel ? 24 : 0;
-          let fx = bodyX + listOffset;
-          const frags: InlineFragmentBox[] = rl.fragments.map((rf) => {
-            const box: InlineFragmentBox = {
+          let frags: readonly InlineFragmentBox[];
+          if (rawLineNeedsBidi(rl.fragments)) {
+            const rawBidiFrags: BidiRawFragment[] = rl.fragments.map((rf) => ({
               kind: rf.kind,
               text: rf.text,
               marks: rf.marks,
               posFrom: innerStart + rf.relFrom,
               posTo: innerStart + rf.relTo,
-              x: fx,
-              y: cursorY,
               width: rf.width,
-              height: rl.height,
               isDynamicField: rf.isDynamicField,
-            };
-            fx += rf.width;
-            return box;
-          });
+              y: cursorY,
+              height: rl.height,
+            }));
+            const visualFrags = layoutLineVisualFragments(
+              rawBidiFrags,
+              bodyX + listOffset,
+              Math.max(0, effectiveWidth - listOffset),
+              "auto",
+            );
+            frags = visualFrags.map((vf) => ({
+              kind: vf.kind,
+              text: vf.text,
+              marks: vf.marks,
+              posFrom: vf.posFrom,
+              posTo: vf.posTo,
+              x: vf.x,
+              y: cursorY,
+              width: vf.width,
+              height: rl.height,
+              isDynamicField: vf.isDynamicField,
+              bidiLevel: vf.bidiLevel,
+            }));
+          } else {
+            let fx = bodyX + listOffset;
+            frags = rl.fragments.map((rf) => {
+              const box: InlineFragmentBox = {
+                kind: rf.kind,
+                text: rf.text,
+                marks: rf.marks,
+                posFrom: innerStart + rf.relFrom,
+                posTo: innerStart + rf.relTo,
+                x: fx,
+                y: cursorY,
+                width: rf.width,
+                height: rl.height,
+                isDynamicField: rf.isDynamicField,
+              };
+              fx += rf.width;
+              return box;
+            });
+          }
 
           pageLines.push({
             blockId: block.id,
@@ -717,68 +517,36 @@ function runSinglePaginationPass(
         continue;
       }
 
-      // Table pagination with `BreakToken` row splitting & automatic repeated header rows!
+      // 2D Table Grid pagination with rowSpan/colSpan, repeated header groups & mid-row splits
       const table = block as TableNode;
-      const startRowIdx: number =
-        resumeToken && resumeToken.blockIndex === blockIdx ? resumeToken.subIndex : 0;
+      const grid = resolveTableGrid(table, meta.openPos, bodyWidth);
+      const incomingTableToken =
+        resumeToken && resumeToken.blockIndex === blockIdx
+          ? (resumeToken.tableGridToken ?? null)
+          : null;
+      const tableSlice = paginateTableGrid(grid, {
+        tableBlockIndex: blockIdx,
+        xStart: bodyX,
+        cursorY,
+        bodyBottom,
+        displayPageStr,
+        totalPagesStr,
+        incomingToken: incomingTableToken,
+        pageHasPriorContent: pageLines.length > 0,
+      });
 
-      // Locate header row (if `row[0].attrs.isHeader === true`) and pre-compute each row's openPos
-      const rowPositions: number[] = [];
-      let rPos = meta.openPos + 1;
-      for (const r of table.children) {
-        rowPositions.push(rPos);
-        rPos += nodeSize(r);
-      }
+      pageLines.push(...tableSlice.lines);
+      pageTableCells.push(...tableSlice.cells);
+      cursorY += tableSlice.consumedHeight;
 
-      if (startRowIdx > 0 && table.children[0]?.attrs.isHeader) {
-        const headerMeasure = materializeTableRowLines(
-          table.children[0],
-          rowPositions[0]!,
-          table.id,
-          bodyX,
-          cursorY,
-          bodyWidth,
-          displayPageStr,
-          totalPagesStr,
-          true,
-        );
-        if (cursorY + headerMeasure.rowHeight <= bodyBottom) {
-          pageLines.push(...headerMeasure.lines);
-          cursorY += headerMeasure.rowHeight;
-        }
-      }
-
-      let splitMidTable = false;
-      for (let r = startRowIdx; r < table.children.length; r += 1) {
-        const row = table.children[r]!;
-        const measured = materializeTableRowLines(
-          row,
-          rowPositions[r]!,
-          table.id,
-          bodyX,
-          cursorY,
-          bodyWidth,
-          displayPageStr,
-          totalPagesStr,
-          false,
-        );
-
-        if (cursorY + measured.rowHeight > bodyBottom && pageLines.length > 0) {
-          outgoingToken = {
-            blockIndex: blockIdx,
-            blockId: table.id,
-            blockOpenPos: meta.openPos,
-            subIndex: r,
-          };
-          splitMidTable = true;
-          break;
-        }
-
-        pageLines.push(...measured.lines);
-        cursorY += measured.rowHeight;
-      }
-
-      if (splitMidTable) {
+      if (tableSlice.outgoingToken !== null) {
+        outgoingToken = {
+          blockIndex: blockIdx,
+          blockId: table.id,
+          blockOpenPos: meta.openPos,
+          subIndex: tableSlice.outgoingToken.nextGridRow,
+          tableGridToken: tableSlice.outgoingToken,
+        };
         resumeToken = outgoingToken;
         break;
       }
@@ -819,6 +587,7 @@ function runSinglePaginationPass(
       lines: pageLines,
       floats: pageFloats,
       collapsedCarriers,
+      ...(pageTableCells.length > 0 ? { tableCells: pageTableCells } : {}),
     });
     reflowedPagesCount += 1;
   }
@@ -950,17 +719,12 @@ export function layoutDocument(
   };
 }
 
-export interface HitTestResult {
-  readonly pos: number;
-  readonly affinity: "backward" | "forward";
-  readonly hitDynamicField: boolean;
-}
-
 /**
  * Geometry-first pointer hit-testing (`hitTestPagePoint`, Case #09 & Domain 06 R5).
  * Checks physical bounding boxes `PageBox -> LineBox -> InlineFragmentBox`:
  * - Clicking INSIDE a dynamic layout-feedback field (`PAGE` / `NUMPAGES`) snaps cleanly to `posFrom` (before field);
- * - Clicking in whitespace to the right of the field lands naturally at `posTo` (after field / line end)!
+ * - Clicking in whitespace to the right of the field lands naturally at `posTo` (after field / line end);
+ * - Lines containing RTL / BiDi fragments delegate to UAX #9 visual hit-testing.
  */
 export function hitTestPagePoint(
   layout: LayoutSnapshot,
@@ -974,71 +738,20 @@ export function hitTestPagePoint(
     return { pos: Math.min(1, maxPos), affinity: "forward", hitDynamicField: false };
   }
 
-  // 1. Find closest line vertically (preferring line whose `[y, y+height]` band contains `pageLocalY`)
-  let bestLine = page.lines[0]!;
-  let bestDistY = Number.POSITIVE_INFINITY;
-  for (const line of page.lines) {
-    if (line.isRepeatedTableHeader) continue;
-    const dist =
-      pageLocalY < line.y
-        ? line.y - pageLocalY
-        : pageLocalY > line.y + line.height
-          ? pageLocalY - (line.y + line.height)
-          : 0;
-    if (
-      dist < bestDistY ||
-      (dist === 0 && Math.abs(pageLocalX - line.x) < Math.abs(pageLocalX - bestLine.x))
-    ) {
-      bestDistY = dist;
-      bestLine = line;
-    }
-  }
-
-  if (bestLine.fragments.length === 0) {
-    return { pos: bestLine.posFrom, affinity: "forward", hitDynamicField: false };
-  }
-
-  // 2. Check fragment bounding boxes horizontally
-  for (const frag of bestLine.fragments) {
-    if (pageLocalX >= frag.x && pageLocalX <= frag.x + frag.width) {
-      if (frag.isDynamicField) {
-        // Case #09 Law: inside dynamic field bounding box -> snap strictly to `posFrom` (before field)!
-        return { pos: frag.posFrom, affinity: "forward", hitDynamicField: true };
+  return hitTestLines(page.lines, maxPos, pageLocalX, pageLocalY, {
+    skipRepeatedTableHeaders: true,
+    hitTestLineFragments: (line, clickX) => {
+      if (!line.fragments.some((f) => (f.bidiLevel ?? 0) > 0)) {
+        return null;
       }
-
-      if (frag.kind !== "text" || frag.text.length === 0) {
-        const mid = frag.x + frag.width / 2;
-        return pageLocalX <= mid
-          ? { pos: frag.posFrom, affinity: "forward", hitDynamicField: false }
-          : { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
-      }
-
-      // Midline-left rule (Domain 02 §2.3) per glyph inside text fragment
-      let accX = frag.x;
-      const bold = frag.marks.includes("bold");
-      let i = 0;
-      while (i < frag.text.length) {
-        const cp = frag.text.codePointAt(i)!;
-        const step = cp > 0xffff ? 2 : 1;
-        const gw = charAdvanceWidth(cp, bold);
-        if (pageLocalX <= accX + gw / 2) {
-          return { pos: frag.posFrom + i, affinity: "forward", hitDynamicField: false };
-        }
-        accX += gw;
-        i += step;
-      }
-      return { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
-    }
-  }
-
-  const firstFrag = bestLine.fragments[0]!;
-  if (pageLocalX < firstFrag.x) {
-    return { pos: firstFrag.posFrom, affinity: "forward", hitDynamicField: false };
-  }
-
-  // Right of the last fragment (including whitespace right of a PAGE number!) -> lands AFTER last fragment!
-  const lastFrag = bestLine.fragments[bestLine.fragments.length - 1]!;
-  return { pos: lastFrag.posTo, affinity: "backward", hitDynamicField: false };
+      return hitTestBidiFragments(
+        toBidiVisualFragments(line.fragments),
+        line.posFrom,
+        line.x,
+        clickX,
+      );
+    },
+  });
 }
 
 export interface PageLocalCaretRect {
@@ -1094,6 +807,19 @@ export function queryCaretGeometry(
         return {
           pageIndex: page.pageIndex,
           x: line.x,
+          y: line.y,
+          height: line.height,
+          isProjectedCollapsedCarrier: false,
+        };
+      }
+
+      if (line.fragments.some((f) => (f.bidiLevel ?? 0) > 0)) {
+        const visualFrags = toBidiVisualFragments(line.fragments);
+        const firstLevel = visualFrags[0]?.bidiLevel ?? 0;
+        const baseDir = firstLevel % 2 === 1 ? "rtl" : "ltr";
+        return {
+          pageIndex: page.pageIndex,
+          x: queryBidiCaretX(visualFrags, line.posFrom, line.x, line.width, baseDir, pos, affinity),
           y: line.y,
           height: line.height,
           isProjectedCollapsedCarrier: false,

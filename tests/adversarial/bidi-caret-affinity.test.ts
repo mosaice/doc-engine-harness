@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createDocument, createParagraph, createText } from "../../src/l0-model/index.ts";
 import {
   type BidiRawFragment,
   buildVisualCaretStops,
@@ -11,6 +12,7 @@ import {
   resolveBidiRuns,
   stepVisualCaret,
 } from "../../src/l8-layout/bidi.ts";
+import { hitTestPagePoint, layoutDocument, queryCaretGeometry } from "../../src/l8-layout/index.ts";
 
 function measureSimple(text: string): number {
   let w = 0;
@@ -356,5 +358,23 @@ describe("UAX #9 BiDi direction, split-caret affinity & hit-testing", () => {
     const stops = buildVisualCaretStops(visual, 1);
     const stopsAtBoundary = stops.filter((s) => s.pos === 3);
     expect(stopsAtBoundary.length).toBe(1);
+  });
+
+  it("Round 3 E2E: layoutDocument + hitTestPagePoint + queryCaretGeometry wire BiDi reordering and split-caret affinity", () => {
+    const doc = createDocument([createParagraph([createText("Hello שלום World")])]);
+    const snap = layoutDocument(doc);
+    const line = snap.pages[0]!.lines[0]!;
+    expect(line.fragments.some((f) => (f.bidiLevel ?? 0) === 1)).toBe(true);
+
+    // Boundary between LTR "Hello " (pos 1..7) and RTL "שלום" (pos 7..11) has split-caret X!
+    const backwardCaret = queryCaretGeometry(snap, 7, "backward");
+    const forwardCaret = queryCaretGeometry(snap, 7, "forward");
+    expect(forwardCaret.x).not.toBe(backwardCaret.x);
+
+    // Hit-testing inside the RTL fragment lands within its logical token range [7..11]
+    const rtlFrag = line.fragments.find((f) => (f.bidiLevel ?? 0) === 1)!;
+    const hit = hitTestPagePoint(snap, 0, rtlFrag.x + rtlFrag.width / 2, rtlFrag.y + 5);
+    expect(hit.pos).toBeGreaterThanOrEqual(rtlFrag.posFrom);
+    expect(hit.pos).toBeLessThanOrEqual(rtlFrag.posTo);
   });
 });

@@ -1,5 +1,6 @@
 import bidiSpecJson from "../../spec/bidi-direction.json" with { type: "json" };
 import type { ElementKind, MarkSet } from "../l0-model/index.ts";
+import { charAdvanceWidth, measureStringWidth } from "./primitives.ts";
 
 export type BidiDirection = "ltr" | "rtl";
 export type BidiBaseDirection = "ltr" | "rtl" | "auto";
@@ -94,22 +95,6 @@ const RTL_BASE_LEVEL = bidiSpecJson.embeddingLevels.rtlBase;
 const MAX_DEPTH = bidiSpecJson.embeddingLevels.maxDepth;
 
 const OBJECT_REPLACEMENT_CHAR = "\uFFFC";
-
-function charAdvanceWidth(cp: number, bold: boolean): number {
-  const base = cp > 0x2e7f ? 15 : 8.5;
-  return bold ? base * 1.06 : base;
-}
-
-function measureStringWidth(str: string, marks: MarkSet): number {
-  const bold = marks.includes("bold");
-  let w = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    const cp = str.codePointAt(i)!;
-    if (cp > 0xffff) i += 1;
-    w += charAdvanceWidth(cp, bold);
-  }
-  return Math.ceil(w);
-}
 
 /**
  * Classifies a Unicode scalar value using the single declarative source `spec/bidi-direction.json`.
