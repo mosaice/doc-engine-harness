@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "corpus": {
+    "targetMinPages": 65,
+    "targetFloatingObstacles": 167
+  },
+  "budgets": {
+    "minPageBoxReuseRatioFirstPageEdit": 0.95,
+    "maxReflowedPagesFirstPageEdit": 2,
+    "minFloatWarmStartRetentionRatio": 0.95,
+    "maxFeedbackPasses": 3,
+    "maxIncrementalKeystrokeMs": 250,
+    "maxColdFullLayoutMs": 1500
+  },
+  "diagnostics": {
+    "CORPUS_BELOW_MIN_PAGES": {
+      "message": "Benchmark corpus produced fewer pages than targetMinPages."
+    },
+    "CORPUS_FLOAT_COUNT_MISMATCH": {
+      "message": "Benchmark corpus floating obstacle count does not match targetFloatingObstacles."
+    },
+    "PAGEBOX_REUSE_RATIO_BELOW_BUDGET": {
+      "message": "Strict PageBox === reference reuse ratio fell below minPageBoxReuseRatioFirstPageEdit."
+    },
+    "REFLOWED_PAGES_EXCEEDED_BUDGET": {
+      "message": "Incremental first-page edit reflowed more pages than maxReflowedPagesFirstPageEdit."
+    },
+    "FLOAT_WARM_START_RATIO_BELOW_BUDGET": {
+      "message": "Floating obstacle warm-start retention ratio fell below minFloatWarmStartRetentionRatio."
+    },
+    "FEEDBACK_PASSES_EXCEEDED_BUDGET": {
+      "message": "Layout feedback convergence passes exceeded maxFeedbackPasses."
+    },
+    "INCREMENTAL_KEYSTROKE_TIMEOUT": {
+      "message": "Incremental keystroke layout latency exceeded maxIncrementalKeystrokeMs."
+    },
+    "COLD_FULL_LAYOUT_TIMEOUT": {
+      "message": "Cold full layout latency exceeded maxColdFullLayoutMs."
+    },
+    "INCREMENTAL_COLD_MISMATCH": {
+      "message": "Incremental layout snapshot diverged structurally from cold full layout."
+    }
+  }
+}
