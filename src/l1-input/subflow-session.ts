@@ -20,7 +20,9 @@ import {
   type CommandExecutionOutcome,
   type CommandId,
   type CommandParams,
+  type CommandStateSnapshot,
   type DenialCode,
+  evaluateCommandStates,
   executeCommand,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
@@ -68,11 +70,24 @@ export interface ActiveSubflowSession {
   readonly variant: HeaderFooterSlotVariant;
   readonly slotKey: HeaderFooterSlotKey;
   readonly inherited: boolean;
+  readonly synthesizedFallback: boolean;
+  readonly dirty: boolean;
   readonly surfaceId: string;
   readonly focusEpoch: number;
   readonly state: EngineStateSnapshot;
   readonly history: HistoryState;
 }
+
+export type OpenSubflowOutcome =
+  | {
+      readonly opened: true;
+      readonly session: ActiveSubflowSession;
+    }
+  | {
+      readonly opened: false;
+      readonly reason: "focus_held_by_external_overlay" | "stale_focus_epoch";
+      readonly session: null;
+    };
 
 export interface SubflowCloseOutcome {
   readonly closed: boolean;
@@ -82,8 +97,28 @@ export interface SubflowCloseOutcome {
 }
 
 const SURFACE_OWNER_PREFIX = headerFooterSpecJson.surfaceOwnerPrefix;
+const SUBFLOW_OVERLAY_OWNER_PREFIX = `overlay:${SURFACE_OWNER_PREFIX}`;
 const FORBIDDEN_COMMANDS: Readonly<Record<string, SubflowSpecificDenialCode>> =
   headerFooterSpecJson.forbiddenCommands as Readonly<Record<string, SubflowSpecificDenialCode>>;
+
+function syncHostGovernanceFlags(subflowDoc: DocumentNode, hostDoc: DocumentNode): DocumentNode {
+  const nextReadOnly = Boolean(hostDoc.attrs.readOnly);
+  const nextTrackRevisions = Boolean(hostDoc.attrs.trackRevisions);
+  if (
+    Boolean(subflowDoc.attrs.readOnly) === nextReadOnly &&
+    Boolean(subflowDoc.attrs.trackRevisions) === nextTrackRevisions
+  ) {
+    return subflowDoc;
+  }
+  return {
+    ...subflowDoc,
+    attrs: {
+      ...subflowDoc.attrs,
+      readOnly: nextReadOnly,
+      trackRevisions: nextTrackRevisions,
+    },
+  };
+}
 
 function cloneInlineNode(node: InlineNode): InlineNode {
   if (node.kind === "text") {
@@ -201,6 +236,27 @@ export class HeaderFooterSubflowSessionManager {
   public setHostDocument(nextHostDoc: DocumentNode): void {
     this.hostDoc = nextHostDoc;
     this.hostLayout = layoutDocument(nextHostDoc, this.hostLayout, null);
+    if (this.activeSession) {
+      const syncedDoc = syncHostGovernanceFlags(this.activeSession.state.doc, nextHostDoc);
+      if (syncedDoc !== this.activeSession.state.doc) {
+        this.activeSession = {
+          ...this.activeSession,
+          state: {
+            ...this.activeSession.state,
+            doc: syncedDoc,
+          },
+        };
+      }
+    }
+  }
+
+  public evaluateSubflowCommandStates(): CommandStateSnapshot | null {
+    if (!this.activeSession) return null;
+    const syncedDoc = syncHostGovernanceFlags(this.activeSession.state.doc, this.hostDoc);
+    return evaluateCommandStates({
+      ...this.activeSession.state,
+      doc: syncedDoc,
+    });
   }
 
   /**
@@ -241,14 +297,45 @@ export class HeaderFooterSubflowSessionManager {
    * Enters an editing session for the header or footer band on `(pageIndex, kind)`.
    * Resolves the authoritative owner section via `linkToPrevious` inheritance so editing a linked
    * section updates its upstream owner slot (matching Word semantics).
+   * Fail-Closed refuses to steal focus if an external non-subflow overlay holds focus.
    */
   public openSubflowSession(
     pageIndex: number,
     kind: SubflowKind,
     cause?: string,
-  ): ActiveSubflowSession {
+  ): OpenSubflowOutcome {
+    const currentFocus = this.focusOwner.getSnapshot();
+    if (
+      currentFocus.owner.startsWith("overlay:") &&
+      !currentFocus.owner.startsWith(SUBFLOW_OVERLAY_OWNER_PREFIX)
+    ) {
+      return {
+        opened: false,
+        reason: "focus_held_by_external_overlay",
+        session: null,
+      };
+    }
+
     if (this.activeSession) {
-      this.closeSubflowSession("switch_subflow");
+      if (currentFocus.owner === "document_surface") {
+        // Focus has already returned to document_surface (e.g. after a modal closed);
+        // retire the superseded session cleanly without stealing focus.
+        const { ownerSectionIndex, slotKey, state, dirty, synthesizedFallback } =
+          this.activeSession;
+        if (dirty || !synthesizedFallback) {
+          this.catalog = updateCatalogSlot(this.catalog, ownerSectionIndex, slotKey, state.doc);
+        }
+        this.activeSession = null;
+      } else {
+        const closeRes = this.closeSubflowSession("switch_subflow");
+        if (!closeRes.closed) {
+          return {
+            opened: false,
+            reason: "stale_focus_epoch",
+            session: null,
+          };
+        }
+      }
     }
 
     const clampedPageIdx = Math.max(0, Math.min(this.hostLayout.pages.length - 1, pageIndex));
@@ -271,8 +358,9 @@ export class HeaderFooterSubflowSessionManager {
       cause ?? (kind === "header" ? "double_click_header" : "double_click_footer"),
     );
 
+    const syncedSubflowDoc = syncHostGovernanceFlags(resolved.subflowDoc, this.hostDoc);
     const initialSelection = commitSelectionWrite(
-      resolved.subflowDoc,
+      syncedSubflowDoc,
       { kind: "text", anchor: 1, head: 1 },
       "init",
     );
@@ -285,11 +373,13 @@ export class HeaderFooterSubflowSessionManager {
       variant: resolved.variant,
       slotKey: resolved.slotKey,
       inherited: resolved.inherited,
+      synthesizedFallback: resolved.synthesizedFallback,
+      dirty: false,
       surfaceId,
       focusEpoch,
       state: {
         revision: 0,
-        doc: resolved.subflowDoc,
+        doc: syncedSubflowDoc,
         annotations: [],
         selection: initialSelection,
       },
@@ -297,7 +387,7 @@ export class HeaderFooterSubflowSessionManager {
     };
 
     this.activeSession = session;
-    return session;
+    return { opened: true, session };
   }
 
   /**
@@ -318,14 +408,14 @@ export class HeaderFooterSubflowSessionManager {
       if (this.activeSession) {
         this.closeSubflowSession("double_click_body");
       }
-      return { target: "body", session: null };
+      return { target: "body", session: this.activeSession };
     }
-    const session = this.openSubflowSession(
+    const openRes = this.openSubflowSession(
       clampedPageIdx,
       zone,
       zone === "header" ? "double_click_header" : "double_click_footer",
     );
-    return { target: zone, session };
+    return { target: zone, session: openRes.opened ? openRes.session : null };
   }
 
   /**
@@ -388,10 +478,11 @@ export class HeaderFooterSubflowSessionManager {
       sections: nextSections,
     };
 
-    // If the currently active session was opened on this section & slot, re-anchor its owner section!
+    // Re-anchor active session whenever an upstream or same section's linkToPrevious changes
+    // (safeSec <= activeSession.sectionIndex can shift activeSession's effective ownerSectionIndex).
     if (
       this.activeSession &&
-      this.activeSession.sectionIndex === safeSec &&
+      safeSec <= this.activeSession.sectionIndex &&
       this.activeSession.slotKey === slotKey
     ) {
       const pageBox = this.hostLayout.pages[this.activeSession.pageIndex]!;
@@ -402,24 +493,37 @@ export class HeaderFooterSubflowSessionManager {
       const resolvedAfter = resolveEffectiveSubflow(
         this.catalog,
         extractSectionPropsList(this.hostDoc),
-        safeSec,
+        this.activeSession.sectionIndex,
         pageOffsetInSection,
         pageBox.displayPageNumber,
         kind,
       );
-      const sel = commitSelectionWrite(
-        resolvedAfter.subflowDoc,
-        { kind: "text", anchor: 1, head: 1 },
-        "init",
-      );
+      const nextSurfaceId = `${SURFACE_OWNER_PREFIX}${kind}:sec${resolvedAfter.ownerSectionIndex}:${resolvedAfter.variant}`;
+      const ownerOrSurfaceChanged =
+        resolvedAfter.ownerSectionIndex !== this.activeSession.ownerSectionIndex ||
+        nextSurfaceId !== this.activeSession.surfaceId;
+
+      let nextFocusEpoch = this.activeSession.focusEpoch;
+      if (
+        ownerOrSurfaceChanged &&
+        this.focusOwner.getSnapshot().epoch === this.activeSession.focusEpoch
+      ) {
+        nextFocusEpoch = this.focusOwner.holdSurface(nextSurfaceId, "reanchor_link_to_previous");
+      }
+
+      const syncedDoc = syncHostGovernanceFlags(resolvedAfter.subflowDoc, this.hostDoc);
+      const sel = commitSelectionWrite(syncedDoc, { kind: "text", anchor: 1, head: 1 }, "init");
       this.activeSession = {
         ...this.activeSession,
         ownerSectionIndex: resolvedAfter.ownerSectionIndex,
         inherited: resolvedAfter.inherited,
-        surfaceId: `${SURFACE_OWNER_PREFIX}${kind}:sec${resolvedAfter.ownerSectionIndex}:${resolvedAfter.variant}`,
+        synthesizedFallback: resolvedAfter.synthesizedFallback,
+        dirty: false,
+        surfaceId: nextSurfaceId,
+        focusEpoch: nextFocusEpoch,
         state: {
           revision: this.activeSession.state.revision + 1,
-          doc: resolvedAfter.subflowDoc,
+          doc: syncedDoc,
           annotations: [],
           selection: sel,
         },
@@ -502,7 +606,11 @@ export class HeaderFooterSubflowSessionManager {
       };
     }
 
-    const beforeState = this.activeSession.state;
+    const syncedBeforeDoc = syncHostGovernanceFlags(this.activeSession.state.doc, this.hostDoc);
+    const beforeState: EngineStateSnapshot =
+      syncedBeforeDoc === this.activeSession.state.doc
+        ? this.activeSession.state
+        : { ...this.activeSession.state, doc: syncedBeforeDoc };
     const outcome = executeCommand(beforeState, commandId, params);
 
     if (outcome.status === "executed") {
@@ -519,6 +627,7 @@ export class HeaderFooterSubflowSessionManager {
 
       this.activeSession = {
         ...this.activeSession,
+        dirty: true,
         state: tr.after,
         history: nextHistory,
       };
@@ -560,6 +669,7 @@ export class HeaderFooterSubflowSessionManager {
     };
     this.activeSession = {
       ...this.activeSession,
+      dirty: true,
       state: nextState,
       history: pop.history,
     };
@@ -593,6 +703,7 @@ export class HeaderFooterSubflowSessionManager {
     };
     this.activeSession = {
       ...this.activeSession,
+      dirty: true,
       state: nextState,
       history: pop.history,
     };
@@ -640,16 +751,19 @@ export class HeaderFooterSubflowSessionManager {
       };
     }
 
-    const { ownerSectionIndex, slotKey, state } = this.activeSession;
-    this.catalog = updateCatalogSlot(this.catalog, ownerSectionIndex, slotKey, state.doc);
+    const { ownerSectionIndex, slotKey, state, dirty, synthesizedFallback } = this.activeSession;
+    const shouldCommit = dirty || !synthesizedFallback;
+    if (shouldCommit) {
+      this.catalog = updateCatalogSlot(this.catalog, ownerSectionIndex, slotKey, state.doc);
+    }
     this.focusOwner.handBack(epochToVerify, cause);
     this.activeSession = null;
 
     return {
       closed: true,
       reason: cause,
-      committedOwnerSectionIndex: ownerSectionIndex,
-      committedSlotKey: slotKey,
+      committedOwnerSectionIndex: shouldCommit ? ownerSectionIndex : null,
+      committedSlotKey: shouldCommit ? slotKey : null,
     };
   }
 }

@@ -3,6 +3,9 @@ import {
   createAtom,
   createDocument,
   createParagraph,
+  createTable,
+  createTableCell,
+  createTableRow,
   createText,
   DEFAULT_SECTION_PROPS,
   extractPlainText,
@@ -231,8 +234,153 @@ describe("Header/Footer Subflows: Inheritance, Margin-Band Layout & Interactive 
     const resolved = resolveEffectiveSubflow(catalog, sectionPropsList, 2, 0, 1, "header");
     expect(resolved.ownerSectionIndex).toBe(0);
     expect(resolved.synthesizedFallback).toBe(true);
-    expect(extractPlainText(resolved.subflowDoc)).toBe("Sec2 Fallback Header");
+    // E-1: linked section 2 inherits owner section 0's fallback headerText, NOT section 2's!
+    expect(extractPlainText(resolved.subflowDoc)).toBe("Sec0 Fallback Header");
     expect(catalog.sections[0]?.slots).toBeUndefined();
+  });
+
+  it("[E-1] no-op open/close on fallback-synthesized subflow does NOT clobber catalog.sections[0].slots", () => {
+    const bodyDoc = makeThreeSectionBodyDoc();
+    const mgr = new HeaderFooterSubflowSessionManager(bodyDoc, {
+      sections: [
+        {},
+        { linkToPrevious: { "header:default": true } },
+        { linkToPrevious: { "header:default": true } },
+      ],
+    });
+
+    // Open section 2 fallback header (inherits sec 0's "Sec0 Fallback Header"), make ZERO edits, and close
+    mgr.openSubflowSession(5, "header");
+    expect(mgr.layoutPageBands(5).header.renderedText).toBe("Sec0 Fallback Header");
+    const closeRes = mgr.closeSubflowSession("double_click_body");
+    expect(closeRes.closed).toBe(true);
+    expect(closeRes.committedOwnerSectionIndex).toBeNull();
+    expect(mgr.getCatalog().sections[0]?.slots).toBeUndefined();
+  });
+
+  it("[E-2] setLinkToPrevious on intermediate sec1 re-anchors active sec2 session & FocusOwnerStatechart; external modal blocks openSubflowSession", () => {
+    const bodyDoc = makeThreeSectionBodyDoc();
+    const focusOwner = new FocusOwnerStatechart();
+    const mgr = new HeaderFooterSubflowSessionManager(
+      bodyDoc,
+      {
+        sections: [
+          {
+            slots: { "header:default": createDocument([createParagraph([createText("Sec0 H")])]) },
+          },
+          { linkToPrevious: { "header:default": true } },
+          { linkToPrevious: { "header:default": true } },
+        ],
+      },
+      focusOwner,
+    );
+
+    // Open header on Section 2 (page 5) -> initially owned by Section 0
+    mgr.openSubflowSession(5, "header");
+    expect(mgr.getActiveSession()!.ownerSectionIndex).toBe(0);
+    expect(focusOwner.getSnapshot().owner).toBe("overlay:subflow:header:sec0:default");
+
+    // Detach intermediate Section 1 -> Section 2 (linked to Sec 1) must re-anchor owner 0 -> 1 & refresh FocusOwner!
+    mgr.setLinkToPrevious(1, "header:default", false);
+    expect(mgr.getActiveSession()!.ownerSectionIndex).toBe(1);
+    expect(mgr.getActiveSession()!.surfaceId).toBe("subflow:header:sec1:default");
+    expect(focusOwner.getSnapshot().owner).toBe("overlay:subflow:header:sec1:default");
+    expect(focusOwner.getSnapshot().epoch).toBe(mgr.getActiveSession()!.focusEpoch);
+
+    // Re-link Section 1 -> Section 2 re-anchors back to owner 0 & refreshes FocusOwner!
+    mgr.setLinkToPrevious(1, "header:default", true);
+    expect(mgr.getActiveSession()!.ownerSectionIndex).toBe(0);
+    expect(focusOwner.getSnapshot().owner).toBe("overlay:subflow:header:sec0:default");
+    expect(focusOwner.getSnapshot().epoch).toBe(mgr.getActiveSession()!.focusEpoch);
+
+    mgr.closeSubflowSession("double_click_body");
+    expect(focusOwner.getSnapshot().owner).toBe("document_surface");
+
+    // External modal holds focus -> openSubflowSession MUST NOT steal focus!
+    const modalEpoch = focusOwner.holdSurface("modal:settings", "open_settings");
+    const stealAttempt = mgr.openSubflowSession(0, "header");
+    expect(stealAttempt).toMatchObject({ opened: false, reason: "focus_held_by_external_overlay" });
+    expect(mgr.getActiveSession()).toBeNull();
+    expect(focusOwner.getSnapshot().owner).toBe("overlay:modal:settings");
+    expect(focusOwner.getSnapshot().epoch).toBe(modalEpoch);
+  });
+
+  it("[E-3] rejects set_section_orientation in subflow and propagates host trackRevisions to block delete_table_row", () => {
+    const bodyDoc = makeThreeSectionBodyDoc(false);
+    const headerTableDoc = createDocument([
+      createTable([
+        createTableRow([createTableCell([createParagraph([createText("Left")])])]),
+        createTableRow([createTableCell([createParagraph([createText("Row2")])])]),
+      ]),
+    ]);
+    const mgr = new HeaderFooterSubflowSessionManager(bodyDoc, {
+      sections: [{ slots: { "header:default": headerTableDoc } }],
+    });
+
+    mgr.openSubflowSession(0, "header");
+
+    // set_section_orientation must be rejected Fail-Closed inside header/footer subflow
+    const orientRes = mgr.dispatchSubflowCommand("set_section_orientation");
+    expect(orientRes.status).toBe("denied");
+    if (orientRes.status === "denied") {
+      expect(orientRes.denialCode).toBe("SECTION_ORIENTATION_IN_SUBFLOW_FORBIDDEN");
+    }
+
+    // Turn ON host trackRevisions -> delete_table_row inside header table must be denied with REVISION_STRUCTURAL_UNSUPPORTED
+    const trackedHostDoc = {
+      ...bodyDoc,
+      attrs: { ...bodyDoc.attrs, trackRevisions: true },
+    };
+    mgr.setHostDocument(trackedHostDoc);
+    // Caret inside first cell's paragraph (doc -> table(0) -> row(1) -> cell(2) -> para(3) -> content starts at 4)
+    mgr.setSubflowSelection({ kind: "text", anchor: 4, head: 4 });
+    const delRowRes = mgr.dispatchSubflowCommand("delete_table_row");
+    expect(delRowRes.status).toBe("denied");
+    if (delRowRes.status === "denied") {
+      expect(delRowRes.denialCode).toBe("REVISION_STRUCTURAL_UNSUPPORTED");
+    }
+  });
+
+  it("[E-4] lays out TableNode blocks inside header/footer margin bands with {PAGE}/{NUMPAGES} and ADR-06 hit-test", () => {
+    const bodyDoc = makeThreeSectionBodyDoc();
+    const tableHeaderDoc = createDocument([
+      createTable([
+        createTableRow([
+          createTableCell([createParagraph([createText("Doc Title")])]),
+          createTableCell([
+            createParagraph([
+              createText("P"),
+              createAtom("page_number"),
+              createText("/"),
+              createAtom("num_pages"),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const mgr = new HeaderFooterSubflowSessionManager(bodyDoc, {
+      sections: [{ slots: { "header:default": tableHeaderDoc } }],
+    });
+
+    const bands = mgr.layoutPageBands(5); // Section 2 page 1 -> displayPageNumber=1, totalPages=7
+    expect(bands.header.lines.length).toBe(2);
+    expect(bands.header.renderedText).toContain("Doc Title");
+    expect(bands.header.renderedText).toContain("P1/7");
+
+    // Verify ADR-06 dynamic field hit-testing inside the right-hand table cell
+    const pageFieldFrag = bands.header.lines
+      .flatMap((l) => l.fragments)
+      .find((f) => f.kind === "page_number");
+    expect(pageFieldFrag).toBeDefined();
+    expect(pageFieldFrag!.text).toBe("1");
+
+    const hitInside = hitTestHeaderFooterPoint(
+      bands.header,
+      pageFieldFrag!.x + pageFieldFrag!.width / 2,
+      pageFieldFrag!.y + 6,
+    );
+    expect(hitInside.hitDynamicField).toBe(true);
+    expect(hitInside.pos).toBe(pageFieldFrag!.posFrom);
   });
 
   it("editing linked section 2 updates owner section 0, whereas setLinkToPrevious(false) detaches & isolates edits", () => {
@@ -253,9 +401,11 @@ describe("Header/Footer Subflows: Inheritance, Margin-Band Layout & Interactive 
     const mgr = new HeaderFooterSubflowSessionManager(bodyDoc, initialCatalog);
 
     // 1. Open header on Section 2 (page index 5) while linked -> edits owner Section 0!
-    const linkedSession = mgr.openSubflowSession(5, "header");
-    expect(linkedSession.ownerSectionIndex).toBe(0);
-    expect(linkedSession.inherited).toBe(true);
+    const linkedOpen = mgr.openSubflowSession(5, "header");
+    expect(linkedOpen.opened).toBe(true);
+    if (!linkedOpen.opened) return;
+    expect(linkedOpen.session.ownerSectionIndex).toBe(0);
+    expect(linkedOpen.session.inherited).toBe(true);
     expect(mgr.getFocusOwner().getSnapshot().owner).toBe("overlay:subflow:header:sec0:default");
 
     mgr.setSubflowSelection({ kind: "text", anchor: 7, head: 7 });
@@ -273,9 +423,11 @@ describe("Header/Footer Subflows: Inheritance, Margin-Band Layout & Interactive 
     expect(mgr.layoutPageBands(5).header.renderedText).toBe("Shared v2");
 
     // 3. Edit Section 2 now -> owns section 2 and does NOT mutate Section 0!
-    const detachedSession = mgr.openSubflowSession(5, "header");
-    expect(detachedSession.ownerSectionIndex).toBe(2);
-    expect(detachedSession.inherited).toBe(false);
+    const detachedOpen = mgr.openSubflowSession(5, "header");
+    expect(detachedOpen.opened).toBe(true);
+    if (!detachedOpen.opened) return;
+    expect(detachedOpen.session.ownerSectionIndex).toBe(2);
+    expect(detachedOpen.session.inherited).toBe(false);
     expect(mgr.getFocusOwner().getSnapshot().owner).toBe("overlay:subflow:header:sec2:default");
 
     mgr.setSubflowSelection({ kind: "text", anchor: 10, head: 10 });

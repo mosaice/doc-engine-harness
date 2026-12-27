@@ -14,13 +14,19 @@
     "subsequentSectionDefaultLinkToPrevious": true
   },
   "forbiddenCommands": {
-    "insert_section_break": "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN"
+    "insert_section_break": "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN",
+    "set_section_orientation": "SECTION_ORIENTATION_IN_SUBFLOW_FORBIDDEN"
   },
   "denialCodes": {
     "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN": {
       "category": "context",
       "messageZh": "页眉或页脚子流内部禁止插入分节符。",
       "messageEn": "Section breaks cannot be inserted inside a header or footer subflow."
+    },
+    "SECTION_ORIENTATION_IN_SUBFLOW_FORBIDDEN": {
+      "category": "context",
+      "messageZh": "页眉或页脚子流内部禁止切换页面方向。",
+      "messageEn": "Page orientation cannot be changed from inside a header or footer subflow."
     },
     "NO_ACTIVE_SUBFLOW_SESSION": {
       "category": "context",

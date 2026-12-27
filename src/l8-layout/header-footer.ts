@@ -13,6 +13,7 @@ import {
   nodeSize,
   type ParagraphNode,
   type SectionProps,
+  type TableRowNode,
 } from "../l0-model/index.ts";
 import type { HitTestResult, InlineFragmentBox, LineBox, PageBox } from "./index.ts";
 
@@ -196,9 +197,9 @@ export function resolveEffectiveSubflowForSlot(
     }
 
     // Explicitly unlinked at section `s` (or reached section 0) with no rich DocumentNode slot:
-    // synthesize a deterministic 1-paragraph DocumentNode without mutating `catalog`.
+    // synthesize a deterministic 1-paragraph DocumentNode from owner section `s` without mutating `catalog`.
     const fallbackDoc = synthesizeFallbackSubflowDoc(
-      sectionPropsList[safeSectionIndex] ?? sectionPropsList[s],
+      sectionPropsList[s] ?? sectionPropsList[safeSectionIndex],
       kind,
       variant,
       s,
@@ -216,7 +217,7 @@ export function resolveEffectiveSubflowForSlot(
 
   // Unreachable because s === 0 always has isLinked === false; defensive fallback.
   const fallbackDoc = synthesizeFallbackSubflowDoc(
-    sectionPropsList[safeSectionIndex] ?? sectionPropsList[0],
+    sectionPropsList[0] ?? sectionPropsList[safeSectionIndex],
     kind,
     variant,
     0,
@@ -415,6 +416,96 @@ function breakSubflowParagraph(
   return lines;
 }
 
+function materializeSubflowTableRowLines(
+  row: TableRowNode,
+  rowOpenPos: number,
+  tableId: string,
+  xStart: number,
+  yStart: number,
+  availableWidth: number,
+  displayPageStr: string,
+  totalPagesStr: string,
+): { readonly lines: readonly LineBox[]; readonly rowHeight: number } {
+  const colCount = Math.max(1, row.children.length);
+  const colWidth = Math.floor(availableWidth / colCount);
+  const lines: LineBox[] = [];
+  let maxCellHeight = BAND_LINE_HEIGHT;
+  let cellOpenCursor = rowOpenPos + 1;
+
+  for (let c = 0; c < row.children.length; c += 1) {
+    const cell = row.children[c]!;
+    const cellX = xStart + c * colWidth;
+    let cellY = yStart;
+    let blockOpenCursor = cellOpenCursor + 1;
+
+    for (const block of cell.children) {
+      if (block.kind === "paragraph") {
+        const innerStart = blockOpenCursor + 1;
+        const rawLines = breakSubflowParagraph(
+          block,
+          Math.max(40, colWidth - 8),
+          displayPageStr,
+          totalPagesStr,
+        );
+        for (const rl of rawLines) {
+          let fx = cellX + 4;
+          const frags: InlineFragmentBox[] = rl.fragments.map((rf) => {
+            const box: InlineFragmentBox = {
+              kind: rf.kind,
+              text: rf.text,
+              marks: rf.marks,
+              posFrom: innerStart + rf.relFrom,
+              posTo: innerStart + rf.relTo,
+              x: fx,
+              y: cellY,
+              width: rf.width,
+              height: rl.height,
+              isDynamicField: rf.isDynamicField,
+            };
+            fx += rf.width;
+            return box;
+          });
+          lines.push({
+            blockId: tableId,
+            x: cellX,
+            y: cellY,
+            width: colWidth,
+            height: rl.height,
+            posFrom: innerStart + rl.relFrom,
+            posTo: innerStart + rl.relTo,
+            fragments: frags,
+          });
+          cellY += rl.height;
+        }
+      } else {
+        let nestedRowPos = blockOpenCursor + 1;
+        for (const nestedRow of block.children) {
+          const nested = materializeSubflowTableRowLines(
+            nestedRow,
+            nestedRowPos,
+            block.id,
+            cellX + 4,
+            cellY,
+            Math.max(40, colWidth - 8),
+            displayPageStr,
+            totalPagesStr,
+          );
+          lines.push(...nested.lines);
+          cellY += nested.rowHeight;
+          nestedRowPos += nodeSize(nestedRow);
+        }
+      }
+      blockOpenCursor += nodeSize(block);
+    }
+
+    const usedHeight = cellY - yStart;
+    if (usedHeight > maxCellHeight) maxCellHeight = usedHeight;
+    cellOpenCursor += nodeSize(cell);
+  }
+
+  return { lines, rowHeight: maxCellHeight };
+}
+
 function layoutSingleBand(
   resolved: ResolvedHeaderFooterSubflow,
   bandX: number,
@@ -469,6 +560,26 @@ function layoutSingleBand(
           fragments: frags,
         });
         cursorY += rl.height;
+      }
+    } else {
+      let rowOpenPos = openPos + 1;
+      for (const row of block.children) {
+        const measured = materializeSubflowTableRowLines(
+          row,
+          rowOpenPos,
+          block.id,
+          bandX,
+          cursorY,
+          bandWidth,
+          displayPageStr,
+          totalPagesStr,
+        );
+        if (cursorY + measured.rowHeight > bandBottom && lines.length > 0) {
+          overflowed = true;
+        }
+        lines.push(...measured.lines);
+        cursorY += measured.rowHeight;
+        rowOpenPos += nodeSize(row);
       }
     }
     openPos += nodeSize(block);
@@ -567,15 +678,23 @@ export function hitTestHeaderFooterPoint(
 
   let bestLine = bandLayout.lines[0]!;
   let bestDistY = Number.POSITIVE_INFINITY;
+  let bestDistX = Number.POSITIVE_INFINITY;
   for (const line of bandLayout.lines) {
-    const dist =
+    const distY =
       pageLocalY < line.y
         ? line.y - pageLocalY
         : pageLocalY > line.y + line.height
           ? pageLocalY - (line.y + line.height)
           : 0;
-    if (dist < bestDistY) {
-      bestDistY = dist;
+    const distX =
+      pageLocalX < line.x
+        ? line.x - pageLocalX
+        : pageLocalX > line.x + line.width
+          ? pageLocalX - (line.x + line.width)
+          : 0;
+    if (distY < bestDistY || (distY === bestDistY && distX < bestDistX)) {
+      bestDistY = distY;
+      bestDistX = distX;
       bestLine = line;
     }
   }

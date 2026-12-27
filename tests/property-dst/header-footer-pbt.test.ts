@@ -165,9 +165,11 @@ describe("Header/Footer Subflows Property-Based Tests (DST)", () => {
           expect(mgr.layoutPageBands(targetPageIdx).header.renderedText).toBe(beforeDetachText);
 
           // Edit targetSec header and verify upstream section 0 is completely isolated
-          const session = mgr.openSubflowSession(targetPageIdx, "header");
-          expect(session.ownerSectionIndex).toBe(targetSec);
-          expect(session.inherited).toBe(false);
+          const openRes = mgr.openSubflowSession(targetPageIdx, "header");
+          expect(openRes.opened).toBe(true);
+          if (!openRes.opened) return;
+          expect(openRes.session.ownerSectionIndex).toBe(targetSec);
+          expect(openRes.session.inherited).toBe(false);
 
           const endPos = 1 + baseText.length;
           mgr.setSubflowSelection({ kind: "text", anchor: endPos, head: endPos });
