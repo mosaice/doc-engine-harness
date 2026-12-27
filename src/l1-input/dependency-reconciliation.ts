@@ -261,8 +261,6 @@ export function verifyBidirectionalReconciliation(
   // 1) Styles verification
   const hostStyleMap = new Map<string, StyleDefinition>();
   for (const hs of host.styles ?? []) hostStyleMap.set(hs.styleId, hs);
-  const inboundStyleMap = new Map<string, StyleDefinition>();
-  for (const is of inbound.styles ?? []) inboundStyleMap.set(is.styleId, is);
 
   const reusedSet = new Set(result.reusedStyleIds);
   const admittedStyleMap = new Map<string, StyleDefinition>();
@@ -637,16 +635,14 @@ export function reconcileInboundDependencies(
     activeSourceNumIds.add(n);
   }
 
-  if (inbound.numbering !== undefined) {
-    for (const srcNum of activeSourceNumIds) {
-      if (!inboundNumberingMap.has(srcNum)) {
-        return fail("DANGLING_NUMBERING_REFERENCE", `numId:${srcNum}`);
-      }
+  for (const srcNum of activeSourceNumIds) {
+    if (!inboundNumberingMap.has(srcNum)) {
+      return fail("DANGLING_NUMBERING_REFERENCE", `numId:${srcNum}`);
     }
-    for (const def of inbound.numbering) {
-      if (!activeSourceNumIds.has(def.numId)) {
-        degradations.push(`numbering_unreferenced_pruned:${def.numId}`);
-      }
+  }
+  for (const def of inbound.numbering ?? []) {
+    if (!activeSourceNumIds.has(def.numId)) {
+      degradations.push(`numbering_unreferenced_pruned:${def.numId}`);
     }
   }
 

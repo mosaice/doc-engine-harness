@@ -15,7 +15,7 @@ import {
   verifyBidirectionalReconciliation,
 } from "../../src/l1-input/dependency-reconciliation.ts";
 import { DocumentEngineCoordinator } from "../../src/l1-input/index.ts";
-import { buildTaggedDoc, tatom, tp } from "../helpers/doc-dsl.ts";
+import { buildTaggedDoc, tatom, tcell, tp, trow, ttable } from "../helpers/doc-dsl.ts";
 
 describe("6-Category Cross-Document Dependency Reconciliation (Adversarial Suite)", () => {
   describe("Spec Single Source of Truth", () => {
@@ -392,6 +392,255 @@ describe("6-Category Cross-Document Dependency Reconciliation (Adversarial Suite
       const check = verifyBidirectionalReconciliation(host, inbound, [], tampered);
       expect(check.ok).toBe(false);
       expect(check.violations.some((v) => v.includes("collides with host catalog"))).toBe(true);
+    });
+  });
+
+  describe("Round 2 Rework Regressions (Fail-Closed, Cross-Paragraph, Spillover, Mid-Paragraph)", () => {
+    it("rejects DANGLING_NUMBERING_REFERENCE when numbering is [] or undefined", () => {
+      const emptyDefs = reconcileInboundDependencies(
+        { numberingIds: [1] },
+        { numbering: [], referencedNumberingIds: [1] },
+      );
+      expect(emptyDefs.ok).toBe(false);
+      if (!emptyDefs.ok) {
+        expect(emptyDefs.errorCode).toBe("DANGLING_NUMBERING_REFERENCE");
+      }
+
+      const omittedDefs = reconcileInboundDependencies(
+        { numberingIds: [1] },
+        { paragraphNumbering: { 0: 1 } },
+      );
+      expect(omittedDefs.ok).toBe(false);
+      if (!omittedDefs.ok) {
+        expect(omittedDefs.errorCode).toBe("DANGLING_NUMBERING_REFERENCE");
+      }
+    });
+
+    it("rejects DANGLING_STYLE_REFERENCE, INVALID_NUMBERING_ID, and DUPLICATE_INBOUND_DEFINITION_ID", () => {
+      const danglingStyle = reconcileInboundDependencies(
+        {},
+        { styles: [], referencedStyleIds: ["MissingStyle"] },
+      );
+      expect(danglingStyle.ok).toBe(false);
+      if (!danglingStyle.ok) {
+        expect(danglingStyle.errorCode).toBe("DANGLING_STYLE_REFERENCE");
+      }
+
+      const invalidNum = reconcileInboundDependencies(
+        {},
+        { numbering: [{ numId: 0 }], referencedNumberingIds: [0] },
+      );
+      expect(invalidNum.ok).toBe(false);
+      if (!invalidNum.ok) {
+        expect(invalidNum.errorCode).toBe("INVALID_NUMBERING_ID");
+      }
+
+      const dupDef = reconcileInboundDependencies(
+        {},
+        {
+          bookmarks: [
+            { id: "bm_dup", start: 0, end: 1 },
+            { id: "bm_dup", start: 1, end: 2 },
+          ],
+        },
+      );
+      expect(dupDef.ok).toBe(false);
+      if (!dupDef.ok) {
+        expect(dupDef.errorCode).toBe("DUPLICATE_INBOUND_DEFINITION_ID");
+      }
+
+      // Clipboard pipeline must NOT pre-deduplicate duplicate bookmark IDs between dependencies & privateJson
+      const built = buildTaggedDoc([tp("Base <a>")]);
+      const engine = new DocumentEngineCoordinator(built.doc, built.annotations);
+      engine.setSelection({
+        kind: "text",
+        anchor: built.selection.anchor,
+        head: built.selection.head,
+      });
+      const dupPaste = engine.paste({
+        privateJson: JSON.stringify({
+          schemaVersion: 1,
+          paragraphs: ["Text"],
+          bookmarks: [{ id: "bm_same", relOffset: 0 }],
+        }),
+        dependencies: {
+          bookmarks: [{ id: "bm_same", start: 0, end: 2 }],
+        },
+      });
+      expect(dupPaste.status).toBe("rejected");
+      if (dupPaste.status === "rejected") {
+        expect(dupPaste.denialCode).toBe("CLIPBOARD_PAYLOAD_CORRUPT");
+        expect(dupPaste.reconciliationErrorCode).toBe("DUPLICATE_INBOUND_DEFINITION_ID");
+      }
+    });
+
+    it("commits single-paragraph and multi-paragraph pastes across a cross-paragraph non-collapsed selection", () => {
+      const doc = createDocument([
+        createParagraph([createText("First paragraph")]),
+        createParagraph([createText("Second paragraph")]),
+      ]);
+      const engine = new DocumentEngineCoordinator(doc, []);
+      // Cross-paragraph selection from middle of para 0 (pos 7) to middle of para 1 (pos 19)
+      engine.setSelection({ kind: "text", anchor: 7, head: 19 });
+
+      const singleParaPaste = engine.paste({
+        plainText: "REPLACED",
+      });
+      expect(singleParaPaste.status).toBe("committed");
+      expect(
+        validateDocumentInvariants(engine.getState().doc, engine.getState().annotations),
+      ).toEqual([]);
+      expect(engine.getState().doc.children).toHaveLength(1);
+
+      // Undo and test multi-paragraph paste over the same cross-paragraph selection
+      expect(engine.undo()).toBe(true);
+      engine.setSelection({ kind: "text", anchor: 7, head: 19 });
+      const multiParaPaste = engine.paste({
+        plainText: "LineOne\nLineTwo",
+      });
+      expect(multiParaPaste.status).toBe("committed");
+      expect(
+        validateDocumentInvariants(engine.getState().doc, engine.getState().annotations),
+      ).toEqual([]);
+      expect(engine.getState().doc.children).toHaveLength(2);
+
+      // CellSelection paste commits cleanly without throwing RangeError
+      const tblBuilt = buildTaggedDoc([
+        ttable(trow([tcell(tp("A1")), tcell(tp("B1"))])),
+        tp("After"),
+      ]);
+      const tblEngine = new DocumentEngineCoordinator(tblBuilt.doc, tblBuilt.annotations);
+      // Table opens at 0, row at 1, cell0 at 2, cell1 at 8
+      tblEngine.setSelection({
+        kind: "cell",
+        tablePos: 0,
+        anchorCellPos: 2,
+        headCellPos: 8,
+      });
+      const cellPaste = tblEngine.paste({ plainText: "CellVal" });
+      expect(cellPaste.status).toBe("committed");
+      expect(
+        validateDocumentInvariants(tblEngine.getState().doc, tblEngine.getState().annotations),
+      ).toEqual([]);
+    });
+
+    it("splices multi-paragraph comment_ref atoms at exact interior relOffset and rejects out-of-range paragraphIndex/relOffset", () => {
+      const built = buildTaggedDoc([tp("<a>")]);
+      const engine = new DocumentEngineCoordinator(built.doc, built.annotations);
+      engine.setSelection({
+        kind: "text",
+        anchor: built.selection.anchor,
+        head: built.selection.head,
+      });
+
+      // Out-of-range paragraphIndex -> Fail-Closed
+      const badParaIdx = engine.paste({
+        plainText: "OnlyOne",
+        dependencies: {
+          comments: [{ id: "c_oob_p", start: 0, end: 3, text: "oob" }],
+          commentRefs: [{ id: "c_oob_p", paragraphIndex: 3, relOffset: 0 }],
+        },
+      });
+      expect(badParaIdx.status).toBe("rejected");
+      if (badParaIdx.status === "rejected") {
+        expect(badParaIdx.denialCode).toBe("CLIPBOARD_PAYLOAD_CORRUPT");
+      }
+
+      // Out-of-range relOffset -> Fail-Closed
+      const badRelOffset = engine.paste({
+        plainText: "Short",
+        dependencies: {
+          comments: [{ id: "c_oob_r", start: 0, end: 3, text: "oob" }],
+          commentRefs: [{ id: "c_oob_r", paragraphIndex: 0, relOffset: 99 }],
+        },
+      });
+      expect(badRelOffset.status).toBe("rejected");
+      if (badRelOffset.status === "rejected") {
+        expect(badRelOffset.denialCode).toBe("CLIPBOARD_PAYLOAD_CORRUPT");
+      }
+
+      // Valid multi-paragraph paste with interior relOffset on paragraph 1 ("Wo" + comment_ref + "rld")
+      const okPaste = engine.paste({
+        plainText: "Hello\nWorld",
+        dependencies: {
+          comments: [{ id: "c_mid", start: 7, end: 11, text: "Interior comment" }],
+          commentRefs: [{ id: "c_mid", paragraphIndex: 1, relOffset: 2 }],
+        },
+      });
+      expect(okPaste.status).toBe("committed");
+      if (okPaste.status !== "committed") return;
+
+      const para1 = engine.getState().doc.children[1] as ParagraphNode;
+      expect(para1.children.map((c) => c.kind)).toEqual(["text", "comment_ref", "text"]);
+      expect(para1.children[0]?.kind === "text" ? para1.children[0].text : "").toBe("Wo");
+      expect(para1.children[2]?.kind === "text" ? para1.children[2].text : "").toBe("rld");
+      expect(
+        validateDocumentInvariants(engine.getState().doc, engine.getState().annotations),
+      ).toEqual([]);
+    });
+
+    it("rejects Fail-Closed when inbound bookmark or comment end spills past pasted slice span (end: 999)", () => {
+      const hostDoc = createDocument([
+        createParagraph([createText("Long host paragraph with lots of existing text")]),
+        createParagraph([createText("Second host paragraph that must never be overlapped")]),
+      ]);
+      const engine = new DocumentEngineCoordinator(hostDoc, []);
+      engine.setSelection({ kind: "text", anchor: 1, head: 1 });
+
+      const bmSpillover = engine.paste({
+        plainText: "Hi",
+        dependencies: {
+          bookmarks: [{ id: "bm_spill", start: 0, end: 999 }],
+        },
+      });
+      expect(bmSpillover.status).toBe("rejected");
+      if (bmSpillover.status === "rejected") {
+        expect(bmSpillover.denialCode).toBe("CLIPBOARD_PAYLOAD_CORRUPT");
+        expect(bmSpillover.reconciliationErrorCode).toBe("INVALID_BOOKMARK_RANGE");
+      }
+
+      const cmtSpillover = engine.paste({
+        plainText: "Hi",
+        dependencies: {
+          comments: [{ id: "c_spill", start: 0, end: 999, text: "spill" }],
+          commentRefs: [{ id: "c_spill", paragraphIndex: 0, relOffset: 1 }],
+        },
+      });
+      expect(cmtSpillover.status).toBe("rejected");
+      if (cmtSpillover.status === "rejected") {
+        expect(cmtSpillover.denialCode).toBe("CLIPBOARD_PAYLOAD_CORRUPT");
+        expect(cmtSpillover.reconciliationErrorCode).toBe("DANGLING_COMMENT_REFERENCE");
+      }
+    });
+
+    it("preserves host paragraph listNumId on mid-paragraph paste while isolating subsequent pasted list paragraphs", () => {
+      const hostDoc = createDocument([
+        createParagraph([createText("Host item prefix")], { listNumId: 1 }),
+      ]);
+      const engine = new DocumentEngineCoordinator(hostDoc, []);
+      // Caret mid-paragraph (parentOffset > 0)
+      engine.setSelection({ kind: "text", anchor: 6, head: 6 });
+
+      const out = engine.paste({
+        plainText: " mid\nNew list item",
+        dependencies: {
+          numbering: [{ numId: 1, format: "decimal" }],
+          paragraphNumbering: { 0: 1, 1: 1 },
+        },
+      });
+      expect(out.status).toBe("committed");
+      if (out.status !== "committed") return;
+
+      const blocks = engine.getState().doc.children as readonly ParagraphNode[];
+      // Host paragraph 0 MUST retain its existing listNumId: 1!
+      expect(blocks[0]?.attrs.listNumId).toBe(1);
+      // Newly created paragraph 1 receives the isolated reconciled numId > 1!
+      const isolatedNumId = out.reconciledDependencies.numberingIdMap[1];
+      expect(isolatedNumId).toBeGreaterThan(1);
+      expect(blocks[1]?.attrs.listNumId).toBe(isolatedNumId);
+      expect(
+        validateDocumentInvariants(engine.getState().doc, engine.getState().annotations),
+      ).toEqual([]);
     });
   });
 });

@@ -14,6 +14,7 @@ import {
 } from "../l0-model/index.ts";
 import type { DenialCode } from "../l3-commands/contracts.ts";
 import {
+  buildCellClearFourStepPlan,
   type EngineStateSnapshot,
   evaluateCommandAdmission,
   type SealedTransaction,
@@ -23,7 +24,6 @@ import { Slice, type Step } from "../l5-step/index.ts";
 import {
   type HostDependencyCatalog,
   type InboundBookmarkEntry,
-  type InboundCommentRef,
   type InboundDependencyManifest,
   type ReconciledDependencyResult,
   type ReconciliationErrorCode,
@@ -322,19 +322,14 @@ export function executeInboundPastePipeline(
     numberingIds: [...new Set([...(envelope.hostCatalog?.numberingIds ?? []), ...docNumIds])],
   };
 
-  const mergedBookmarks: InboundBookmarkEntry[] = [...(envelope.dependencies?.bookmarks ?? [])];
-  const explicitBookmarkIds = new Set(mergedBookmarks.map((b) => b.id));
-  for (const bm of parsed.bookmarks) {
-    if (!explicitBookmarkIds.has(bm.id)) {
-      const offset = Math.max(0, bm.relOffset);
-      mergedBookmarks.push({
-        id: bm.id,
-        start: offset,
-        end: offset,
-      });
-      explicitBookmarkIds.add(bm.id);
-    }
-  }
+  const mergedBookmarks: InboundBookmarkEntry[] = [
+    ...(envelope.dependencies?.bookmarks ?? []),
+    ...parsed.bookmarks.map((bm) => ({
+      id: bm.id,
+      start: bm.relOffset,
+      end: bm.relOffset,
+    })),
+  ];
 
   const effectiveInboundManifest: InboundDependencyManifest = {
     ...(envelope.dependencies ?? {}),
@@ -360,15 +355,58 @@ export function executeInboundPastePipeline(
   const remappedBookmarkIds: Readonly<Record<string, string>> = reconciled.bookmarkIdMap;
 
   // Stage 5: Convert consuming finalized Staging Ledger & Reconciled Dependencies, commit in ONE sealed transaction
-  const commentRefsByParagraph = new Map<number, InboundCommentRef[]>();
-  const lastParaIdx = Math.max(0, parsed.paragraphs.length - 1);
-  for (const cref of reconciled.commentRefs) {
-    const targetIdx = Math.min(Math.max(0, cref.paragraphIndex ?? 0), lastParaIdx);
-    const list = commentRefsByParagraph.get(targetIdx);
+  const rejectCorrupt = (
+    reconciliationErrorCode?: ReconciliationErrorCode,
+  ): ClipboardPasteOutcome => ({
+    status: "rejected",
+    denialCode: "CLIPBOARD_PAYLOAD_CORRUPT",
+    messageZh: commandsSpecJson.denialCodes.CLIPBOARD_PAYLOAD_CORRUPT.messageZh,
+    ...(reconciliationErrorCode !== undefined ? { reconciliationErrorCode } : {}),
+  });
+
+  // Validate footnote/endnote ref placement bounds Fail-Closed
+  for (const nref of [...reconciled.footnoteRefs, ...reconciled.endnoteRefs]) {
+    if (nref.paragraphIndex !== undefined) {
+      if (
+        !Number.isInteger(nref.paragraphIndex) ||
+        nref.paragraphIndex < 0 ||
+        nref.paragraphIndex >= parsed.paragraphs.length
+      ) {
+        return rejectCorrupt("DANGLING_NOTE_REFERENCE");
+      }
+      if (nref.relOffset !== undefined) {
+        const lineLen = parsed.paragraphs[nref.paragraphIndex]!.length;
+        if (!Number.isInteger(nref.relOffset) || nref.relOffset < 0 || nref.relOffset > lineLen) {
+          return rejectCorrupt("DANGLING_NOTE_REFERENCE");
+        }
+      }
+    }
+  }
+
+  // Validate & group comment_ref placements Fail-Closed (no silent clamping!)
+  interface PlacedCommentRef {
+    readonly id: string;
+    readonly relOffset: number;
+    readonly order: number;
+  }
+  const commentRefsByParagraph = new Map<number, PlacedCommentRef[]>();
+  for (let i = 0; i < reconciled.commentRefs.length; i += 1) {
+    const cref = reconciled.commentRefs[i]!;
+    const pIdx = cref.paragraphIndex ?? 0;
+    if (!Number.isInteger(pIdx) || pIdx < 0 || pIdx >= parsed.paragraphs.length) {
+      return rejectCorrupt("DANGLING_COMMENT_REFERENCE");
+    }
+    const lineText = parsed.paragraphs[pIdx]!;
+    const relOffset = cref.relOffset ?? lineText.length;
+    if (!Number.isInteger(relOffset) || relOffset < 0 || relOffset > lineText.length) {
+      return rejectCorrupt("DANGLING_COMMENT_REFERENCE");
+    }
+    const list = commentRefsByParagraph.get(pIdx);
+    const placed: PlacedCommentRef = { id: cref.id, relOffset, order: i };
     if (list) {
-      list.push(cref);
+      list.push(placed);
     } else {
-      commentRefsByParagraph.set(targetIdx, [cref]);
+      commentRefsByParagraph.set(pIdx, [placed]);
     }
   }
 
@@ -380,13 +418,26 @@ export function executeInboundPastePipeline(
 
   const builtParagraphs: ParagraphNode[] = parsed.paragraphs.map((lineText, idx) => {
     const inlines: InlineNode[] = [];
-    if (lineText.length > 0) inlines.push(createText(lineText));
     const paraCommentRefs = commentRefsByParagraph.get(idx);
-    if (paraCommentRefs) {
-      for (const cref of paraCommentRefs) {
-        inlines.push(createAtom("comment_ref", { commentId: cref.id }));
+    if (paraCommentRefs && paraCommentRefs.length > 0) {
+      const sortedRefs = [...paraCommentRefs].sort(
+        (a, b) => a.relOffset - b.relOffset || a.order - b.order,
+      );
+      let cursor = 0;
+      for (const placed of sortedRefs) {
+        if (placed.relOffset > cursor) {
+          inlines.push(createText(lineText.slice(cursor, placed.relOffset)));
+        }
+        inlines.push(createAtom("comment_ref", { commentId: placed.id }));
+        cursor = placed.relOffset;
       }
+      if (cursor < lineText.length) {
+        inlines.push(createText(lineText.slice(cursor)));
+      }
+    } else if (lineText.length > 0) {
+      inlines.push(createText(lineText));
     }
+
     if (idx === parsed.paragraphs.length - 1) {
       for (const refId of parsed.imageRefs) {
         const rec = ledger.get(refId);
@@ -405,50 +456,100 @@ export function executeInboundPastePipeline(
     return createParagraph(inlines, paraAttrs);
   });
 
-  const slice =
-    builtParagraphs.length === 1
-      ? new Slice(builtParagraphs[0]!.children, 0, 0)
-      : new Slice(builtParagraphs, 1, 1);
+  const steps: Step[] = [];
+  let replaceFrom: number;
+  let replaceTo: number;
+  let isCrossParagraph = false;
+  let canApplyFirstParaNumId = false;
+  let targetParaOpenPos = -1;
+  let targetParaAttrs: ParagraphAttrs = {};
 
-  const steps: Step[] = [
-    {
-      kind: "replace",
-      from: state.selection.from,
-      to: state.selection.to,
-      slice,
-    },
-  ];
+  if (state.selection.kind === "cell") {
+    const firstCell = state.selection.cellPositions[0]!;
+    steps.push(...buildCellClearFourStepPlan(state.doc, state.annotations, firstCell));
+    replaceFrom = firstCell + 2;
+    replaceTo = firstCell + 2;
+    isCrossParagraph = false;
+    canApplyFirstParaNumId = true;
+    targetParaOpenPos = firstCell + 1;
+    targetParaAttrs = {};
+  } else {
+    replaceFrom = state.selection.from;
+    replaceTo = state.selection.to;
+    const $from = resolvePos(state.doc, replaceFrom);
+    const $to = resolvePos(state.doc, replaceTo);
+    isCrossParagraph = $from.parent !== $to.parent;
 
-  // Propagate reconciled listNumId for the first pasted paragraph onto the enclosing host paragraph
-  const firstParaListNumId = builtParagraphs[0]?.attrs.listNumId;
-  if (firstParaListNumId !== undefined) {
-    const $from = resolvePos(state.doc, state.selection.from);
+    if (builtParagraphs.length > 1 || isCrossParagraph) {
+      let sharedDepth = 0;
+      const minDepth = Math.min($from.depth, $to.depth);
+      while (
+        sharedDepth < minDepth &&
+        $from.path[sharedDepth + 1]!.node === $to.path[sharedDepth + 1]!.node
+      ) {
+        sharedDepth += 1;
+      }
+      if (
+        $from.parent.kind !== "paragraph" ||
+        $to.parent.kind !== "paragraph" ||
+        $from.depth !== $to.depth ||
+        $from.depth - 1 > sharedDepth
+      ) {
+        return rejectCorrupt();
+      }
+    }
+
     if ($from.parent.kind === "paragraph") {
-      const paraOpenPos = $from.path[$from.depth]!.contentStartPos - 1;
-      steps.push({
-        kind: "attr",
-        pos: paraOpenPos,
-        attrs: {
-          ...$from.parent.attrs,
-          listNumId: firstParaListNumId,
-        },
-      });
+      // Only overwrite host paragraph listNumId when replacing from paragraph start or into an empty paragraph
+      canApplyFirstParaNumId = $from.parentOffset === 0 || contentSize($from.parent) === 0;
+      targetParaOpenPos = $from.path[$from.depth]!.contentStartPos - 1;
+      targetParaAttrs = $from.parent.attrs;
     }
   }
 
-  const basePos = state.selection.from;
-  const maxPosAfter =
-    contentSize(state.doc) - (state.selection.to - state.selection.from) + slice.size;
+  const slice =
+    builtParagraphs.length === 1 && !isCrossParagraph
+      ? new Slice(builtParagraphs[0]!.children, 0, 0)
+      : new Slice(builtParagraphs, 1, 1);
 
-  const toAbsoluteAnnotation = (entry: AnnotationEntry): AnnotationEntry => {
-    const start = Math.min(basePos + entry.start, maxPosAfter);
-    const end = Math.min(Math.max(start, basePos + entry.end), maxPosAfter);
-    return {
-      ...entry,
-      start,
-      end,
-    };
-  };
+  // Prevent host document annotation spillover: inbound offsets MUST stay within pasted slice [0, slice.size]
+  const pastedSpan = slice.size;
+  for (const bm of reconciled.bookmarks) {
+    if (bm.start < 0 || bm.end < bm.start || bm.end > pastedSpan) {
+      return rejectCorrupt("INVALID_BOOKMARK_RANGE");
+    }
+  }
+  for (const cmt of reconciled.comments) {
+    if (cmt.start < 0 || cmt.end < cmt.start || cmt.end > pastedSpan) {
+      return rejectCorrupt("DANGLING_COMMENT_REFERENCE");
+    }
+  }
+
+  steps.push({
+    kind: "replace",
+    from: replaceFrom,
+    to: replaceTo,
+    slice,
+  });
+
+  // Propagate reconciled listNumId for the first pasted paragraph only when safe (start/empty host paragraph)
+  const firstParaListNumId = builtParagraphs[0]?.attrs.listNumId;
+  if (firstParaListNumId !== undefined && canApplyFirstParaNumId && targetParaOpenPos >= 0) {
+    steps.push({
+      kind: "attr",
+      pos: targetParaOpenPos,
+      attrs: {
+        ...targetParaAttrs,
+        listNumId: firstParaListNumId,
+      },
+    });
+  }
+
+  const toAbsoluteAnnotation = (entry: AnnotationEntry): AnnotationEntry => ({
+    ...entry,
+    start: replaceFrom + entry.start,
+    end: replaceFrom + entry.end,
+  });
 
   for (const bm of reconciled.bookmarks) {
     steps.push({
@@ -465,7 +566,7 @@ export function executeInboundPastePipeline(
     });
   }
 
-  const caretAfter = state.selection.from + slice.size;
+  const caretAfter = replaceFrom + slice.size;
   const sealed = sealTransaction({
     before: state,
     commandId: "insert_text",

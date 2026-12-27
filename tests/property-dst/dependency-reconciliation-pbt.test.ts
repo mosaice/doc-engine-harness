@@ -259,4 +259,67 @@ describe("6-Category Dependency Reconciliation Property-Based Tests", () => {
       { numRuns: Math.min(NUM_RUNS, 40) },
     );
   });
+
+  it("enforces Fail-Closed rejection across randomized dangling references, invalid numbering IDs, and inverted bookmark ranges", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc.integer({ min: 1, max: 20 }).map((numId) => ({
+            kind: "dangling_numbering" as const,
+            manifest: { referencedNumberingIds: [numId] } satisfies InboundDependencyManifest,
+            expectedCode: "DANGLING_NUMBERING_REFERENCE" as const,
+          })),
+          fc.integer({ min: -10, max: 0 }).map((badNumId) => ({
+            kind: "invalid_num" as const,
+            manifest: {
+              numbering: [{ numId: badNumId }],
+              referencedNumberingIds: [badNumId],
+            } satisfies InboundDependencyManifest,
+            expectedCode: "INVALID_NUMBERING_ID" as const,
+          })),
+          fc.constantFrom("s1", "s2", "s3").map((styleId) => ({
+            kind: "dangling_style" as const,
+            manifest: {
+              styles: [],
+              referencedStyleIds: [styleId],
+            } satisfies InboundDependencyManifest,
+            expectedCode: "DANGLING_STYLE_REFERENCE" as const,
+          })),
+          fc.constantFrom("fn1", "fn2").map((id) => ({
+            kind: "dangling_note" as const,
+            manifest: {
+              footnotes: [],
+              footnoteRefs: [{ id }],
+            } satisfies InboundDependencyManifest,
+            expectedCode: "DANGLING_NOTE_REFERENCE" as const,
+          })),
+          fc.constantFrom("c1", "c2").map((id) => ({
+            kind: "dangling_comment" as const,
+            manifest: {
+              comments: [],
+              commentRefs: [{ id }],
+            } satisfies InboundDependencyManifest,
+            expectedCode: "DANGLING_COMMENT_REFERENCE" as const,
+          })),
+          fc
+            .tuple(fc.integer({ min: 1, max: 20 }), fc.integer({ min: 1, max: 10 }))
+            .map(([start, delta]) => ({
+              kind: "inverted_bm" as const,
+              manifest: {
+                bookmarks: [{ id: "bm_inv", start: start + delta, end: start }],
+              } satisfies InboundDependencyManifest,
+              expectedCode: "INVALID_BOOKMARK_RANGE" as const,
+            })),
+        ),
+        ({ manifest, expectedCode }) => {
+          const outcome = reconcileInboundDependencies({}, manifest, []);
+          expect(outcome.ok).toBe(false);
+          if (!outcome.ok) {
+            expect(outcome.errorCode).toBe(expectedCode);
+          }
+        },
+      ),
+      { numRuns: NUM_RUNS },
+    );
+  });
 });
