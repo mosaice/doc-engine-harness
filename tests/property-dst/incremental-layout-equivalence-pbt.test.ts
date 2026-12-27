@@ -283,7 +283,7 @@ describe("Incremental vs Cold Layout Equivalence Oracle (PBT)", () => {
           }
         },
       ),
-      { numRuns: 25 },
+      { numRuns: Math.max(25, Math.floor(Number(process.env.DST_RUNS ?? 80) / 2)) },
     );
   });
 });

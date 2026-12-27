@@ -517,6 +517,25 @@ export function compareIncrementalVsColdLayout(
     }
   }
 
+  // Verify `_floatingObstacles` warm-start cache matches cold full layout 100%
+  const coldFloats = coldSnapshot._floatingObstacles;
+  const incFloats = incrementalSnapshot._floatingObstacles;
+  checkEq("_floatingObstacles.length", coldFloats.length, incFloats.length);
+  const sharedFloatCount = Math.min(coldFloats.length, incFloats.length);
+  for (let i = 0; i < sharedFloatCount; i += 1) {
+    const cf = coldFloats[i]!;
+    const inf = incFloats[i]!;
+    const prefix = `_floatingObstacles[${i}]`;
+    checkEq(`${prefix}.id`, cf.id, inf.id);
+    checkEq(`${prefix}.sourceBlockId`, cf.sourceBlockId, inf.sourceBlockId);
+    checkEq(`${prefix}.sourceBlockFrom`, cf.sourceBlockFrom, inf.sourceBlockFrom);
+    checkEq(`${prefix}.sourceBlockTo`, cf.sourceBlockTo, inf.sourceBlockTo);
+    checkEq(`${prefix}.x`, cf.x, inf.x);
+    checkEq(`${prefix}.y`, cf.y, inf.y);
+    checkEq(`${prefix}.width`, cf.width, inf.width);
+    checkEq(`${prefix}.height`, cf.height, inf.height);
+  }
+
   return {
     equivalent: totalDiscrepancies === 0,
     discrepancyCount: totalDiscrepancies,

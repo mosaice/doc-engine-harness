@@ -316,11 +316,13 @@ function runSinglePaginationPass(
         (oldP) => oldP.incomingBreakKey === incomingKey,
       );
       if (matchingOldIdx !== -1) {
-        let allRemainingBlocksIdentical = true;
-        for (let checkIdx = blockIdx; checkIdx < doc.children.length; checkIdx += 1) {
-          if (doc.children[checkIdx] !== prevSnapshot.doc.children[checkIdx]) {
-            allRemainingBlocksIdentical = false;
-            break;
+        let allRemainingBlocksIdentical = doc.children.length === prevSnapshot.doc.children.length;
+        if (allRemainingBlocksIdentical) {
+          for (let checkIdx = blockIdx; checkIdx < doc.children.length; checkIdx += 1) {
+            if (doc.children[checkIdx] !== prevSnapshot.doc.children[checkIdx]) {
+              allRemainingBlocksIdentical = false;
+              break;
+            }
           }
         }
         if (allRemainingBlocksIdentical) {
@@ -336,20 +338,15 @@ function runSinglePaginationPass(
             // Exact `===` PageBox object reference reuse when pageIndex & incomingBreakKey match!
             if (oldPage.pageIndex === pages.length && nextBreakKey === oldPage.incomingBreakKey) {
               pages.push(oldPage);
-              reusedPagesCount += 1;
             } else {
               pages.push({
                 ...oldPage,
                 pageIndex: pages.length,
                 incomingBreakKey: nextBreakKey,
               });
-              if (nextBreakKey === oldPage.incomingBreakKey) {
-                reusedPagesCount += 1;
-              } else {
-                reflowedPagesCount += 1;
-              }
             }
             pageTokenDeltas.push(pageDelta);
+            reusedPagesCount += 1;
           }
           break;
         }
@@ -672,11 +669,34 @@ function runSinglePaginationPass(
     reflowedPagesCount += 1;
   }
 
+  // Deterministically assemble final `_floatingObstacles` from all realized final `pages`
+  // (reflowed prefix pages + early-exit reused suffix pages with `pageTokenDeltas` applied)
+  // so `_floatingObstacles` is 100% cold-identical even when `lastMapping === null` or at boundaries.
+  const finalRealizedFloats: RealizedFloatingBox[] = [];
+  const seenFloatIds = new Set<string>();
+  for (let p = 0; p < pages.length; p += 1) {
+    const page = pages[p]!;
+    const pageDelta = pageTokenDeltas[p] ?? 0;
+    for (const fl of page.floats) {
+      if (seenFloatIds.has(fl.id)) continue;
+      seenFloatIds.add(fl.id);
+      if (pageDelta === 0) {
+        finalRealizedFloats.push(fl);
+      } else {
+        finalRealizedFloats.push({
+          ...fl,
+          sourceBlockFrom: fl.sourceBlockFrom + pageDelta,
+          sourceBlockTo: fl.sourceBlockTo + pageDelta,
+        });
+      }
+    }
+  }
+
   return {
     pages,
     pageTokenDeltas,
     nextParagraphCache,
-    realizedFloats,
+    realizedFloats: finalRealizedFloats,
     reusedPagesCount,
     reflowedPagesCount,
     paragraphCacheHits,
@@ -729,9 +749,11 @@ export function layoutDocument(
     const dirtyOld = lastMapping.touchedRangeInOldDoc();
     if (dirtyOld) {
       const kept: RealizedFloatingBox[] = [];
+      const isPureInsertion = dirtyOld.oldFrom === dirtyOld.oldTo;
       for (const fl of prevCompleteSnapshot._floatingObstacles) {
-        const intersects =
-          fl.sourceBlockTo >= dirtyOld.oldFrom && fl.sourceBlockFrom <= dirtyOld.oldTo;
+        const intersects = isPureInsertion
+          ? fl.sourceBlockTo >= dirtyOld.oldFrom && fl.sourceBlockFrom <= dirtyOld.oldTo
+          : fl.sourceBlockTo > dirtyOld.oldFrom && fl.sourceBlockFrom < dirtyOld.oldTo;
         if (intersects) {
           invalidatedFloatingObstacles += 1;
         } else {

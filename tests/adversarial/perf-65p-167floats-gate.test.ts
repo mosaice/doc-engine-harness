@@ -208,4 +208,70 @@ describe("65-Page / 167-Float Performance & Incremental Layout Equivalence Gate"
     const incCaret = queryCaretGeometry(incLayout, queryPos, "forward");
     expect(incCaret).toEqual(coldCaret);
   });
+
+  it("preserves all 167 _floatingObstacles when lastMapping is null (C-1a)", () => {
+    const doc = build65Page167FloatCorpus();
+    const prevLayout = layoutDocument(doc, null, null);
+    const editStep: ReplaceStep = {
+      kind: "replace",
+      from: 1,
+      to: 1,
+      slice: new Slice([createText("Z", [], "null_map_txt")], 0, 0),
+    };
+    const afterDoc = applyStep({ doc, annotations: [] }, editStep).doc;
+
+    const incLayout = layoutDocument(afterDoc, prevLayout, null);
+    expect(incLayout._floatingObstacles.length).toBe(
+      PERFORMANCE_BUDGETS.corpus.targetFloatingObstacles,
+    );
+    const eq = compareIncrementalVsColdLayout(afterDoc, incLayout);
+    expect(eq.equivalent).toBe(true);
+    expect(eq.discrepancyCount).toBe(0);
+  });
+
+  it("preserves adjacent float _floatingObstacles on non-empty deletion at half-open boundary (C-1b)", () => {
+    const doc = build65Page167FloatCorpus();
+    const prevLayout = layoutDocument(doc, null, null);
+    const firstFloat = prevLayout._floatingObstacles[0]!;
+    // Delete a single character immediately before the float block's opening boundary
+    const delEnd = firstFloat.sourceBlockFrom;
+    const delStart = Math.max(1, delEnd - 2);
+    const editStep: ReplaceStep = {
+      kind: "replace",
+      from: delStart,
+      to: delEnd - 1,
+      slice: Slice.EMPTY,
+    };
+    const afterDoc = applyStep({ doc, annotations: [] }, editStep).doc;
+    const mapping = new Mapping([getStepMap(editStep)]);
+
+    const incLayout = layoutDocument(afterDoc, prevLayout, mapping);
+    expect(incLayout._floatingObstacles.length).toBe(
+      PERFORMANCE_BUDGETS.corpus.targetFloatingObstacles,
+    );
+    const eq = compareIncrementalVsColdLayout(afterDoc, incLayout);
+    expect(eq.equivalent).toBe(true);
+    expect(eq.discrepancyCount).toBe(0);
+  });
+
+  it("does not falsely reuse suffix when trailing blocks are deleted", () => {
+    const doc = build65Page167FloatCorpus();
+    const prevLayout = layoutDocument(doc, null, null);
+    const lastBlock = doc.children[doc.children.length - 1]!;
+    const delEnd = prevLayout.pages[prevLayout.pages.length - 1]!.lines.at(-1)!.posTo + 1;
+    const delStart = delEnd - nodeSize(lastBlock);
+    const editStep: ReplaceStep = {
+      kind: "replace",
+      from: delStart,
+      to: delEnd,
+      slice: Slice.EMPTY,
+    };
+    const afterDoc = applyStep({ doc, annotations: [] }, editStep).doc;
+    const mapping = new Mapping([getStepMap(editStep)]);
+
+    const incLayout = layoutDocument(afterDoc, prevLayout, mapping);
+    const eq = compareIncrementalVsColdLayout(afterDoc, incLayout);
+    expect(eq.equivalent).toBe(true);
+    expect(eq.discrepancyCount).toBe(0);
+  });
 });
