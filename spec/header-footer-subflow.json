@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "subflowKinds": ["header", "footer"],
+  "slotVariants": ["default", "first", "even"],
+  "surfaceOwnerPrefix": "subflow:",
+  "layoutDefaults": {
+    "headerTopOffset": 16,
+    "footerBottomOffset": 16,
+    "minBandHeight": 24,
+    "lineHeight": 24
+  },
+  "inheritance": {
+    "section0DefaultLinkToPrevious": false,
+    "subsequentSectionDefaultLinkToPrevious": true
+  },
+  "forbiddenCommands": {
+    "insert_section_break": "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN"
+  },
+  "denialCodes": {
+    "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN": {
+      "category": "context",
+      "messageZh": "页眉或页脚子流内部禁止插入分节符。",
+      "messageEn": "Section breaks cannot be inserted inside a header or footer subflow."
+    },
+    "NO_ACTIVE_SUBFLOW_SESSION": {
+      "category": "context",
+      "messageZh": "当前未处于页眉或页脚编辑会话中。",
+      "messageEn": "No active header or footer subflow editing session."
+    }
+  }
+}
