@@ -42,6 +42,10 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | Step-delta transaction time-travel log & cursor scrub | `src/l6-history/time-travel.ts` |
 | Deterministic N-peer OT flight-queue network sandbox | `src/l7-collab/network-sandbox.ts` |
 | Headless dual-client workbench controller & interactive UI | `workbench/workbench-controller.ts` + `workbench/main.ts` |
+| Pluggable codecs (`CanonicalJsonCodec`, `MarkdownCodec`, `HtmlClipboardCodec`) | `src/adapters/codecs/` |
+| Zero-backend multi-tab OT sequencer (`BroadcastSequencerCore`) | `src/adapters/transports/broadcast-sequencer.ts` |
+| Evicted OOXML/legacy dialect compatibility adapter | `src/adapters/ooxml-dialect/` |
+| Embeddable browser runtime host (`mountEditor`, `CanvasTextMeasurer`, IME/Clipboard/Pointer) | `host/` |
 
 ## Hard Prohibitions (Enforced by Compiler & `pnpm gate`)
 

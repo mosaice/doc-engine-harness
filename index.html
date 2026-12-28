@@ -1,112 +1,114 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DocEngine Harness — L1-L9 Dual-Client Architecture Inspector Workbench</title>
+    <title>DocEngine — Paged Presentation Editor</title>
     <link rel="stylesheet" href="/workbench/styles.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <span class="badge">HARNESS FOUNDATION</span>
-        <h1>DocEngine L1–L9 Architecture Inspector</h1>
+    <header class="app-header">
+      <div class="header-left">
+        <span class="brand-mark">DocEngine</span>
+        <button id="btn-new-blank" class="hdr-btn" title="Start a blank document">New Blank</button>
+        <select id="template-select" class="hdr-select" aria-label="Document Templates"></select>
+        <div class="hdr-sep"></div>
+        <button id="btn-open-docjson" class="hdr-btn">Open .docjson</button>
+        <button id="btn-save-docjson" class="hdr-btn">Save .docjson</button>
+        <button id="btn-import-md" class="hdr-btn">Import .md</button>
+        <button id="btn-export-md" class="hdr-btn">Export .md</button>
+        <button id="btn-clear-draft" class="hdr-btn hdr-btn-subtle" title="Clear local draft">
+          Clear Draft
+        </button>
+        <input id="file-input-docjson" type="file" accept=".docjson,application/json" hidden />
+        <input id="file-input-md" type="file" accept=".md,.markdown,text/markdown" hidden />
       </div>
-      <div id="scenario-bar" class="scenario-bar"></div>
+      <div class="header-right">
+        <button id="sync-status-pill" class="sync-pill sync-standalone" title="Toggle multi-tab live sync">
+          Standalone
+        </button>
+        <button id="btn-toggle-annotations" class="hdr-btn">Annotations</button>
+        <button id="btn-toggle-devtools" class="hdr-btn hdr-btn-accent">Inspector DevTools</button>
+      </div>
     </header>
 
-    <section id="toolbar-strip" class="toolbar-strip" aria-label="Projected L9 Toolbar"></section>
+    <section id="editor-toolbar" class="editor-toolbar" aria-label="Formatting Toolbar"></section>
 
-    <div id="time-travel-banner" class="time-travel-banner hidden">
-      <span id="time-travel-banner-text"></span>
-      <button id="time-travel-resume-btn" class="resume-btn">Resume Live</button>
+    <div id="inline-annotation-bar" class="inline-annotation-bar hidden">
+      <span id="inline-annotation-label" class="inline-ann-label">Add Comment</span>
+      <input
+        id="inline-annotation-input"
+        type="text"
+        class="inline-ann-input"
+        placeholder="Type note or bookmark name..."
+      />
+      <button id="inline-annotation-confirm" class="hdr-btn hdr-btn-accent">Save</button>
+      <button id="inline-annotation-cancel" class="hdr-btn">Cancel</button>
     </div>
 
     <div id="toast-banner" class="toast-banner hidden"></div>
 
-    <main class="workspace-grid">
-      <section class="canvas-pane">
-        <div class="pane-header">
-          <div class="pane-title-group">
-            <span>L8 PageBox + L9 Placement Canvas (Click: Hit-Test · Double-Click Margin: Header/Footer Subflow)</span>
-            <span id="subflow-badge" class="mono-pill hidden"></span>
+    <main id="editor-shell" class="editor-shell">
+      <section class="editor-viewport">
+        <div class="viewport-statusbar">
+          <div class="status-group">
+            <span id="zone-indicator" class="status-pill">Body</span>
+            <button id="btn-inherit-prev" class="mini-btn hidden">Inherit Prev: ON</button>
+            <button id="btn-exit-subflow" class="mini-btn hidden">Exit Margin Edit</button>
           </div>
-          <span id="caret-readout" class="mono-pill"></span>
+          <span id="caret-status" class="status-mono">pos=1</span>
         </div>
-
-        <div id="timeline-bar" class="timeline-bar">
-          <span class="timeline-label">L6 Step Time-Travel</span>
-          <button id="timeline-prev-btn" title="Previous Step Frame">◀</button>
-          <input id="timeline-slider" type="range" min="0" max="0" value="0" />
-          <button id="timeline-next-btn" title="Next Step Frame">▶</button>
-          <span id="timeline-readout" class="mono-pill">Frame 0 / 0 (Live)</span>
-          <button id="timeline-live-btn" class="resume-btn hidden">Resume Live</button>
-        </div>
-
-        <div id="canvas-stage" class="canvas-stage single-view">
-          <div id="client-pane-a" class="client-canvas-card active-client">
-            <div class="client-canvas-header">
-              <div class="client-title">
-                <span class="client-dot dot-a"></span>
-                <strong>Client A</strong>
-                <span id="client-a-meta" class="mono-pill"></span>
-              </div>
-              <button id="focus-client-a-btn" class="mini-btn">Focus A</button>
-            </div>
-            <div class="canvas-scroll">
-              <canvas id="doc-canvas-a"></canvas>
-            </div>
-          </div>
-
-          <div id="client-pane-b" class="client-canvas-card hidden">
-            <div class="client-canvas-header">
-              <div class="client-title">
-                <span class="client-dot dot-b"></span>
-                <strong>Client B</strong>
-                <span id="client-b-meta" class="mono-pill"></span>
-              </div>
-              <button id="focus-client-b-btn" class="mini-btn">Focus B</button>
-            </div>
-            <div class="canvas-scroll">
-              <canvas id="doc-canvas-b"></canvas>
-            </div>
-          </div>
-        </div>
+        <div id="editor-mount" class="editor-mount"></div>
       </section>
 
-      <aside class="inspector-pane">
-        <div class="card">
-          <div class="card-head-row">
-            <h2>L7 Dual-Client Network Flight Queue</h2>
-            <span id="convergence-pill" class="convergence-pill converged">CONVERGED</span>
+      <aside id="annotations-panel" class="side-panel hidden">
+        <div class="side-panel-header">
+          <h2>Annotations</h2>
+          <button id="btn-close-annotations" class="mini-btn">Close</button>
+        </div>
+        <div id="annotations-list" class="annotations-list"></div>
+      </aside>
+
+      <aside id="devtools-drawer" class="side-panel devtools-drawer hidden">
+        <div class="side-panel-header">
+          <h2>Inspector DevTools</h2>
+          <button id="btn-close-devtools" class="mini-btn">Close</button>
+        </div>
+
+        <div class="dt-card">
+          <div class="dt-card-head">
+            <h3>Sandbox Mode</h3>
+            <button id="btn-toggle-sandbox" class="mini-btn">Manual Flight-Queue</button>
           </div>
-          <div id="network-controls" class="network-controls"></div>
+          <div id="dt-sandbox-scenarios" class="dt-btn-row"></div>
+          <div id="dt-sandbox-controls" class="dt-btn-row"></div>
         </div>
 
-        <div class="card">
-          <h2>Header/Footer Subflow Session (OOXML linkToPrevious)</h2>
-          <div id="subflow-controls" class="subflow-controls"></div>
+        <div class="dt-card">
+          <h3>L6 Step Time-Travel</h3>
+          <div class="dt-timeline-row">
+            <button id="dt-tt-prev" class="mini-btn">◀</button>
+            <input id="dt-tt-slider" type="range" min="0" max="0" value="0" />
+            <button id="dt-tt-next" class="mini-btn">▶</button>
+            <button id="dt-tt-live" class="mini-btn hidden">Live</button>
+          </div>
+          <div id="dt-tt-readout" class="status-mono">Frame 0 / 0 (Live)</div>
         </div>
 
-        <div class="card">
-          <h2>L8 / L9 Dual-Tree &amp; Early-Exit Telemetry</h2>
-          <div id="telemetry-layout" class="kv-grid"></div>
-          <div id="page-reuse-pills" class="pill-row"></div>
+        <div class="dt-card">
+          <h3>Layout &amp; Page Reuse</h3>
+          <div id="dt-layout-telemetry" class="kv-grid"></div>
+          <div id="dt-page-pills" class="pill-row"></div>
         </div>
 
-        <div class="card">
-          <h2>L2 Selection Gate · L0 Annotations · L6/L7 Collab</h2>
-          <div id="telemetry-state" class="mono-block"></div>
+        <div class="dt-card">
+          <h3>Command State Snapshot</h3>
+          <div id="dt-commands" class="cmd-list"></div>
         </div>
 
-        <div class="card">
-          <h2>L3 → L9 CommandStateSnapshot (Display === Execute)</h2>
-          <div id="telemetry-commands" class="cmd-table-wrap"></div>
-        </div>
-
-        <div class="card">
-          <h2>L5 Hourglass Step &amp; StepMap Audit Stream</h2>
-          <div id="telemetry-traces" class="trace-list"></div>
+        <div class="dt-card">
+          <h3>Transaction StepMap Stream</h3>
+          <div id="dt-traces" class="trace-list"></div>
         </div>
       </aside>
     </main>

@@ -41,7 +41,13 @@ import {
   type SendableBatch,
   type WireStepEnvelope,
 } from "../l7-collab/index.ts";
-import { hitTestPagePoint, type LayoutSnapshot, layoutDocument } from "../l8-layout/index.ts";
+import {
+  DETERMINISTIC_TEXT_MEASURER,
+  hitTestPagePoint,
+  type LayoutSnapshot,
+  layoutDocument,
+  type TextMeasurer,
+} from "../l8-layout/index.ts";
 import {
   computePageViewPlacements,
   type PlacementStack,
@@ -80,6 +86,7 @@ export class DocumentEngineCoordinator {
   private history: HistoryState = createHistoryState();
   private collab: CollabClientState;
   private readonly focusOwner = new FocusOwnerStatechart();
+  private measurer: TextMeasurer;
   private layout: LayoutSnapshot;
   private viewPrefs: ViewPreferences = { hidePageWhitespace: false, pageGap: 24 };
   private placements: PlacementStack;
@@ -92,6 +99,7 @@ export class DocumentEngineCoordinator {
     initialDoc?: DocumentNode,
     initialAnnotations: AnnotationTable = [],
     clientId = "client_A",
+    measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
   ) {
     const doc =
       initialDoc ??
@@ -106,7 +114,42 @@ export class DocumentEngineCoordinator {
       selection,
     };
     this.collab = createCollabClientState(clientId, 0);
-    this.layout = layoutDocument(doc, null, null);
+    this.measurer = measurer;
+    this.layout = layoutDocument(doc, null, null, this.measurer);
+    this.placements = computePageViewPlacements(this.layout, this.viewPrefs);
+  }
+
+  public getTextMeasurer(): TextMeasurer {
+    return this.measurer;
+  }
+
+  public setTextMeasurer(measurer: TextMeasurer): void {
+    this.measurer = measurer;
+    this.layout = layoutDocument(this.state.doc, null, null, this.measurer);
+    this.placements = computePageViewPlacements(this.layout, this.viewPrefs);
+  }
+
+  /**
+   * Atomically replaces the active document, annotations, and synced collab base version
+   * (clearing stale L6 undo/redo stacks and recomputing full L8/L9 layout).
+   */
+  public loadDocumentState(
+    doc: DocumentNode,
+    annotations: AnnotationTable,
+    syncedCollabVersion = 0,
+  ): void {
+    const selection = commitSelectionWrite(doc, { kind: "text", anchor: 1, head: 1 }, "init");
+    this.state = {
+      revision: 0,
+      doc,
+      annotations,
+      selection,
+    };
+    this.history = createHistoryState();
+    this.collab = createCollabClientState(this.collab.clientId, syncedCollabVersion);
+    this.hasReceivedRemoteEdits = false;
+    this.ime = { active: false, preeditText: "" };
+    this.layout = layoutDocument(doc, null, null, this.measurer);
     this.placements = computePageViewPlacements(this.layout, this.viewPrefs);
   }
 
@@ -194,6 +237,7 @@ export class DocumentEngineCoordinator {
       pageCoord.pageIndex,
       pageCoord.pageLocalX,
       pageCoord.pageLocalY,
+      this.measurer,
     );
     const sel = commitSelectionWrite(
       this.state.doc,
@@ -386,7 +430,7 @@ export class DocumentEngineCoordinator {
   }
 
   private refreshLayout(mapping: Mapping): void {
-    this.layout = layoutDocument(this.state.doc, this.layout, mapping);
+    this.layout = layoutDocument(this.state.doc, this.layout, mapping, this.measurer);
     this.placements = computePageViewPlacements(this.layout, this.viewPrefs);
   }
 

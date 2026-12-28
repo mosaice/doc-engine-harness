@@ -1,4 +1,5 @@
-import type { HostTextMeasurer, ResolvedFontStyle } from "./types.ts";
+import type { ResolvedFontStyle, TextMeasurer } from "../src/l8-layout/index.ts";
+import { toCssFontString } from "../src/l8-layout/index.ts";
 
 export type MeasureTextBackend = (fontCss: string, text: string) => number;
 
@@ -16,7 +17,7 @@ export interface CanvasTextMeasurerOptions {
 const DEFAULT_MAX_CACHE_ENTRIES = 4096;
 
 export function formatCanonicalFontCss(style: ResolvedFontStyle): string {
-  return `${style.fontStyle} ${style.fontWeight} ${style.fontSizePx}px ${style.fontFamily}`;
+  return toCssFontString(style);
 }
 
 function fallbackDeterministicMeasure(fontCss: string, text: string): number {
@@ -70,7 +71,7 @@ function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: numbe
  * UTF-16 surrogate-pair safety (never splits surrogate pairs into U+FFFD),
  * monotonic non-decreasing prefix widths, and `document.fonts.ready` epoch invalidation.
  */
-export class CanvasTextMeasurer implements HostTextMeasurer {
+export class CanvasTextMeasurer implements TextMeasurer {
   private epoch = 1;
   private readonly backend: MeasureTextBackend;
   private readonly maxCacheEntries: number;

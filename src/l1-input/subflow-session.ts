@@ -48,7 +48,13 @@ import {
   type SectionHeaderFooterDef,
   type SubflowKind,
 } from "../l8-layout/header-footer.ts";
-import { type HitTestResult, type LayoutSnapshot, layoutDocument } from "../l8-layout/index.ts";
+import {
+  DETERMINISTIC_TEXT_MEASURER,
+  type HitTestResult,
+  type LayoutSnapshot,
+  layoutDocument,
+  type TextMeasurer,
+} from "../l8-layout/index.ts";
 
 export type SubflowSpecificDenialCode = keyof typeof headerFooterSpecJson.denialCodes;
 export type SubflowDenialCode = DenialCode | SubflowSpecificDenialCode;
@@ -200,17 +206,29 @@ export class HeaderFooterSubflowSessionManager {
   private hostLayout: LayoutSnapshot;
   private catalog: HeaderFooterCatalog;
   private readonly focusOwner: FocusOwnerStatechart;
+  private measurer: TextMeasurer;
   private activeSession: ActiveSubflowSession | null = null;
 
   public constructor(
     hostDoc: DocumentNode,
     initialCatalog: HeaderFooterCatalog = { sections: [{}] },
     focusOwner: FocusOwnerStatechart = new FocusOwnerStatechart(),
+    measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
   ) {
     this.hostDoc = hostDoc;
-    this.hostLayout = layoutDocument(hostDoc, null, null);
+    this.measurer = measurer;
+    this.hostLayout = layoutDocument(hostDoc, null, null, this.measurer);
     this.catalog = initialCatalog;
     this.focusOwner = focusOwner;
+  }
+
+  public getTextMeasurer(): TextMeasurer {
+    return this.measurer;
+  }
+
+  public setTextMeasurer(measurer: TextMeasurer): void {
+    this.measurer = measurer;
+    this.hostLayout = layoutDocument(this.hostDoc, null, null, this.measurer);
   }
 
   public getHostDocument(): DocumentNode {
@@ -235,7 +253,7 @@ export class HeaderFooterSubflowSessionManager {
 
   public setHostDocument(nextHostDoc: DocumentNode): void {
     this.hostDoc = nextHostDoc;
-    this.hostLayout = layoutDocument(nextHostDoc, this.hostLayout, null);
+    this.hostLayout = layoutDocument(nextHostDoc, this.hostLayout, null, this.measurer);
     if (this.activeSession) {
       const syncedDoc = syncHostGovernanceFlags(this.activeSession.state.doc, nextHostDoc);
       if (syncedDoc !== this.activeSession.state.doc) {
@@ -290,6 +308,7 @@ export class HeaderFooterSubflowSessionManager {
       resolvedHeader,
       resolvedFooter,
       this.hostLayout.pages.length,
+      this.measurer,
     );
   }
 
@@ -553,7 +572,7 @@ export class HeaderFooterSubflowSessionManager {
     if (!this.activeSession) return null;
     const bands = this.layoutPageBands(this.activeSession.pageIndex);
     const band = this.activeSession.kind === "header" ? bands.header : bands.footer;
-    const hit = hitTestHeaderFooterPoint(band, pageLocalX, pageLocalY);
+    const hit = hitTestHeaderFooterPoint(band, pageLocalX, pageLocalY, this.measurer);
     const sel = commitSelectionWrite(
       this.activeSession.state.doc,
       { kind: "text", anchor: hit.pos, head: hit.pos, affinity: hit.affinity },

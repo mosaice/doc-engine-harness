@@ -84,3 +84,8 @@ pnpm dev
 - **页眉页脚独立子流与 `linkToPrevious`**：`src/l8-layout/header-footer.ts` + `src/l1-input/subflow-session.ts`。
 - **65 页 167 浮动对象增量性能门禁**：`spec/performance-budgets.json` + `src/l8-layout/perf-harness.ts`（`PageBox ===` 99%+ 零重排复用、冷/增排版全量等价校验、`<1ms` 首页键入）。
 - **纯 L7 多端飞行队列沙盒 & 纯 L6 Step 时间旅行**：`src/l7-collab/network-sandbox.ts`（乱序投递、离线缓冲、OT 变基与选择性撤销）、`src/l6-history/time-travel.ts`（零整树克隆回放/回滚）。
+- **可插拔适配器与浏览器宿主 SDK（Operation 4）**：
+  - `src/adapters/codecs/`：`DocumentCodec` 契约、`CanonicalJsonCodec`（`.docjson`）、`MarkdownCodec`（`.md`）与 `HtmlClipboardCodec`。
+  - `src/adapters/transports/`：`BroadcastSequencerCore` 零后端多标签页 OT 定序与租约选举。
+  - `src/adapters/ooxml-dialect/`：从核心层剥离的 OOXML 兼容方言适配层。
+  - `host/`：`mountEditor`、`CanvasTextMeasurer`、`ImeClipboardBridge`、`PointerSelectionController` 及浏览器 `BroadcastChannel`/Web Locks 适配器。

@@ -90,7 +90,9 @@ function verifyDocsAndAgentsBudget(rootDir: string): void {
 }
 
 function checkCapabilityTests(changed: string[]): void {
-  const touchedCapability = changed.filter((f) => f.startsWith("src/") || f.startsWith("spec/"));
+  const touchedCapability = changed.filter(
+    (f) => f.startsWith("src/") || f.startsWith("spec/") || f.startsWith("host/"),
+  );
   const touchedTests = changed.filter((f) => f.startsWith("tests/"));
   if (touchedCapability.length > 0 && touchedTests.length === 0) {
     console.error(
@@ -147,6 +149,7 @@ function main(): void {
     "tests",
     "scripts",
     "workbench",
+    "host",
     "spec",
   ]);
   runStep("typecheck", "pnpm", ["exec", "tsc", "--noEmit"]);
@@ -156,6 +159,7 @@ function main(): void {
     "src",
     "scripts",
     "workbench",
+    "host",
     "--config",
     ".dependency-cruiser.cjs",
   ]);
