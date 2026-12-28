@@ -10,7 +10,7 @@ const DEPCRUISE_BIN = path.join(REPO_ROOT, "node_modules/.bin/depcruise");
 
 function copyProjectSnapshotToTemp(): string {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-mut-"));
-  const dirs = ["src", "spec", "scripts"];
+  const dirs = ["src", "host", "workbench", "spec", "scripts"];
   for (const dir of dirs) {
     fs.cpSync(path.join(REPO_ROOT, dir), path.join(tmpDir, dir), { recursive: true });
   }
@@ -41,7 +41,7 @@ function runDepcruise(tmpDir: string): { status: number; output: string } {
   try {
     const stdout = execFileSync(
       DEPCRUISE_BIN,
-      ["src", "--config", ".dependency-cruiser.cjs", "--output-type", "err"],
+      ["src", "host", "--config", ".dependency-cruiser.cjs", "--output-type", "err"],
       {
         cwd: tmpDir,
         encoding: "utf8",
@@ -200,6 +200,77 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
           v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR" && v.file === "src/l3-commands/commands.ts",
       );
       expect(violations.length).toBe(3);
+    });
+  });
+
+  it("10. catches no-kernel-to-adapters when l8-layout imports src/adapters", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "src/l8-layout/index.ts",
+        'import { CanonicalJsonCodec } from "../adapters/index.ts";\nexport const _mutAdapter = CanonicalJsonCodec;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("no-kernel-to-adapters");
+    });
+  });
+
+  it("11. catches no-src-to-outer-harness when src/ imports host/", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "src/l1-input/index.ts",
+        'import { CanvasTextMeasurer } from "../../host/index.ts";\nexport const _mutHost = CanvasTextMeasurer;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("no-src-to-outer-harness");
+    });
+  });
+
+  it("12. catches host-sdk-isolation when host/ imports workbench/", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "host/index.ts",
+        'import { buildTemplatePreset } from "../workbench/templates.ts";\nexport const _mutWb = buildTemplatePreset;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("host-sdk-isolation");
+    });
+  });
+
+  it("13. catches G-L0-L8-PLATFORM-PURITY when src/adapters uses DOM globals", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "src/adapters/codecs/canonical-json-codec.ts",
+        "export const _mutDom = () => document.createElement('div');",
+      );
+      const violations = runArchAstGuard(tmpDir).filter(
+        (v) =>
+          v.rule === "G-L0-L8-PLATFORM-PURITY" &&
+          v.file === "src/adapters/codecs/canonical-json-codec.ts",
+      );
+      expect(violations.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it("14. catches G-SOLE-WP-ANCHOR-CONSTRUCTOR when <wp:anchor appears in src/l1-input", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "src/l1-input/clipboard-staging.ts",
+        'export const _mutWp = "<wp:anchor distT=\\"0\\"></wp:anchor>";',
+      );
+      const violations = runArchAstGuard(tmpDir).filter(
+        (v) =>
+          v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR" &&
+          v.file === "src/l1-input/clipboard-staging.ts",
+      );
+      expect(violations.length).toBe(1);
     });
   });
 });

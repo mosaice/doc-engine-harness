@@ -16,15 +16,27 @@ import {
 import {
   createDocument,
   createParagraph,
+  createTable,
+  createTableCell,
+  createTableRow,
   createText,
   type DocumentNode,
+  extractPlainText,
+  validateDocumentInvariants,
 } from "../../src/l0-model/index.ts";
 import {
   DocumentEngineCoordinator,
+  executeInboundPastePipeline,
   HeaderFooterSubflowSessionManager,
   stepFormatPainterStatechart,
 } from "../../src/l1-input/index.ts";
-import { resolveTextUnitRange, stepVerticalCaret } from "../../src/l8-layout/index.ts";
+import { CollabNetworkSandbox } from "../../src/l7-collab/index.ts";
+import {
+  layoutDocument,
+  resolveTextUnitRange,
+  stepVerticalCaret,
+} from "../../src/l8-layout/index.ts";
+import { buildTemplatePreset, TEMPLATE_PRESETS } from "../../workbench/templates.ts";
 
 class InMemoryBusHub {
   private readonly listeners = new Set<(msg: BroadcastWireMessage) => void>();
@@ -328,5 +340,197 @@ describe("Op4 Runnable Presentation Editor E2E Integration", () => {
     controller.handleMouseDown({ x: 100, y: 12, detail: 2, shiftKey: false });
     expect(switchedTo).toBe("header");
     expect(activeZone).toBe("header");
+  });
+
+  it("HT-5: CollabNetworkSandbox converges across multi-packet undrained-downlink mark shifts", () => {
+    const baseDoc = createDocument([createParagraph([createText("abcdefghij")])]);
+    const sandbox = new CollabNetworkSandbox({ doc: baseDoc, annotations: [] }, ["A", "B"]);
+
+    // Peer B inserts at start so Peer A's queued packets must rebase across remote shifts
+    sandbox.applyLocalSteps("B", [{ kind: "mark", op: "add", from: 1, to: 5, mark: "bold" }]);
+    sandbox.deliverOutboundPacketToServer("B");
+
+    // Peer A stages TWO packets before draining downlink from B
+    sandbox.applyLocalSteps("A", [{ kind: "mark", op: "add", from: 2, to: 6, mark: "italic" }]);
+    sandbox.deliverOutboundPacketToServer("A");
+
+    sandbox.applyLocalSteps("A", [{ kind: "mark", op: "add", from: 4, to: 9, mark: "underline" }]);
+    sandbox.deliverOutboundPacketToServer("A");
+
+    sandbox.flushAllQueuesToQuiescence();
+    const conv = sandbox.inspectConvergence();
+    expect(conv.allOnlineConverged).toBe(true);
+    expect(extractPlainText(sandbox.getPeer("A").doc)).toBe(
+      extractPlainText(sandbox.getPeer("B").doc),
+    );
+  });
+
+  it("HT-1: term-0 joiner receives SNAPSHOT (with subflows) from LIVE leader without blackholing", () => {
+    const hub = new InMemoryBusHub();
+    const leases = new InMemoryLeasePool();
+    const doc = createDocument([createParagraph([createText("Leader Doc")])]);
+    const subflows = {
+      sections: [
+        { slots: { "header:default": createDocument([createParagraph([createText("H1")])]) } },
+      ],
+    };
+
+    const leader = new BroadcastSequencerCore({
+      clientId: "leader",
+      initialState: { doc, annotations: [] },
+      initialSubflows: subflows,
+      bus: hub.createEndpoint(),
+      lease: leases.createProvider(),
+    });
+    leader.campaignForLeader();
+    expect(leader.getIsLeader()).toBe(true);
+
+    let hydratedSubflows: unknown = null;
+    const joiner = new BroadcastSequencerCore({
+      clientId: "joiner",
+      initialState: { doc: createDocument([createParagraph([createText("")])]), annotations: [] },
+      bus: hub.createEndpoint(),
+      lease: leases.createProvider(),
+      lateJoin: true,
+      onSnapshotHydrated: (bundle) => {
+        hydratedSubflows = bundle.subflows;
+      },
+    });
+    joiner.requestJoin();
+
+    expect(extractPlainText(joiner.getState().doc)).toBe("Leader Doc");
+    expect(hydratedSubflows).toEqual(subflows);
+
+    leader.dispose();
+    joiner.dispose();
+  });
+
+  it("HT-2 & FX-2: rich CanonicalJsonCodec paste preserves bold/heading and HTML div splits blocks", () => {
+    const baseEngine = new DocumentEngineCoordinator(
+      createDocument([createParagraph([createText("Start ")])]),
+    );
+    const richDoc = createDocument([
+      createParagraph([createText("BoldTitle", ["bold"])], { outlineLevel: 1 }),
+    ]);
+    const privateJson = CanonicalJsonCodec.serialize({ doc: richDoc, annotations: [] });
+
+    baseEngine.setSelection({ kind: "text", anchor: 7, head: 7 });
+    const outcome = executeInboundPastePipeline(baseEngine.getState(), { privateJson });
+    expect(outcome.status).toBe("committed");
+    if (outcome.status === "committed") {
+      expect(outcome.usedCarrier).toBe("private_json");
+      const firstPara = outcome.transaction.after.doc.children[0];
+      expect(firstPara?.kind).toBe("paragraph");
+      if (firstPara?.kind === "paragraph") {
+        const hasBold = firstPara.children.some(
+          (c) => c.kind === "text" && c.text.includes("BoldTitle") && c.marks.includes("bold"),
+        );
+        expect(hasBold).toBe(true);
+      }
+    }
+
+    const divBlocks = parseHtmlFragmentToBlocks("<div>Line 1</div><div>Line 2</div>");
+    expect(divBlocks.length).toBe(2);
+  });
+
+  it("HT-4 & FX-5: all 4 template presets pass CanonicalJsonCodec.serialize & loadHostState closes active subflow", () => {
+    for (const preset of TEMPLATE_PRESETS) {
+      const built = buildTemplatePreset(preset.id);
+      const issues = validateDocumentInvariants(built.doc, built.annotations);
+      expect(issues).toEqual([]);
+      const serialized = CanonicalJsonCodec.serialize({
+        doc: built.doc,
+        annotations: built.annotations,
+        subflows: built.subflows,
+      });
+      const roundTripped = CanonicalJsonCodec.deserialize(serialized);
+      expect(roundTripped.doc.children.length).toBe(built.doc.children.length);
+    }
+
+    const mgr = new HeaderFooterSubflowSessionManager(
+      createDocument([createParagraph([createText("Body")])]),
+    );
+    const opened = mgr.openSubflowSession(0, "header");
+    expect(opened.opened).toBe(true);
+    const nextDoc = createDocument([createParagraph([createText("New Body")])]);
+    const nextCatalog = {
+      sections: [
+        {
+          slots: {
+            "header:default": createDocument([createParagraph([createText("New Header")])]),
+          },
+        },
+      ],
+    };
+    mgr.loadHostState(nextDoc, nextCatalog);
+    expect(mgr.getActiveSession()).toBeNull();
+    expect(mgr.getCatalog()).toEqual(nextCatalog);
+  });
+
+  it("HT-7 & HT-8: bullet list renders '•', ordered renders '1.', table cells preserve align/outlineLevel/BiDi, comment on CellSelection succeeds", () => {
+    const doc = createDocument([
+      createParagraph([createText("Bullet item")], { listNumId: 1 }),
+      createParagraph([createText("Number item")], { listNumId: 2 }),
+      createTable([
+        createTableRow([
+          createTableCell([
+            createParagraph([createText("Centered", ["bold"])], {
+              outlineLevel: 2,
+              align: "center",
+            }),
+          ]),
+          createTableCell([createParagraph([createText("مرحبا")])]),
+        ]),
+      ]),
+    ]);
+    const layout = layoutDocument(doc, null, null);
+    const markers = layout.pages[0]!.lines.map((l) => l.listMarkerText).filter(
+      (m): m is string => m !== undefined,
+    );
+    expect(markers).toEqual(["•", "1."]);
+
+    const centeredLine = layout.pages[0]!.lines.find((l) => l.outlineLevel === 2);
+    expect(centeredLine?.align).toBe("center");
+    const rtlLine = layout.pages[0]!.lines.find((l) =>
+      l.fragments.some((f) => (f.bidiLevel ?? 0) > 0),
+    );
+    expect(rtlLine).toBeDefined();
+
+    // Comment on CellSelection anchors comment_ref inside valid paragraph
+    const engine = new DocumentEngineCoordinator(doc);
+    const tablePos = doc.children[0]!.kind === "paragraph" ? 13 + 13 : 0;
+    const cellPos = tablePos + 2;
+    engine.setSelection({
+      kind: "cell",
+      tablePos,
+      anchorCellPos: cellPos,
+      headCellPos: cellPos,
+    });
+    const res = engine.dispatchCommand("add_annotation", {
+      annotationKind: "comment",
+      text: "Cell comment",
+    });
+    expect(res.status).toBe("executed");
+    expect(engine.getState().annotations.length).toBe(1);
+  });
+
+  it("HT-9: MarkdownCodec round-trips literal '*' and leading '2026. ' without corruption", () => {
+    const doc = createDocument([
+      createParagraph([createText("2 * 3 * 4 = 24")]),
+      createParagraph([createText("2026. Year in Review")]),
+    ]);
+    const md = MarkdownCodec.serialize({ doc, annotations: [] });
+    const decoded = MarkdownCodec.deserialize(md);
+    expect(decoded.doc.children.length).toBe(2);
+    const p1 = decoded.doc.children[0]!;
+    const p2 = decoded.doc.children[1]!;
+    expect(p1.kind === "paragraph" && p1.children[0]?.kind === "text" && p1.children[0].text).toBe(
+      "2 * 3 * 4 = 24",
+    );
+    expect(p2.kind === "paragraph").toBe(true);
+    if (p2.kind === "paragraph") {
+      expect(p2.attrs.listNumId).toBeUndefined();
+      expect(p2.children[0]?.kind === "text" && p2.children[0].text).toBe("2026. Year in Review");
+    }
   });
 });

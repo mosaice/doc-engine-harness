@@ -33,7 +33,7 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | Dual-tree `BreakToken` pagination, early-exit `===`, field `hitTest` | `src/l8-layout/` |
 | `PageViewPlacement` whitespace crop, `paintFormOf`, read-only toolbar VM | `src/l9-view/` |
 | Pointer/IME/Clipboard staging pipeline & Format-Painter statechart | `src/l1-input/` |
-| OOXML `wp:anchor` & legacy VML/watermark anti-corruption | `spec/ooxml-vml-anticorruption.json` -> `src/l1-input/ooxml-vml-anticorruption.ts` |
+| OOXML `wp:anchor` & legacy VML/watermark anti-corruption | `spec/ooxml-vml-anticorruption.json` -> `src/adapters/ooxml-dialect/ooxml-vml-anticorruption.ts` |
 | 6-category cross-doc dependency reconciliation | `spec/dependency-reconciliation.json` -> `src/l1-input/dependency-reconciliation.ts` |
 | UAX #9 BiDi classification, visual reordering & split-caret affinity | `spec/bidi-direction.json` -> `src/l8-layout/bidi.ts` |
 | Cross-page `rowSpan`/`colSpan` 2D table grid solver & paginator | `src/l8-layout/table-grid.ts` (shared primitives in `src/l8-layout/primitives.ts`) |

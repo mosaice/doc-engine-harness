@@ -98,6 +98,15 @@ export function computePageViewPlacements(
   };
 }
 
+/** Shared pure L9 helper computing a page's horizontal left origin inside the centered canvas stack. */
+export function computePageLeft(
+  stack: PlacementStack,
+  pageWidth: number,
+  horizontalPad = 24,
+): number {
+  return horizontalPad + (stack.totalCanvasWidth - horizontalPad * 2 - pageWidth) / 2;
+}
+
 export interface ScreenCaretOverlay {
   readonly screenX: number;
   readonly screenY: number;
@@ -120,8 +129,7 @@ export function paintFormOfCaret(
 ): ScreenCaretOverlay {
   const local = queryCaretGeometry(layout, modelPos, affinity, measurer);
   const placement = stack.placements[local.pageIndex] ?? stack.placements[0]!;
-  const pageLeft =
-    horizontalPad + (stack.totalCanvasWidth - horizontalPad * 2 - placement.page.pageWidth) / 2;
+  const pageLeft = computePageLeft(stack, placement.page.pageWidth, horizontalPad);
   const clampedLocalY = Math.max(
     placement.canonicalVisibleBounds.cropTop,
     Math.min(placement.canonicalVisibleBounds.cropBottom - local.height, local.y),
@@ -170,8 +178,7 @@ export function paintFormOfSelectionRects(
     const visBottom = Math.min(cropBottom, rect.y + rect.height);
     if (visBottom <= visTop) continue;
 
-    const pageLeft =
-      horizontalPad + (stack.totalCanvasWidth - horizontalPad * 2 - placement.page.pageWidth) / 2;
+    const pageLeft = computePageLeft(stack, placement.page.pageWidth, horizontalPad);
     out.push({
       pageIndex: rect.pageIndex,
       screenX: pageLeft + rect.x,
@@ -197,8 +204,7 @@ export function screenPointToPageLocal(
       chosen = pl;
     }
   }
-  const pageLeft =
-    horizontalPad + (stack.totalCanvasWidth - horizontalPad * 2 - chosen.page.pageWidth) / 2;
+  const pageLeft = computePageLeft(stack, chosen.page.pageWidth, horizontalPad);
   const pageLocalX = screenX - pageLeft;
   const offsetInsideVisible = Math.max(
     0,

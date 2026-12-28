@@ -174,8 +174,8 @@ function buildValidStepForDoc(state: KernelDocState, op: SyntheticOp): Step | nu
 }
 
 describe("Property-DST: L6 Time-Travel & L7 CollabNetworkSandbox", () => {
-  it("Property (a): random walk of 20 scrubToFrame(k) jumps restores bit-exact {doc, annotations, selectionComparisonKey} for any 1..25 recorded transactions", () => {
-    fc.assert(
+  it("Property (a): random walk of 20 scrubToFrame(k) jumps restores bit-exact {doc, annotations, selectionComparisonKey} for any 1..25 recorded transactions", async () => {
+    await fc.assert(
       fc.property(
         fc.array(syntheticOpArb, { minLength: 1, maxLength: 25 }),
         fc.array(fc.integer({ min: 0, max: 1000 }), { minLength: 20, maxLength: 20 }),
@@ -284,7 +284,7 @@ describe("Property-DST: L6 Time-Travel & L7 CollabNetworkSandbox", () => {
     );
   });
 
-  it("Property (b): random permutations of outbound/inbound packet deliveries + offline toggles always converge 100% with 0 invariant issues", () => {
+  it("Property (b): random permutations of outbound/inbound packet deliveries + offline toggles always converge 100% with 0 invariant issues", async () => {
     type NetworkEvent =
       | { readonly kind: "edit"; readonly peerIdx: number; readonly op: SyntheticOp }
       | { readonly kind: "deliver_outbound"; readonly queueIdx: number }
@@ -325,7 +325,7 @@ describe("Property-DST: L6 Time-Travel & L7 CollabNetworkSandbox", () => {
       },
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(
           ["client_A", "client_B"] as const,

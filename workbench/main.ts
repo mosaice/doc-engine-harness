@@ -11,8 +11,15 @@ import {
   type BroadcastMessageBus as SequencerBus,
   type LeaderLeaseProvider as SequencerLease,
 } from "../src/adapters/transports/index.ts";
+import { extractPlainText } from "../src/l0-model/index.ts";
 import type { CommandId, CommandParams } from "../src/l3-commands/index.ts";
-import type { HeaderFooterSlotKey } from "../src/l8-layout/index.ts";
+import {
+  createTimeTravelLog,
+  recordTimeTravelTransaction,
+  scrubToFrame,
+  type TransactionTimeTravelLog,
+} from "../src/l6-history/index.ts";
+import { type HeaderFooterSlotKey, queryCaretGeometry } from "../src/l8-layout/index.ts";
 import { buildTemplatePreset, TEMPLATE_PRESETS, type TemplateId } from "./templates.ts";
 import { WorkbenchController } from "./workbench-controller.ts";
 
@@ -175,6 +182,21 @@ const dtPagePills = byId<HTMLElement>("dt-page-pills");
 const dtCommands = byId<HTMLElement>("dt-commands");
 const dtTraces = byId<HTMLElement>("dt-traces");
 
+// Live Dual-Client Sandbox preview container (shown when Sandbox: Dual A|B is active)
+const sandboxPreview = document.createElement("div");
+sandboxPreview.className = "hidden";
+sandboxPreview.style.cssText =
+  "display:flex;gap:12px;padding:12px;width:100%;max-width:1100px;justify-content:center;";
+const sandboxCardA = document.createElement("div");
+sandboxCardA.style.cssText =
+  "flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px;font-size:12px;";
+const sandboxCardB = document.createElement("div");
+sandboxCardB.style.cssText =
+  "flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px;font-size:12px;";
+sandboxPreview.appendChild(sandboxCardA);
+sandboxPreview.appendChild(sandboxCardB);
+editorMount.parentElement?.appendChild(sandboxPreview);
+
 // ---------------------------------------------------------------------------
 // Draft Persistence + Initial Preset
 // ---------------------------------------------------------------------------
@@ -208,11 +230,12 @@ function showToast(msg: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// Mount Primary Editor + Optional Multi-Tab Live Sync
+// Mount Primary Editor + Live Time-Travel Log + Multi-Tab Live Sync
 // ---------------------------------------------------------------------------
 const tabClientId = `tab_${Math.random().toString(36).slice(2, 8)}`;
 let hideWhitespace = false;
 let pendingAnnotationKind: "comment" | "bookmark" | null = null;
+let sandboxModeActive = false;
 
 let syncActive = false;
 let sequencer: BroadcastSequencerCore | null = null;
@@ -220,7 +243,7 @@ let busAdapter: ReturnType<typeof createSequencerBusAdapter> | null = null;
 let leaseAdapter: ReturnType<typeof createSyncLeaseAdapter> | null = null;
 let unsubSequencerCommit: (() => void) | null = null;
 let unsubSequencerSnap: (() => void) | null = null;
-let lastFlushedCollabVersion = -1;
+let unsubSequencerReady: (() => void) | null = null;
 
 const sandboxController = new WorkbenchController();
 
@@ -234,17 +257,83 @@ const editor = mountEditor(editorMount, {
   },
 });
 
+let timeTravelLog: TransactionTimeTravelLog = createTimeTravelLog(
+  {
+    doc: editor.getEngine().getState().doc,
+    annotations: editor.getEngine().getState().annotations,
+  },
+  editor.getEngine().getState().selection,
+);
+let lastRecordedRevision = editor.getEngine().getState().revision;
+let isTimeTraveling = false;
+let scrubIndex = 0;
+
+function resetTimeTravelFromEditor(): void {
+  const st = editor.getEngine().getState();
+  timeTravelLog = createTimeTravelLog({ doc: st.doc, annotations: st.annotations }, st.selection);
+  lastRecordedRevision = st.revision;
+  isTimeTraveling = false;
+  scrubIndex = 0;
+}
+
+function recordTimeTravelIfAdvanced(): void {
+  if (isTimeTraveling) return;
+  const st = editor.getEngine().getState();
+  if (st.revision === lastRecordedRevision) return;
+  lastRecordedRevision = st.revision;
+  const latestTrace = editor.getEngine().getTraces()[0];
+  timeTravelLog = recordTimeTravelTransaction(timeTravelLog, {
+    beforeState: { doc: st.doc, annotations: st.annotations },
+    label: latestTrace?.label ?? "edit",
+    source:
+      latestTrace?.source === "undo" ||
+      latestTrace?.source === "redo" ||
+      latestTrace?.source === "remote_ot"
+        ? latestTrace.source
+        : "command",
+    beforeSelection: st.selection,
+    afterSelection: st.selection,
+    steps: [],
+  });
+  scrubIndex = timeTravelLog.frames.length;
+}
+
+function scrubEditorToFrame(targetIndex: number): void {
+  const maxIdx = timeTravelLog.frames.length;
+  const clamped = Math.max(0, Math.min(maxIdx, Math.floor(targetIndex)));
+  scrubIndex = clamped;
+  isTimeTraveling = clamped < maxIdx;
+  const scrubbed = scrubToFrame(timeTravelLog, clamped);
+  editor.getEngine().loadDocumentState(scrubbed.snapshot.doc, scrubbed.snapshot.annotations, 0);
+  editor.getSubflowManager().setHostDocument(scrubbed.snapshot.doc);
+  editor.render();
+  if (isTimeTraveling) {
+    showToast(`Time-Travel Frame ${clamped}/${maxIdx} (Read-Only)`);
+  }
+  refreshUI();
+}
+
+function resumeLiveEditor(): void {
+  if (!isTimeTraveling) return;
+  scrubEditorToFrame(timeTravelLog.frames.length);
+  lastRecordedRevision = editor.getEngine().getState().revision;
+  showToast("Resumed Live Editor");
+}
+
 function persistDraftIfAllowed(): void {
+  if (isTimeTraveling) return;
   if (syncActive && sequencer && !sequencer.getIsLeader()) {
     return;
   }
   try {
     const engine = editor.getEngine();
     const state = engine.getState();
+    const subflows = editor.getSubflowManager().getCatalog();
+    sequencer?.setSubflows(subflows);
     const json = CanonicalJsonCodec.serialize({
       doc: state.doc,
       annotations: state.annotations,
-      subflows: editor.getSubflowManager().getCatalog(),
+      subflows,
     });
     draftAdapter.set(DRAFT_STORAGE_KEY, json);
   } catch {
@@ -263,12 +352,12 @@ function updateSyncPill(): void {
   syncStatusPill.textContent = `Multi-Tab Sync: LIVE (${role} · Term #${sequencer.getTerm()} · v${sequencer.getVersion()})`;
 }
 
-function flushLocalBatchToSequencer(): void {
-  if (!syncActive || !sequencer) return;
+function drainLocalBatchesToSequencer(): void {
+  if (!syncActive || !sequencer || isTimeTraveling) return;
   const engine = editor.getEngine();
   const batch = engine.flushSendableCollabBatch();
-  if (batch && batch.steps.length > 0 && batch.baseVersion !== lastFlushedCollabVersion) {
-    lastFlushedCollabVersion = batch.baseVersion;
+  if (batch && batch.steps.length > 0) {
+    sequencer.setSubflows(editor.getSubflowManager().getCatalog());
     sequencer.sendSteps(batch);
   }
   updateSyncPill();
@@ -280,6 +369,8 @@ function stopLiveSync(): void {
   unsubSequencerCommit = null;
   unsubSequencerSnap?.();
   unsubSequencerSnap = null;
+  unsubSequencerReady?.();
+  unsubSequencerReady = null;
   sequencer?.dispose();
   sequencer = null;
   busAdapter?.close();
@@ -293,12 +384,14 @@ function startLiveSync(): void {
   stopLiveSync();
   const engine = editor.getEngine();
   const state = engine.getState();
+  const subflows = editor.getSubflowManager().getCatalog();
   busAdapter = createSequencerBusAdapter(BROADCAST_CHANNEL_NAME);
   leaseAdapter = createSyncLeaseAdapter(LEADER_LOCK_NAME);
 
   sequencer = new BroadcastSequencerCore({
     clientId: tabClientId,
     initialState: { doc: state.doc, annotations: state.annotations },
+    initialSubflows: subflows,
     initialVersion: engine.getCollabState().version,
     bus: busAdapter.bus,
     lease: leaseAdapter.lease,
@@ -310,38 +403,54 @@ function startLiveSync(): void {
         // Ignore storage errors
       }
     },
-    onSnapshotHydrated: (bundle, committedVersion) => {
-      engine.loadDocumentState(bundle.doc, bundle.annotations, committedVersion);
-      editor.getSubflowManager().setHostDocument(bundle.doc);
-      editor.render();
-      refreshUI();
-      showToast(`Synced live document snapshot (v${committedVersion})`);
-    },
   });
 
   unsubSequencerCommit = sequencer.onCommit((envelopes) => {
-    if (envelopes.length === 0) return;
-    engine.receiveRemoteCollabSteps(envelopes);
-    editor.getSubflowManager().setHostDocument(engine.getState().doc);
-    editor.render();
+    if (envelopes.length > 0) {
+      engine.receiveRemoteCollabSteps(envelopes);
+      editor.getSubflowManager().setHostDocument(engine.getState().doc);
+      recordTimeTravelIfAdvanced();
+      editor.render();
+    }
+    // Re-drain any steps typed while previous batch was in flight!
+    drainLocalBatchesToSequencer();
     refreshUI();
   });
 
+  // Single authoritative SNAPSHOT hydration path (no double-hydration!)
   unsubSequencerSnap = sequencer.onSnapshot((bundle, version) => {
-    engine.loadDocumentState(bundle.doc, bundle.annotations, version);
-    editor.getSubflowManager().setHostDocument(bundle.doc);
-    editor.render();
+    editor.loadDocument(bundle, version);
+    resetTimeTravelFromEditor();
     refreshUI();
+    showToast(`Synced live document snapshot (v${version})`);
+  });
+
+  unsubSequencerReady = sequencer.onLeaderReady(() => {
+    drainLocalBatchesToSequencer();
+    updateSyncPill();
   });
 
   syncActive = true;
+  // Eagerly campaign for leader; if queued behind another tab's async lock, join immediately to hydrate SNAPSHOT + term.
+  const acquiredImmediately = sequencer.campaignForLeader();
+  if (!acquiredImmediately) {
+    sequencer.requestJoin();
+  }
   updateSyncPill();
 }
 
 function handleEditorStateChanged(): void {
-  flushLocalBatchToSequencer();
+  recordTimeTravelIfAdvanced();
+  drainLocalBatchesToSequencer();
   persistDraftIfAllowed();
   refreshUI();
+}
+
+function getCaretPageIndex(): number {
+  const engine = editor.getEngine();
+  const sel = engine.getState().selection;
+  const geom = queryCaretGeometry(engine.getLayout(), sel.head, sel.affinity, editor.getMeasurer());
+  return geom.pageIndex;
 }
 
 // ---------------------------------------------------------------------------
@@ -349,6 +458,7 @@ function handleEditorStateChanged(): void {
 // ---------------------------------------------------------------------------
 interface ToolbarDef {
   readonly label: string;
+  readonly commandId?: CommandId;
   readonly onClick: () => void;
   readonly onDblClick?: () => void;
   readonly isActive?: () => boolean;
@@ -378,6 +488,10 @@ function makeButton(def: ToolbarDef): HTMLButtonElement {
 }
 
 function runCmd(id: CommandId, params?: CommandParams): void {
+  if (isTimeTraveling) {
+    showToast("Resume Live to edit document.");
+    return;
+  }
   const res = editor.dispatch(id, params);
   if (res.status === "denied") {
     showToast(res.messageZh);
@@ -388,84 +502,128 @@ const toolbarDefs: readonly ToolbarDef[] = [
   {
     label: "Undo",
     onClick: () => {
-      const sub = editor.getSubflowManager();
-      if (sub.getActiveSession()) sub.undoSubflow();
-      else editor.getEngine().undo();
-      editor.render();
-      handleEditorStateChanged();
+      if (isTimeTraveling) return;
+      editor.undo();
     },
+    isDisabled: () => isTimeTraveling,
   },
   {
     label: "Redo",
     onClick: () => {
-      const sub = editor.getSubflowManager();
-      if (sub.getActiveSession()) sub.redoSubflow();
-      else editor.getEngine().redo();
-      editor.render();
-      handleEditorStateChanged();
+      if (isTimeTraveling) return;
+      editor.redo();
     },
+    isDisabled: () => isTimeTraveling,
   },
   {
     label: "Format Painter",
-    onClick: () => {
-      editor.clickFormatPainter();
-    },
-    onDblClick: () => {
-      editor.doubleClickFormatPainter();
-    },
+    onClick: () => editor.clickFormatPainter(),
+    onDblClick: () => editor.doubleClickFormatPainter(),
     isActive: () => editor.getFormatPainterMode() !== "inactive",
+    isDisabled: () => isTimeTraveling,
     sepAfter: true,
   },
-  { label: "Bold", onClick: () => runCmd("toggle_bold") },
-  { label: "Italic", onClick: () => runCmd("toggle_italic") },
-  { label: "Underline", onClick: () => runCmd("toggle_underline"), sepAfter: true },
+  { label: "Bold", commandId: "toggle_bold", onClick: () => runCmd("toggle_bold") },
+  { label: "Italic", commandId: "toggle_italic", onClick: () => runCmd("toggle_italic") },
+  {
+    label: "Underline",
+    commandId: "toggle_underline",
+    onClick: () => runCmd("toggle_underline"),
+    sepAfter: true,
+  },
   {
     label: "Body",
+    commandId: "set_heading_level",
     onClick: () => runCmd("set_heading_level", { level: 0 }),
   },
   {
     label: "H1",
+    commandId: "set_heading_level",
     onClick: () => runCmd("set_heading_level", { level: 1 }),
   },
   {
     label: "H2",
+    commandId: "set_heading_level",
     onClick: () => runCmd("set_heading_level", { level: 2 }),
     sepAfter: true,
   },
-  { label: "Align L", onClick: () => runCmd("set_paragraph_align", { align: "left" }) },
-  { label: "Align C", onClick: () => runCmd("set_paragraph_align", { align: "center" }) },
+  {
+    label: "Align L",
+    commandId: "set_paragraph_align",
+    onClick: () => runCmd("set_paragraph_align", { align: "left" }),
+  },
+  {
+    label: "Align C",
+    commandId: "set_paragraph_align",
+    onClick: () => runCmd("set_paragraph_align", { align: "center" }),
+  },
   {
     label: "Align R",
+    commandId: "set_paragraph_align",
     onClick: () => runCmd("set_paragraph_align", { align: "right" }),
     sepAfter: true,
   },
-  { label: "• List", onClick: () => runCmd("toggle_list", { listNumId: 1 }) },
-  { label: "1. List", onClick: () => runCmd("toggle_list", { listNumId: 2 }), sepAfter: true },
-  { label: "+ Table", onClick: () => runCmd("insert_table") },
-  { label: "+ Row", onClick: () => runCmd("insert_table_row") },
-  { label: "- Row", onClick: () => runCmd("delete_table_row") },
-  { label: "Clear Cells", onClick: () => runCmd("clear_table_cells"), sepAfter: true },
-  { label: "+ Float Box", onClick: () => runCmd("insert_floating_box") },
-  { label: "+ Partition Break", onClick: () => runCmd("insert_section_break") },
+  {
+    label: "• List",
+    commandId: "toggle_list",
+    onClick: () => runCmd("toggle_list", { listNumId: 1 }),
+  },
+  {
+    label: "1. List",
+    commandId: "toggle_list",
+    onClick: () => runCmd("toggle_list", { listNumId: 2 }),
+    sepAfter: true,
+  },
+  { label: "+ Table", commandId: "insert_table", onClick: () => runCmd("insert_table") },
+  {
+    label: "+ Row",
+    commandId: "insert_table_row",
+    onClick: () => runCmd("insert_table_row"),
+  },
+  {
+    label: "- Row",
+    commandId: "delete_table_row",
+    onClick: () => runCmd("delete_table_row"),
+  },
+  {
+    label: "Clear Cells",
+    commandId: "clear_table_cells",
+    onClick: () => runCmd("clear_table_cells"),
+    sepAfter: true,
+  },
+  {
+    label: "+ Float Box",
+    commandId: "insert_floating_box",
+    onClick: () => runCmd("insert_floating_box"),
+  },
+  {
+    label: "+ Partition Break",
+    commandId: "insert_section_break",
+    onClick: () => runCmd("insert_section_break"),
+  },
   {
     label: "Portrait/Landscape",
-    onClick: () => {
-      runCmd("set_section_orientation");
-    },
+    commandId: "set_section_orientation",
+    onClick: () => runCmd("set_section_orientation"),
   },
-  { label: "+ {PAGE}", onClick: () => runCmd("insert_page_number") },
+  {
+    label: "+ {PAGE}",
+    commandId: "insert_page_number",
+    onClick: () => runCmd("insert_page_number"),
+  },
   {
     label: "+ {TOTAL}",
+    commandId: "insert_num_pages",
     onClick: () => runCmd("insert_num_pages"),
     sepAfter: true,
   },
   {
     label: "Edit Header",
     onClick: () => {
-      const sub = editor.getSubflowManager();
-      const opened = sub.openSubflowSession(0, "header");
+      const opened = editor.getSubflowManager().openSubflowSession(getCaretPageIndex(), "header");
       if (opened.opened) {
         editor.render();
+        editor.focus();
       }
     },
     isActive: () => editor.getActiveZone() === "header",
@@ -473,10 +631,10 @@ const toolbarDefs: readonly ToolbarDef[] = [
   {
     label: "Edit Footer",
     onClick: () => {
-      const sub = editor.getSubflowManager();
-      const opened = sub.openSubflowSession(0, "footer");
+      const opened = editor.getSubflowManager().openSubflowSession(getCaretPageIndex(), "footer");
       if (opened.opened) {
         editor.render();
+        editor.focus();
       }
     },
     isActive: () => editor.getActiveZone() === "footer",
@@ -514,10 +672,12 @@ const toolbarDefs: readonly ToolbarDef[] = [
   },
   {
     label: "+ Comment",
+    commandId: "add_annotation",
     onClick: () => openInlineAnnotationBar("comment"),
   },
   {
     label: "+ Bookmark",
+    commandId: "add_annotation",
     onClick: () => openInlineAnnotationBar("bookmark"),
   },
 ];
@@ -535,6 +695,10 @@ for (const def of toolbarDefs) {
 }
 
 function openInlineAnnotationBar(kind: "comment" | "bookmark"): void {
+  if (isTimeTraveling) {
+    showToast("Resume Live to add annotations.");
+    return;
+  }
   pendingAnnotationKind = kind;
   inlineAnnLabel.textContent = kind === "comment" ? "Add Comment" : "Add Bookmark";
   inlineAnnInput.value = "";
@@ -561,12 +725,10 @@ inlineAnnConfirm.addEventListener("click", () => {
 });
 
 inlineAnnCancel.addEventListener("mousedown", (ev) => ev.preventDefault());
-inlineAnnCancel.addEventListener("click", () => {
-  closeInlineAnnotationBar();
-});
+inlineAnnCancel.addEventListener("click", () => closeInlineAnnotationBar());
 
 // ---------------------------------------------------------------------------
-// Templates & Codec File Actions
+// Templates & Codec File Actions (all routed through atomic editor.loadDocument!)
 // ---------------------------------------------------------------------------
 for (const preset of TEMPLATE_PRESETS) {
   const opt = document.createElement("option");
@@ -578,20 +740,21 @@ for (const preset of TEMPLATE_PRESETS) {
 
 function loadTemplate(id: TemplateId): void {
   const preset = buildTemplatePreset(id);
-  const engine = editor.getEngine();
-  engine.loadDocumentState(preset.doc, preset.annotations, 0);
-  editor.getSubflowManager().closeSubflowSession("load_template");
-  editor.getSubflowManager().setHostDocument(preset.doc);
-  editor.render();
+  editor.loadDocument(
+    { doc: preset.doc, annotations: preset.annotations, subflows: preset.subflows },
+    0,
+  );
+  resetTimeTravelFromEditor();
+  if (syncActive) {
+    startLiveSync();
+  }
   persistDraftIfAllowed();
   refreshUI();
   showToast(`Loaded template: ${preset.label}`);
 }
 
 btnNewBlank.addEventListener("click", () => loadTemplate("blank"));
-templateSelect.addEventListener("change", () => {
-  loadTemplate(templateSelect.value as TemplateId);
-});
+templateSelect.addEventListener("change", () => loadTemplate(templateSelect.value as TemplateId));
 
 btnOpenDocJson.addEventListener("click", () => fileInputDocJson.click());
 fileInputDocJson.addEventListener("change", async () => {
@@ -600,9 +763,9 @@ fileInputDocJson.addEventListener("change", async () => {
   try {
     const raw = await file.text();
     const bundle = CanonicalJsonCodec.deserialize(raw);
-    editor.getEngine().loadDocumentState(bundle.doc, bundle.annotations, 0);
-    editor.getSubflowManager().setHostDocument(bundle.doc);
-    editor.render();
+    editor.loadDocument(bundle, 0);
+    resetTimeTravelFromEditor();
+    if (syncActive) startLiveSync();
     persistDraftIfAllowed();
     refreshUI();
     showToast(`Opened ${file.name}`);
@@ -630,9 +793,9 @@ fileInputMd.addEventListener("change", async () => {
   try {
     const raw = await file.text();
     const bundle = MarkdownCodec.deserialize(raw);
-    editor.getEngine().loadDocumentState(bundle.doc, bundle.annotations, 0);
-    editor.getSubflowManager().setHostDocument(bundle.doc);
-    editor.render();
+    editor.loadDocument(bundle, 0);
+    resetTimeTravelFromEditor();
+    if (syncActive) startLiveSync();
     persistDraftIfAllowed();
     refreshUI();
     showToast(`Imported ${file.name}`);
@@ -686,6 +849,7 @@ btnExitSubflow.addEventListener("mousedown", (ev) => ev.preventDefault());
 btnExitSubflow.addEventListener("click", () => {
   editor.getSubflowManager().closeSubflowSession("toolbar_exit");
   editor.render();
+  editor.focus();
   refreshUI();
 });
 
@@ -701,12 +865,28 @@ btnInheritPrev.addEventListener("click", () => {
 });
 
 // ---------------------------------------------------------------------------
-// DevTools Sandbox Controls
+// DevTools Sandbox & Live Time-Travel Controls
 // ---------------------------------------------------------------------------
+function renderSandboxPreview(): void {
+  if (!sandboxModeActive) {
+    editorMount.classList.remove("hidden");
+    sandboxPreview.classList.add("hidden");
+    return;
+  }
+  editorMount.classList.add("hidden");
+  sandboxPreview.classList.remove("hidden");
+  const snapA = sandboxController.getClientRenderSnapshot("A");
+  const snapB = sandboxController.getClientRenderSnapshot("B");
+  const net = sandboxController.getNetworkStatus();
+  sandboxCardA.innerHTML = `<strong>Client A (v${net.clientVersionA})</strong><pre style="white-space:pre-wrap;margin:6px 0 0;">${extractPlainText(snapA.doc)}</pre>`;
+  sandboxCardB.innerHTML = `<strong>Client B (v${net.clientVersionB})</strong><pre style="white-space:pre-wrap;margin:6px 0 0;">${extractPlainText(snapB.doc)}</pre>`;
+}
+
 btnToggleSandbox.addEventListener("click", () => {
-  const next = sandboxController.getViewMode() === "dual" ? "single" : "dual";
-  sandboxController.setViewMode(next);
-  btnToggleSandbox.textContent = next === "dual" ? "Sandbox: Dual A|B" : "Manual Flight-Queue";
+  sandboxModeActive = !sandboxModeActive;
+  sandboxController.setViewMode(sandboxModeActive ? "dual" : "single");
+  btnToggleSandbox.textContent = sandboxModeActive ? "Back to Live Editor" : "Sandbox: Dual A|B";
+  renderSandboxPreview();
   refreshDevtools();
 });
 
@@ -716,31 +896,25 @@ for (const sc of [1, 2, 3, 4, 5, 6, 7] as const) {
   b.textContent = `S${sc}`;
   b.addEventListener("click", () => {
     const res = sandboxController.runScenario(sc);
+    if (!sandboxModeActive) {
+      sandboxModeActive = true;
+      sandboxController.setViewMode("dual");
+      btnToggleSandbox.textContent = "Back to Live Editor";
+    }
     showToast(`Sandbox S${sc}: ${res.message}`);
+    renderSandboxPreview();
     refreshDevtools();
   });
   dtSandboxScenarios.appendChild(b);
 }
 
-dtTtPrev.addEventListener("click", () => {
-  sandboxController.scrubTimeline(sandboxController.getScrubIndex() - 1);
-  refreshDevtools();
-});
-dtTtNext.addEventListener("click", () => {
-  sandboxController.scrubTimeline(sandboxController.getScrubIndex() + 1);
-  refreshDevtools();
-});
-dtTtSlider.addEventListener("input", () => {
-  sandboxController.scrubTimeline(Number(dtTtSlider.value));
-  refreshDevtools();
-});
-dtTtLive.addEventListener("click", () => {
-  sandboxController.resumeLiveTimeline();
-  refreshDevtools();
-});
+dtTtPrev.addEventListener("click", () => scrubEditorToFrame(scrubIndex - 1));
+dtTtNext.addEventListener("click", () => scrubEditorToFrame(scrubIndex + 1));
+dtTtSlider.addEventListener("input", () => scrubEditorToFrame(Number(dtTtSlider.value)));
+dtTtLive.addEventListener("click", () => resumeLiveEditor());
 
 // ---------------------------------------------------------------------------
-// UI Refresh Loop
+// UI Refresh Loop (CommandStateSnapshot Projection!)
 // ---------------------------------------------------------------------------
 function refreshAnnotationsPanel(): void {
   const annotations = editor.getEngine().getState().annotations;
@@ -791,25 +965,22 @@ function refreshDevtools(): void {
   const layout = engine.getLayout();
   const state = engine.getState();
 
-  // Time-travel readout from sandbox controller
-  const totalFrames = sandboxController.getTimelineHeadIndex();
-  const cursor = sandboxController.getScrubIndex();
-  const isScrubbing = sandboxController.isTimeTraveling();
+  const totalFrames = timeTravelLog.frames.length;
   dtTtSlider.max = String(totalFrames);
-  dtTtSlider.value = String(cursor);
-  dtTtReadout.textContent = `Frame ${cursor} / ${totalFrames} ${isScrubbing ? "(Frozen)" : "(Live)"}`;
-  dtTtLive.classList.toggle("hidden", !isScrubbing);
+  dtTtSlider.value = String(scrubIndex);
+  dtTtReadout.textContent = `Frame ${scrubIndex} / ${totalFrames} ${isTimeTraveling ? "(Frozen)" : "(Live)"}`;
+  dtTtLive.classList.toggle("hidden", !isTimeTraveling);
 
-  // Sandbox queue status
   const net = sandboxController.getNetworkStatus();
   dtSandboxControls.innerHTML = "";
-  const flushBtn = document.createElement("button");
-  flushBtn.className = "mini-btn";
   const inFlight =
     net.pendingOutboundA + net.pendingOutboundB + net.pendingInboundA + net.pendingInboundB;
+  const flushBtn = document.createElement("button");
+  flushBtn.className = "mini-btn";
   flushBtn.textContent = `Deliver (${inFlight})`;
   flushBtn.addEventListener("click", () => {
     sandboxController.deliverServerToClient(sandboxController.getActiveClientId());
+    renderSandboxPreview();
     refreshDevtools();
   });
   const syncBtn = document.createElement("button");
@@ -817,12 +988,12 @@ function refreshDevtools(): void {
   syncBtn.textContent = "Flush All";
   syncBtn.addEventListener("click", () => {
     sandboxController.syncAllNetwork();
+    renderSandboxPreview();
     refreshDevtools();
   });
   dtSandboxControls.appendChild(flushBtn);
   dtSandboxControls.appendChild(syncBtn);
 
-  // Layout telemetry from primary editor
   dtLayoutTelemetry.innerHTML = "";
   const metrics = [
     ["Pages", String(layout.diagnostics.totalPages)],
@@ -846,7 +1017,6 @@ function refreshDevtools(): void {
     dtPagePills.appendChild(pill);
   }
 
-  // Command snapshot
   const cmds = engine.getCommandStates();
   dtCommands.innerHTML = "";
   for (const id of Object.keys(cmds.items) as CommandId[]) {
@@ -857,7 +1027,6 @@ function refreshDevtools(): void {
     dtCommands.appendChild(row);
   }
 
-  // Transaction trace stream
   dtTraces.innerHTML = "";
   for (const tr of engine.getTraces()) {
     const row = document.createElement("div");
@@ -882,11 +1051,26 @@ function refreshUI(): void {
     btnInheritPrev.textContent = `Inherit Prev: ${activeSub.inherited ? "ON" : "OFF"}`;
   }
 
-  caretStatus.textContent = `pos=${sel.head}${sel.empty ? "" : ` [${sel.from}..${sel.to}]`}`;
+  caretStatus.textContent = `pos=${sel.head}${sel.empty ? "" : ` [${sel.from}..${sel.to}]`}${isTimeTraveling ? " · FROZEN" : ""}`;
 
+  // Project enabled / active / tooltipZh strictly from L3 CommandStateSnapshot!
+  const cmdSnap =
+    editor.getSubflowManager().evaluateSubflowCommandStates() ??
+    editor.getEngine().getCommandStates();
   for (const { def, el } of toolbarButtons) {
-    el.classList.toggle("active", def.isActive ? def.isActive() : false);
-    el.disabled = def.isDisabled ? def.isDisabled() : false;
+    const snapItem = def.commandId ? cmdSnap.items[def.commandId] : undefined;
+    const active = def.isActive ? def.isActive() : (snapItem?.active ?? false);
+    const disabled =
+      isTimeTraveling || (def.isDisabled ? def.isDisabled() : snapItem ? !snapItem.enabled : false);
+    el.classList.toggle("active", active);
+    el.disabled = disabled;
+    if (snapItem?.denialCode) {
+      el.title = `Denied: ${snapItem.denialCode}`;
+    } else if (isTimeTraveling) {
+      el.title = "Frozen in Time-Travel preview";
+    } else {
+      el.title = def.label;
+    }
   }
 
   updateSyncPill();

@@ -134,8 +134,8 @@ function expectedCellCharMap(table: TableNode, tableOpenPos: number): Map<number
 }
 
 describe("Track 2B PBT: Randomized rowSpan/colSpan table pagination invariants", () => {
-  it("always terminates in finite pages, never overlaps non-header cell boxes, and conserves all tokens 1-to-1", () => {
-    fc.assert(
+  it("always terminates in finite pages, never overlaps non-header cell boxes, and conserves all tokens 1-to-1", async () => {
+    await fc.assert(
       fc.property(arbSpecTable, ({ rows, availableWidth, pageHeight, policy }) => {
         const table = buildTableFromSpec(rows);
         const tableOpenPos = 0;
@@ -212,7 +212,7 @@ describe("Track 2B PBT: Randomized rowSpan/colSpan table pagination invariants",
     );
   });
 
-  it("D-1 PBT: maintains exact 1-to-1 token partition across varying displayPageStr ('1','9','10','100') with page_number/num_pages atoms", () => {
+  it("D-1 PBT: maintains exact 1-to-1 token partition across varying displayPageStr ('1','9','10','100') with page_number/num_pages atoms", async () => {
     const arbInlineItem = fc.oneof(
       fc.record({
         tag: fc.constant("text" as const),
@@ -250,7 +250,7 @@ describe("Track 2B PBT: Randomized rowSpan/colSpan table pagination invariants",
       }),
     });
 
-    fc.assert(
+    await fc.assert(
       fc.property(arbDynTable, ({ rows, availableWidth, pageHeight, pageStrSequence }) => {
         let seq = 0;
         const tableRows: TableRowNode[] = rows.map((r, rIdx) => {

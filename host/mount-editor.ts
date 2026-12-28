@@ -1,4 +1,5 @@
 import {
+  type CanonicalDocBundle,
   CanonicalJsonCodec,
   parseHtmlFragmentToBlocks,
   serializeBlocksToHtmlFragment,
@@ -11,6 +12,7 @@ import {
   createParagraph,
   createText,
   type DocumentNode,
+  type InlineNode,
   type MarkSet,
   nodeSize,
   type ParagraphNode,
@@ -39,6 +41,8 @@ import {
   hitTestPagePoint,
   type LayoutSnapshot,
   type LineBox,
+  measureFragmentOffsetX,
+  queryCaretGeometry,
   type ResolvedFontStyle,
   resolveEffectivePageTokenDelta,
   resolveFragmentFontSpec,
@@ -48,8 +52,10 @@ import {
   toCssFontString,
 } from "../src/l8-layout/index.ts";
 import {
+  computePageLeft,
   paintFormOfCaret,
   paintFormOfSelectionRects,
+  type ScreenSelectionRect,
   screenPointToPageLocal,
 } from "../src/l9-view/index.ts";
 import { CanvasTextMeasurer } from "./canvas-measurer.ts";
@@ -92,6 +98,9 @@ export interface MountedDocumentEditor {
     commandId: CommandId,
     params?: CommandParams,
   ): CommandExecutionOutcome | SubflowCommandOutcome;
+  undo(): boolean;
+  redo(): boolean;
+  loadDocument(bundle: CanonicalDocBundle, syncedCollabVersion?: number): void;
   setSelection(candidate: SelectionCandidate): void;
   focus(): void;
   render(): void;
@@ -109,6 +118,47 @@ function escapeHtml(text: string): string {
     .replaceAll('"', "&quot;");
 }
 
+function sliceParagraphNode(
+  para: ParagraphNode,
+  paraOpenPos: number,
+  from: number,
+  to: number,
+): { readonly block: ParagraphNode; readonly text: string } {
+  const children: InlineNode[] = [];
+  let pText = "";
+  let inlineCursor = paraOpenPos + 1;
+  for (const child of para.children) {
+    if (child.kind === "text") {
+      const cEnd = inlineCursor + child.text.length;
+      const s = Math.max(inlineCursor, from);
+      const e = Math.min(cEnd, to);
+      if (e > s) {
+        const slice = child.text.slice(s - inlineCursor, e - inlineCursor);
+        pText += slice;
+        children.push(createText(slice, child.marks));
+      }
+      inlineCursor = cEnd;
+    } else {
+      const cEnd = inlineCursor + 1;
+      if (inlineCursor >= from && cEnd <= to) {
+        children.push(child);
+        if (child.kind === "hard_break") {
+          pText += "\n";
+        } else if (child.kind === "page_number") {
+          pText += "{PAGE}";
+        } else if (child.kind === "num_pages") {
+          pText += "{NUMPAGES}";
+        }
+      }
+      inlineCursor = cEnd;
+    }
+  }
+  return {
+    block: createParagraph(children.length > 0 ? children : [createText("")], para.attrs),
+    text: pText,
+  };
+}
+
 function extractSelectionBlocksAndText(
   doc: DocumentNode,
   from: number,
@@ -116,8 +166,23 @@ function extractSelectionBlocksAndText(
 ): { readonly blocks: BlockNode[]; readonly plainText: string } {
   const blocks: BlockNode[] = [];
   const paragraphs: string[] = [];
-  let cursor = 0;
 
+  // Intra-cell selection: extract only the selected paragraph slice inside that cell (never clone full table!)
+  const $from = resolvePos(doc, Math.max(0, Math.min(contentSize(doc), from)));
+  const $to = resolvePos(doc, Math.max(0, Math.min(contentSize(doc), to)));
+  if (
+    $from.parent.kind === "paragraph" &&
+    $to.parent.kind === "paragraph" &&
+    $from.depth >= 2 &&
+    $from.path[1]!.node.kind === "table" &&
+    $from.path[$from.depth - 1]!.node === $to.path[$to.depth - 1]!.node
+  ) {
+    const paraOpenPos = $from.path[$from.depth]!.contentStartPos - 1;
+    const sliced = sliceParagraphNode($from.parent, paraOpenPos, from, to);
+    return { blocks: [sliced.block], plainText: sliced.text };
+  }
+
+  let cursor = 0;
   for (const block of doc.children) {
     const bSize = nodeSize(block);
     const bEnd = cursor + bSize;
@@ -127,33 +192,34 @@ function extractSelectionBlocksAndText(
     }
 
     if (block.kind === "paragraph") {
-      const children: Array<ReturnType<typeof createText>> = [];
-      let pText = "";
-      let inlineCursor = cursor + 1;
-      for (const child of block.children) {
-        if (child.kind === "text") {
-          const cEnd = inlineCursor + child.text.length;
-          const s = Math.max(inlineCursor, from);
-          const e = Math.min(cEnd, to);
-          if (e > s) {
-            const slice = child.text.slice(s - inlineCursor, e - inlineCursor);
-            pText += slice;
-            children.push(createText(slice, child.marks));
+      const sliced = sliceParagraphNode(block, cursor, from, to);
+      paragraphs.push(sliced.text);
+      blocks.push(sliced.block);
+    } else if (block.kind === "table") {
+      if (from <= cursor && to >= bEnd) {
+        blocks.push(block);
+        paragraphs.push("[table]");
+      } else {
+        // Partial table span: collect intersecting cell paragraphs
+        let rowCursor = cursor + 1;
+        for (const row of block.children) {
+          let cellCursor = rowCursor + 1;
+          for (const cell of row.children) {
+            let pCursor = cellCursor + 1;
+            for (const inner of cell.children) {
+              const pEnd = pCursor + nodeSize(inner);
+              if (inner.kind === "paragraph" && pEnd > from && pCursor < to) {
+                const sliced = sliceParagraphNode(inner, pCursor, from, to);
+                paragraphs.push(sliced.text);
+                blocks.push(sliced.block);
+              }
+              pCursor = pEnd;
+            }
+            cellCursor += nodeSize(cell);
           }
-          inlineCursor = cEnd;
-        } else {
-          const cEnd = inlineCursor + 1;
-          if (inlineCursor >= from && cEnd <= to && child.kind === "hard_break") {
-            pText += "\n";
-          }
-          inlineCursor = cEnd;
+          rowCursor += nodeSize(row);
         }
       }
-      paragraphs.push(pText);
-      blocks.push(createParagraph(children.length > 0 ? children : [createText("")], block.attrs));
-    } else if (block.kind === "table") {
-      blocks.push(block);
-      paragraphs.push("[table]");
     }
 
     cursor = bEnd;
@@ -177,7 +243,7 @@ function serializeSelectionRange(
   try {
     privateJson = CanonicalJsonCodec.serialize({ doc: createDocument(blocks), annotations: [] });
   } catch {
-    privateJson = JSON.stringify({ paragraphs: plainText.split("\n") });
+    privateJson = JSON.stringify({ schemaVersion: 1, paragraphs: plainText.split("\n") });
   }
 
   return {
@@ -187,6 +253,7 @@ function serializeSelectionRange(
   };
 }
 
+/** Samples inline marks strictly forward (`parentOffset < end`) on `[from, to)` so run boundaries stay exact. */
 function extractMarksAtPos(doc: DocumentNode, pos: number): MarkSet {
   const maxPos = contentSize(doc);
   const clamped = Math.max(0, Math.min(maxPos, pos));
@@ -196,7 +263,7 @@ function extractMarksAtPos(doc: DocumentNode, pos: number): MarkSet {
   for (const child of resolved.parent.children) {
     if (child.kind === "text") {
       const end = cursor + child.text.length;
-      if (resolved.parentOffset >= cursor && resolved.parentOffset <= end) {
+      if (resolved.parentOffset >= cursor && resolved.parentOffset < end) {
         return [...child.marks];
       }
       cursor = end;
@@ -221,24 +288,32 @@ function extractParagraphPlainText(para: ParagraphNode): string {
   return out;
 }
 
+/**
+ * Advances horizontally across paragraph and table-cell boundaries until landing inside a
+ * valid `"paragraph"` content position without splitting UTF-16 surrogate pairs.
+ */
 function stepHorizontalPosFallback(doc: DocumentNode, currentPos: number, delta: -1 | 1): number {
   const maxPos = Math.max(1, contentSize(doc) - 1);
-  let next = Math.max(1, Math.min(maxPos, currentPos + delta));
+  let next = currentPos + delta;
 
-  // Avoid landing inside a UTF-16 surrogate pair when stepping through text.
-  const resolved = resolvePos(doc, next);
-  if (resolved.parent.kind === "paragraph") {
-    const text = extractParagraphPlainText(resolved.parent);
-    const rel = resolved.parentOffset;
-    if (rel > 0 && rel < text.length) {
-      const prevCode = text.charCodeAt(rel - 1);
-      const currCode = text.charCodeAt(rel);
-      if (prevCode >= 0xd800 && prevCode <= 0xdbff && currCode >= 0xdc00 && currCode <= 0xdfff) {
-        next = Math.max(1, Math.min(maxPos, next + delta));
+  while (next >= 1 && next <= maxPos) {
+    const resolved = resolvePos(doc, next);
+    if (resolved.parent.kind === "paragraph") {
+      const text = extractParagraphPlainText(resolved.parent);
+      const rel = resolved.parentOffset;
+      if (rel > 0 && rel < text.length) {
+        const prevCode = text.charCodeAt(rel - 1);
+        const currCode = text.charCodeAt(rel);
+        if (prevCode >= 0xd800 && prevCode <= 0xdbff && currCode >= 0xdc00 && currCode <= 0xdfff) {
+          next += delta;
+          continue;
+        }
       }
+      return next;
     }
+    next += delta;
   }
-  return next;
+  return currentPos;
 }
 
 function stepVisualHorizontalInLayout(
@@ -275,13 +350,19 @@ function stepVisualHorizontalInLayout(
       if (stepped.pos !== currentPos || stepped.affinity !== currentAffinity) {
         return { pos: stepped.pos, affinity: stepped.affinity };
       }
+      // At visual line boundary: let fallback cross cleanly to adjacent paragraph/line.
       return null;
     }
   }
   return null;
 }
 
-function computeLinePosX(line: LineBox, modelPos: number, pageDelta: number): number {
+function computeLinePosX(
+  line: LineBox,
+  modelPos: number,
+  pageDelta: number,
+  measurer?: CanvasTextMeasurer,
+): number {
   const localPos = modelPos - pageDelta;
   if (localPos <= line.posFrom) return line.x;
   if (localPos >= line.posTo) {
@@ -291,6 +372,9 @@ function computeLinePosX(line: LineBox, modelPos: number, pageDelta: number): nu
   for (const frag of line.fragments) {
     if (localPos <= frag.posFrom) return frag.x;
     if (localPos <= frag.posTo) {
+      if (measurer) {
+        return frag.x + measureFragmentOffsetX(frag, localPos, measurer);
+      }
       const span = Math.max(1, frag.posTo - frag.posFrom);
       const ratio = (localPos - frag.posFrom) / span;
       return frag.x + frag.width * ratio;
@@ -344,9 +428,11 @@ function drawBandOnCanvas(
   pageLeft: number,
   toScreenY: (localY: number) => number,
   isActiveBand: boolean,
-  activeCaretPos: number | null,
+  activeSelection: { readonly from: number; readonly to: number; readonly head: number } | null,
   caretVisible: boolean,
   fontFamily: string,
+  measurer: CanvasTextMeasurer,
+  imePreedit: string,
 ): void {
   const bx = pageLeft + band.x;
   const by = toScreenY(band.y);
@@ -364,6 +450,19 @@ function drawBandOnCanvas(
 
   for (const line of band.lines) {
     const ly = toScreenY(line.y);
+
+    // Proportional selection highlight rectangle inside active subflow band
+    if (isActiveBand && activeSelection && activeSelection.to > activeSelection.from) {
+      const ovFrom = Math.max(line.posFrom, activeSelection.from);
+      const ovTo = Math.min(line.posTo, activeSelection.to);
+      if (ovTo > ovFrom) {
+        const sx1 = pageLeft + computeLinePosX(line, ovFrom, 0, measurer);
+        const sx2 = pageLeft + computeLinePosX(line, ovTo, 0, measurer);
+        ctx.fillStyle = "rgba(59, 130, 246, 0.25)";
+        ctx.fillRect(sx1, ly + 1, Math.max(3, sx2 - sx1), line.height - 2);
+      }
+    }
+
     for (const frag of line.fragments) {
       const fx = pageLeft + frag.x;
       const fy = toScreenY(frag.y);
@@ -383,14 +482,29 @@ function drawBandOnCanvas(
 
     if (
       isActiveBand &&
-      caretVisible &&
-      activeCaretPos !== null &&
-      activeCaretPos >= line.posFrom &&
-      activeCaretPos <= line.posTo
+      activeSelection !== null &&
+      activeSelection.head >= line.posFrom &&
+      activeSelection.head <= line.posTo
     ) {
-      const cx = pageLeft + computeLinePosX(line, activeCaretPos, 0);
-      ctx.fillStyle = "#2563eb";
-      ctx.fillRect(cx, ly + 1, 2, line.height - 2);
+      const cx = pageLeft + computeLinePosX(line, activeSelection.head, 0, measurer);
+      if (imePreedit.length > 0) {
+        const preeditStyle: ResolvedFontStyle = {
+          fontFamily,
+          fontSizePx: 11,
+          fontWeight: 400,
+          fontStyle: "normal",
+        };
+        const preeditW = Math.max(10, measurer.measureWidth(imePreedit, preeditStyle));
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fillRect(cx, ly + 1, preeditW + 4, line.height - 2);
+        ctx.font = toCssFontString(preeditStyle);
+        ctx.fillStyle = "#1d4ed8";
+        ctx.fillText(imePreedit, cx + 2, ly + 13);
+        drawWavyUnderline(ctx, cx + 2, ly + line.height - 3, preeditW, "#2563eb");
+      } else if (caretVisible) {
+        ctx.fillStyle = "#2563eb";
+        ctx.fillRect(cx, ly + 1, 2, line.height - 2);
+      }
     }
   }
   ctx.restore();
@@ -543,12 +657,11 @@ export function mountEditor(
       const stack = engine.getPlacements();
       const pl = stack.placements[active.pageIndex] ?? stack.placements[0];
       if (!pl) return null;
-      const pageLeft =
-        CANVAS_PAD_X + (stack.totalCanvasWidth - CANVAS_PAD_X * 2 - pl.page.pageWidth) / 2;
+      const pageLeft = computePageLeft(stack, pl.page.pageWidth, CANVAS_PAD_X);
       for (const line of band.lines) {
         if (pos >= line.posFrom && pos <= line.posTo) {
           return {
-            x: pageLeft + computeLinePosX(line, pos, 0),
+            x: pageLeft + computeLinePosX(line, pos, 0, measurer),
             y: pl.displayOffsetY + (line.y - pl.canonicalVisibleBounds.cropTop),
           };
         }
@@ -641,14 +754,40 @@ export function mountEditor(
     },
     getCaretPoint: getCaretVisualPoint,
     hitTestVerticalStep: (zone, currentPos, goalColumnX, direction) => {
-      if (zone !== "body") return null;
+      if (zone !== "body") {
+        const active = subflowManager.getActiveSession();
+        if (!active) return null;
+        const bands = subflowManager.layoutPageBands(active.pageIndex);
+        const band = active.kind === "header" ? bands.header : bands.footer;
+        if (band.lines.length <= 1) return null;
+        const lineIdx = band.lines.findIndex(
+          (l) => currentPos >= l.posFrom && currentPos <= l.posTo,
+        );
+        if (lineIdx === -1) return null;
+        const nextIdx = direction === "up" ? lineIdx - 1 : lineIdx + 1;
+        if (nextIdx < 0 || nextIdx >= band.lines.length) return null;
+        const targetLine = band.lines[nextIdx]!;
+        const stack = engine.getPlacements();
+        const pl = stack.placements[active.pageIndex] ?? stack.placements[0];
+        const pageLeft = pl
+          ? computePageLeft(stack, pl.page.pageWidth, CANVAS_PAD_X)
+          : CANVAS_PAD_X;
+        const hit = hitTestHeaderFooterPoint(
+          band,
+          goalColumnX - pageLeft,
+          targetLine.y + targetLine.height / 2,
+          measurer,
+        );
+        return { pos: hit.pos, affinity: hit.affinity };
+      }
+
       const layout = engine.getLayout();
       const stack = engine.getPlacements();
       const sel = engine.getState().selection;
-      const pl = stack.placements[0];
-      const pageLeft = pl
-        ? CANVAS_PAD_X + (stack.totalCanvasWidth - CANVAS_PAD_X * 2 - pl.page.pageWidth) / 2
-        : CANVAS_PAD_X;
+      // Use the caret's ACTUAL pageIndex placement so Landscape pages have zero X drift!
+      const caretGeom = queryCaretGeometry(layout, currentPos, sel.affinity, measurer);
+      const pl = stack.placements[caretGeom.pageIndex] ?? stack.placements[0];
+      const pageLeft = pl ? computePageLeft(stack, pl.page.pageWidth, CANVAS_PAD_X) : CANVAS_PAD_X;
       const step = stepVerticalCaret(
         layout,
         currentPos,
@@ -666,6 +805,12 @@ export function mountEditor(
     params?: CommandParams,
   ): CommandExecutionOutcome | SubflowCommandOutcome => {
     pointerController.resetGoalColumnX();
+    if (formatPainterMode !== "inactive") {
+      formatPainterMode = stepFormatPainterStatechart(
+        formatPainterMode,
+        "undo_or_external_command",
+      ).nextMode;
+    }
     const res = subflowManager.getActiveSession()
       ? subflowManager.dispatchSubflowCommand(commandId, params)
       : engine.dispatchCommand(commandId, params);
@@ -676,6 +821,44 @@ export function mountEditor(
     render();
     options.onChange?.();
     return res;
+  };
+
+  const performUndo = (): boolean => {
+    pointerController.resetGoalColumnX();
+    formatPainterMode = stepFormatPainterStatechart(
+      formatPainterMode,
+      "undo_or_external_command",
+    ).nextMode;
+    let ok = false;
+    if (subflowManager.getActiveSession()) {
+      ok = subflowManager.undoSubflow();
+    } else {
+      ok = engine.undo();
+      subflowManager.setHostDocument(engine.getState().doc);
+    }
+    resetCaretBlink();
+    render();
+    options.onChange?.();
+    return ok;
+  };
+
+  const performRedo = (): boolean => {
+    pointerController.resetGoalColumnX();
+    formatPainterMode = stepFormatPainterStatechart(
+      formatPainterMode,
+      "undo_or_external_command",
+    ).nextMode;
+    let ok = false;
+    if (subflowManager.getActiveSession()) {
+      ok = subflowManager.redoSubflow();
+    } else {
+      ok = engine.redo();
+      subflowManager.setHostDocument(engine.getState().doc);
+    }
+    resetCaretBlink();
+    render();
+    options.onChange?.();
+    return ok;
   };
 
   const handleKeyAction = (action: EditorKeyAction): void => {
@@ -703,36 +886,10 @@ export function mountEditor(
         dispatchActive("toggle_underline");
         break;
       case "undo":
-        pointerController.resetGoalColumnX();
-        formatPainterMode = stepFormatPainterStatechart(
-          formatPainterMode,
-          "undo_or_external_command",
-        ).nextMode;
-        if (subflowManager.getActiveSession()) {
-          subflowManager.undoSubflow();
-        } else {
-          engine.undo();
-          subflowManager.setHostDocument(engine.getState().doc);
-        }
-        resetCaretBlink();
-        render();
-        options.onChange?.();
+        performUndo();
         break;
       case "redo":
-        pointerController.resetGoalColumnX();
-        formatPainterMode = stepFormatPainterStatechart(
-          formatPainterMode,
-          "undo_or_external_command",
-        ).nextMode;
-        if (subflowManager.getActiveSession()) {
-          subflowManager.redoSubflow();
-        } else {
-          engine.redo();
-          subflowManager.setHostDocument(engine.getState().doc);
-        }
-        resetCaretBlink();
-        render();
-        options.onChange?.();
+        performRedo();
         break;
       case "select_all": {
         pointerController.resetGoalColumnX();
@@ -763,6 +920,20 @@ export function mountEditor(
           pointerController.resetGoalColumnX();
           const doc = getActiveDoc();
           const sel = getZoneSelection(zone);
+          // Plain arrow on a non-empty selection collapses cleanly to its leading/trailing edge.
+          if (!action.shiftKey && sel.anchor !== sel.head) {
+            const edge =
+              action.direction === "left"
+                ? Math.min(sel.anchor, sel.head)
+                : Math.max(sel.anchor, sel.head);
+            setZoneSelection(
+              zone,
+              edge,
+              edge,
+              action.direction === "left" ? "backward" : "forward",
+            );
+            break;
+          }
           const visual =
             zone === "body"
               ? stepVisualHorizontalInLayout(
@@ -835,33 +1006,31 @@ export function mountEditor(
       onPaste: (payload: ClipboardPastePayload) => {
         pointerController.resetGoalColumnX();
         if (subflowManager.getActiveSession()) {
-          if (payload.plainText) {
-            subflowManager.dispatchSubflowCommand("insert_text", { text: payload.plainText });
+          let subText = payload.plainText ?? "";
+          if (!subText && payload.html) {
+            const blocks = parseHtmlFragmentToBlocks(payload.html);
+            subText = blocks
+              .map((b) =>
+                b.kind === "paragraph"
+                  ? b.children.map((c) => (c.kind === "text" ? c.text : "")).join("")
+                  : "",
+              )
+              .join(" ");
+          }
+          if (subText.length > 0) {
+            const cleaned = subText.replace(/\r?\n/g, " ");
+            subflowManager.dispatchSubflowCommand("insert_text", { text: cleaned });
           }
         } else {
           let html = payload.html;
           let plainText = payload.plainText;
           let privateJson = payload.privateJson;
-
-          // Normalize HTML clipboard fragment through canonical codec if present
-          if (!privateJson && html) {
-            const parsedBlocks = parseHtmlFragmentToBlocks(html);
-            if (parsedBlocks.length > 0) {
-              html = serializeBlocksToHtmlFragment(parsedBlocks);
-              try {
-                privateJson = CanonicalJsonCodec.serialize({
-                  doc: createDocument(parsedBlocks),
-                  annotations: [],
-                });
-              } catch {
-                // Fall back to sanitized HTML carrier
-              }
-            }
-          }
+          let richBlocks: readonly BlockNode[] | undefined;
 
           if (privateJson) {
             try {
               const decoded = CanonicalJsonCodec.deserialize(privateJson);
+              richBlocks = decoded.doc.children;
               const firstPara = decoded.doc.children.find((b) => b.kind === "paragraph");
               if (!plainText && firstPara && firstPara.kind === "paragraph") {
                 plainText = extractParagraphPlainText(firstPara);
@@ -870,12 +1039,29 @@ export function mountEditor(
                 html = serializeBlocksToHtmlFragment(decoded.doc.children);
               }
             } catch {
-              // Fall back to plain/html carriers
+              // Fall back to HTML / plain text carriers
+            }
+          }
+
+          if (!richBlocks && html) {
+            const parsedBlocks = parseHtmlFragmentToBlocks(html);
+            if (parsedBlocks.length > 0) {
+              richBlocks = parsedBlocks;
+              html = serializeBlocksToHtmlFragment(parsedBlocks);
+              try {
+                privateJson = CanonicalJsonCodec.serialize({
+                  doc: createDocument(parsedBlocks),
+                  annotations: [],
+                });
+              } catch {
+                // Keep richBlocks directly
+              }
             }
           }
 
           engine.paste({
             ...(privateJson !== undefined ? { privateJson } : {}),
+            ...(richBlocks !== undefined ? { richBlocks } : {}),
             ...(html !== undefined ? { html } : {}),
             ...(plainText !== undefined ? { plainText } : {}),
           });
@@ -959,22 +1145,41 @@ export function mountEditor(
     ctx.fillStyle = "#f1f5f9";
     ctx.fillRect(0, 0, stack.totalCanvasWidth, stack.totalCanvasHeight);
 
-    const screenSelectionRects =
-      !state.selection.empty && activeSubflow === null
-        ? paintFormOfSelectionRects(
+    let screenSelectionRects: ScreenSelectionRect[] = [];
+    if (!state.selection.empty && activeSubflow === null) {
+      if (state.selection.kind === "cell") {
+        // Rectangular CellSelection: compute selection rects STRICTLY per selected cell!
+        for (const cellPos of state.selection.cellPositions) {
+          const resolved = resolvePos(state.doc, cellPos);
+          const cellNode = resolved.nodeAfter;
+          if (!cellNode) continue;
+          const rects = paintFormOfSelectionRects(
+            layout,
+            stack,
+            cellPos,
+            cellPos + nodeSize(cellNode),
+            CANVAS_PAD_X,
+            measurer,
+          );
+          screenSelectionRects.push(...rects);
+        }
+      } else {
+        screenSelectionRects = [
+          ...paintFormOfSelectionRects(
             layout,
             stack,
             state.selection.from,
             state.selection.to,
             CANVAS_PAD_X,
             measurer,
-          )
-        : [];
+          ),
+        ];
+      }
+    }
 
     for (const pl of stack.placements) {
       const page = pl.page;
-      const pageLeft =
-        CANVAS_PAD_X + (stack.totalCanvasWidth - CANVAS_PAD_X * 2 - page.pageWidth) / 2;
+      const pageLeft = computePageLeft(stack, page.pageWidth, CANVAS_PAD_X);
       const cropTop = pl.canonicalVisibleBounds.cropTop;
       const visH = pl.canonicalVisibleBounds.visibleHeight;
       const toScreenY = (localY: number): number => pl.displayOffsetY + (localY - cropTop);
@@ -995,17 +1200,24 @@ export function mountEditor(
         const bands = subflowManager.layoutPageBands(page.pageIndex);
         const isHeaderActive = activeSubflow !== null && activeSubflow.kind === "header";
         const isFooterActive = activeSubflow !== null && activeSubflow.kind === "footer";
+        const activeSubSel = activeSubflow
+          ? {
+              from: activeSubflow.state.selection.from,
+              to: activeSubflow.state.selection.to,
+              head: activeSubflow.state.selection.head,
+            }
+          : null;
         drawBandOnCanvas(
           ctx,
           bands.header,
           pageLeft,
           toScreenY,
           isHeaderActive,
-          isHeaderActive && activeSubflow.pageIndex === page.pageIndex
-            ? activeSubflow.state.selection.head
-            : null,
+          isHeaderActive && activeSubflow.pageIndex === page.pageIndex ? activeSubSel : null,
           caretVisible,
           fontFamily,
+          measurer,
+          isHeaderActive && ime.active ? ime.preeditText : "",
         );
         drawBandOnCanvas(
           ctx,
@@ -1013,11 +1225,11 @@ export function mountEditor(
           pageLeft,
           toScreenY,
           isFooterActive,
-          isFooterActive && activeSubflow.pageIndex === page.pageIndex
-            ? activeSubflow.state.selection.head
-            : null,
+          isFooterActive && activeSubflow.pageIndex === page.pageIndex ? activeSubSel : null,
           caretVisible,
           fontFamily,
+          measurer,
+          isFooterActive && ime.active ? ime.preeditText : "",
         );
       }
 
@@ -1093,8 +1305,8 @@ export function mountEditor(
           const ovFrom = Math.max(lineFrom, ann.start);
           const ovTo = Math.min(lineTo, ann.end);
           if (ovTo > ovFrom) {
-            const rx1 = pageLeft + computeLinePosX(line, ovFrom, pageDelta);
-            const rx2 = pageLeft + computeLinePosX(line, ovTo, pageDelta);
+            const rx1 = pageLeft + computeLinePosX(line, ovFrom, pageDelta, measurer);
+            const rx2 = pageLeft + computeLinePosX(line, ovTo, pageDelta, measurer);
             ctx.fillStyle =
               ann.kind === "comment" ? "rgba(250, 204, 21, 0.28)" : "rgba(56, 189, 248, 0.2)";
             ctx.fillRect(rx1, ly + 1, Math.max(2, rx2 - rx1), line.height - 2);
@@ -1244,6 +1456,20 @@ export function mountEditor(
       return formatPainterMode;
     },
     dispatch: dispatchActive,
+    undo: performUndo,
+    redo: performRedo,
+    loadDocument: (bundle: CanonicalDocBundle, syncedCollabVersion = 0) => {
+      pointerController.resetGoalColumnX();
+      formatPainterMode = stepFormatPainterStatechart(
+        formatPainterMode,
+        "undo_or_external_command",
+      ).nextMode;
+      engine.loadDocumentState(bundle.doc, bundle.annotations, syncedCollabVersion);
+      subflowManager.loadHostState(bundle.doc, bundle.subflows);
+      resetCaretBlink();
+      render();
+      options.onChange?.();
+    },
     setSelection: (candidate: SelectionCandidate) => {
       pointerController.resetGoalColumnX();
       if (subflowManager.getActiveSession()) {

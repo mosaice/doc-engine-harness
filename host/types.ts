@@ -1,9 +1,6 @@
-export interface ResolvedFontStyle {
-  readonly fontFamily: string;
-  readonly fontSizePx: number;
-  readonly fontWeight: 400 | 700;
-  readonly fontStyle: "normal" | "italic";
-}
+import type { ResolvedFontStyle } from "../src/l8-layout/index.ts";
+
+export type { ResolvedFontStyle };
 
 export interface HostTextMeasurer {
   readonly measurerId: string;

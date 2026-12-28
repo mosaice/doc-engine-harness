@@ -211,7 +211,7 @@ function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta
     ) {
       const nextNum = (listCounters.get(block.attrs.listNumId) ?? 0) + 1;
       listCounters.set(block.attrs.listNumId, nextNum);
-      listLabel = `${nextNum}.`;
+      listLabel = block.attrs.listNumId === 1 ? "•" : `${nextNum}.`;
     }
 
     const endsSectionWithBreak =

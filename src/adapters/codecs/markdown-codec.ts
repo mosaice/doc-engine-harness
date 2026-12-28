@@ -26,7 +26,7 @@ function serializeInline(node: InlineNode): string {
   if (node.kind === "num_pages") return "{NUMPAGES}";
   if (node.kind !== "text") return "";
 
-  let out = escapeTextAngleBrackets(node.text);
+  let out = escapeTextAngleBrackets(node.text).replace(/\\/g, "\\\\").replace(/\*/g, "\\*");
   const marks = node.marks;
   if (marks.includes("underline")) out = `<u>${out}</u>`;
   if (marks.includes("italic")) out = `*${out}*`;
@@ -46,7 +46,11 @@ function serializeParagraph(p: ParagraphNode): string {
   if (p.attrs.listNumId === 2) {
     return `1. ${body}`;
   }
-  return body;
+  // Escape leading block markers on plain paragraphs so literal text round-trips losslessly.
+  return body
+    .replace(/^(#{1,6})(\s)/, "\\$1$2")
+    .replace(/^([-*])(\s)/, "\\$1$2")
+    .replace(/^(\d+)\.(\s)/, "$1\\.$2");
 }
 
 function alignmentDelimiter(align: "left" | "center" | "right" | undefined): string {
@@ -159,11 +163,21 @@ function parseMarkdownInlines(raw: string): readonly InlineNode[] {
       i += 2;
       continue;
     }
-    // Escaped pipe inside table cells
-    if (raw[i] === "\\" && raw[i + 1] === "|") {
-      buf += "|";
-      i += 2;
-      continue;
+    // Escaped literal characters (\\, \*, \#, \-, \., \|)
+    if (raw[i] === "\\" && i + 1 < raw.length) {
+      const next = raw[i + 1]!;
+      if (
+        next === "\\" ||
+        next === "*" ||
+        next === "#" ||
+        next === "-" ||
+        next === "." ||
+        next === "|"
+      ) {
+        buf += next;
+        i += 2;
+        continue;
+      }
     }
     // Bold **
     if (raw.startsWith("**", i)) {

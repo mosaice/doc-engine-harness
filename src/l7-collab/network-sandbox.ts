@@ -140,7 +140,7 @@ function canonicalAnnotationSignature(annotations: AnnotationTable): string {
     .join("|");
 }
 
-function prependRollbackToFrontier(
+export function prependRollbackToFrontier(
   frontier: Mapping,
   rollbackMap: StepMap,
   rebasedMap?: StepMap,
@@ -931,7 +931,11 @@ export class CollabNetworkSandbox {
     const currentPeer = this.getPeer(clientId);
     const existingAnchor = this.wireAnchors.get(clientId)!;
     let anchorFrontier =
-      afterDeliveredFrontier.maps.length === 0 ? existingAnchor.frontier : frontier;
+      afterDeliveredFrontier.maps.length === 0
+        ? existingAnchor.frontier
+        : deliveredBaseVersion > currentPeer.collab.version
+          ? existingAnchor.frontier.appendMapping(frontier)
+          : frontier;
     if (currentPeer.collab.version > deliveredBaseVersion) {
       anchorFrontier = new Mapping();
       if (currentPeer.collab.version < prevServerVersion) {

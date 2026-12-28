@@ -15,17 +15,18 @@ import {
   Mapping,
   rebaseStep,
   type Step,
-  type StepMap,
 } from "../../l5-step/index.ts";
 import {
   type CollabClientState,
   type CollabReceiveResult,
   createCollabClientState,
+  prependRollbackToFrontier,
   receiveAuthoritativeSteps,
   recordLocalCollabSteps,
   type SendableBatch,
   type WireStepEnvelope,
 } from "../../l7-collab/index.ts";
+import type { HeaderFooterCatalog } from "../../l8-layout/header-footer.ts";
 import { CanonicalJsonCodec } from "../codecs/canonical-json-codec.ts";
 import type { CanonicalDocBundle } from "../codecs/types.ts";
 import type { CollabTransport } from "./types.ts";
@@ -99,6 +100,7 @@ export interface LeaderLeaseProvider {
 export interface BroadcastSequencerOptions {
   readonly clientId: string;
   readonly initialState: KernelDocState;
+  readonly initialSubflows?: HeaderFooterCatalog;
   readonly initialVersion?: number;
   readonly bus: BroadcastMessageBus;
   readonly lease: LeaderLeaseProvider;
@@ -130,23 +132,6 @@ interface PendingProposalRecord {
   readonly clientId: string;
   readonly baseVersion: number;
   readonly steps: readonly Step[];
-}
-
-function prependRollbackToFrontier(
-  frontier: Mapping,
-  rollbackMap: StepMap,
-  rebasedMap?: StepMap,
-): Mapping {
-  const shiftedMirrors = new Map<number, number>();
-  for (const [k, v] of frontier.mirrors) {
-    shiftedMirrors.set(k + 1, v + 1);
-  }
-  if (rebasedMap) {
-    const rebasedIdx = frontier.maps.length + 1;
-    shiftedMirrors.set(0, rebasedIdx);
-    return new Mapping([rollbackMap, ...frontier.maps, rebasedMap], shiftedMirrors);
-  }
-  return new Mapping([rollbackMap, ...frontier.maps], shiftedMirrors);
 }
 
 /**
@@ -184,10 +169,12 @@ export class BroadcastSequencerCore implements CollabTransport {
   private readonly snapshotListeners = new Set<
     (bundle: CanonicalDocBundle, committedVersion: number) => void
   >();
+  private readonly leaderReadyListeners = new Set<() => void>();
 
   // Client replica state
   private doc: DocumentNode;
   private annotations: AnnotationTable;
+  private subflows?: HeaderFooterCatalog;
   private selection: CanonicalSelection;
   private collab: CollabClientState;
   private nodeMode: SequencerNodeMode = "LIVE";
@@ -232,6 +219,9 @@ export class BroadcastSequencerCore implements CollabTransport {
     const initVer = options.initialVersion ?? 0;
     this.doc = options.initialState.doc;
     this.annotations = options.initialState.annotations;
+    if (options.initialSubflows !== undefined) {
+      this.subflows = options.initialSubflows;
+    }
     this.selection = commitSelectionWrite(this.doc, { kind: "text", anchor: 0, head: 0 }, "init");
     this.collab = createCollabClientState(this.clientId, initVer);
     this.leaderCanonicalState = options.initialState;
@@ -437,6 +427,23 @@ export class BroadcastSequencerCore implements CollabTransport {
     });
   }
 
+  public setSubflows(subflows: HeaderFooterCatalog): void {
+    this.subflows = subflows;
+  }
+
+  public onLeaderReady(listener: () => void): () => void {
+    this.leaderReadyListeners.add(listener);
+    return () => this.leaderReadyListeners.delete(listener);
+  }
+
+  private dispatchProposal(msg: Extract<BroadcastWireMessage, { kind: "PROPOSE" }>): void {
+    if (this.isLeader && this.nodeMode === "LIVE") {
+      this.handleLeaderProposal(msg);
+    } else {
+      this.bus.publish(msg);
+    }
+  }
+
   public sendSteps(batch: SendableBatch): void {
     if (this.disposed || batch.steps.length === 0) return;
     const reqId = `${this.clientId}_req_${this.nextReqSeq}`;
@@ -450,20 +457,14 @@ export class BroadcastSequencerCore implements CollabTransport {
     };
     this.pendingProposals.set(reqId, record);
 
-    const msg: BroadcastWireMessage = {
+    this.dispatchProposal({
       kind: "PROPOSE",
       term: this.maxSeenTerm,
       clientId: batch.clientId,
       reqId,
       baseVersion: batch.baseVersion,
       steps: batch.steps,
-    };
-
-    if (this.isLeader && this.nodeMode === "LIVE") {
-      this.handleLeaderProposal(msg);
-    } else {
-      this.bus.publish(msg);
-    }
+    });
   }
 
   private reproposeUnconfirmedSteps(): void {
@@ -471,19 +472,14 @@ export class BroadcastSequencerCore implements CollabTransport {
     const steps = this.collab.unconfirmed.map((u) => u.step);
     const reqId = `${this.clientId}_reprop_${this.nextReqSeq}`;
     this.nextReqSeq += 1;
-    const msg: BroadcastWireMessage = {
+    this.dispatchProposal({
       kind: "PROPOSE",
       term: this.maxSeenTerm,
       clientId: this.clientId,
       reqId,
       baseVersion: this.collab.version,
       steps,
-    };
-    if (this.isLeader && this.nodeMode === "LIVE") {
-      this.handleLeaderProposal(msg);
-    } else {
-      this.bus.publish(msg);
-    }
+    });
   }
 
   private recordRetainedEnvelope(env: WireStepEnvelope): void {
@@ -577,7 +573,11 @@ export class BroadcastSequencerCore implements CollabTransport {
     // ONLY the active leader persists draft autosaves!
     if (this.onLeaderPersistDraft) {
       this.onLeaderPersistDraft(
-        { doc: candidate.doc, annotations: candidate.annotations },
+        {
+          doc: candidate.doc,
+          annotations: candidate.annotations,
+          ...(this.subflows !== undefined ? { subflows: this.subflows } : {}),
+        },
         this.leaderCommittedVersion,
         this.maxSeenTerm,
       );
@@ -596,6 +596,7 @@ export class BroadcastSequencerCore implements CollabTransport {
     const canonicalJson = CanonicalJsonCodec.serialize({
       doc: this.leaderCanonicalState.doc,
       annotations: this.leaderCanonicalState.annotations,
+      ...(this.subflows !== undefined ? { subflows: this.subflows } : {}),
     });
     this.bus.publish({
       kind: "SNAPSHOT",
@@ -609,6 +610,9 @@ export class BroadcastSequencerCore implements CollabTransport {
   private syncReplicaToSnapshot(bundle: CanonicalDocBundle, committedVersion: number): void {
     this.doc = bundle.doc;
     this.annotations = bundle.annotations;
+    if (bundle.subflows !== undefined) {
+      this.subflows = bundle.subflows;
+    }
     this.collab = createCollabClientState(this.clientId, committedVersion);
     this.selection = commitSelectionWrite(this.doc, { kind: "text", anchor: 0, head: 0 }, "init");
     this.pendingProposals.clear();
@@ -684,8 +688,10 @@ export class BroadcastSequencerCore implements CollabTransport {
       return;
     }
 
-    // Fenced term check: drop stale-term messages from deposed leaders / lagged peers
-    if (msg.term < this.maxSeenTerm) {
+    // Uninitialized joiners (term === 0) must still reach the LIVE leader so they can hydrate / catch up.
+    const isUninitializedClientRequest =
+      msg.term === 0 && (msg.kind === "GAP_REQ" || msg.kind === "PROPOSE");
+    if (msg.term < this.maxSeenTerm && !isUninitializedClientRequest) {
       return;
     }
 
@@ -702,6 +708,7 @@ export class BroadcastSequencerCore implements CollabTransport {
       const canonicalJson = CanonicalJsonCodec.serialize({
         doc: this.doc,
         annotations: this.annotations,
+        ...(this.subflows !== undefined ? { subflows: this.subflows } : {}),
       });
       this.bus.publish({
         kind: "PEER_STATE",
@@ -736,6 +743,9 @@ export class BroadcastSequencerCore implements CollabTransport {
           // Re-propose any unconfirmed local steps under the new term
           this.reproposeUnconfirmedSteps();
         }
+      }
+      for (const listener of this.leaderReadyListeners) {
+        listener();
       }
       return;
     }

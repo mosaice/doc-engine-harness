@@ -88,10 +88,10 @@ function normalizeSnapshotGeometry(layout: LayoutSnapshot) {
 }
 
 describe("Proportional TextMeasurer & Geometry Invariants (PBT)", () => {
-  it("incremental layout matches cold layout 100% under a kerning proportional TextMeasurer across L3 edits", () => {
+  it("incremental layout matches cold layout 100% under a kerning proportional TextMeasurer across L3 edits", async () => {
     const measurer = createDeterministicKerningMeasurer("pbt-kern-1", 1.05);
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(
           fc.oneof(
@@ -167,14 +167,14 @@ describe("Proportional TextMeasurer & Geometry Invariants (PBT)", () => {
     );
   });
 
-  it("hitTestPagePoint never lands on mid-surrogate UTF-16 offsets and selection/vertical-caret invariants hold", () => {
+  it("hitTestPagePoint never lands on mid-surrogate UTF-16 offsets and selection/vertical-caret invariants hold", async () => {
     const measurer = createDeterministicKerningMeasurer("pbt-kern-2", 1.0);
     const samplePieces = fc.array(fc.constantFrom("AV", "i", "W", "中", "𝐀", "𝐁", " ", "שלום"), {
       minLength: 1,
       maxLength: 10,
     });
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(samplePieces, { minLength: 2, maxLength: 5 }),
         fc.integer({ min: 0, max: 500 }),

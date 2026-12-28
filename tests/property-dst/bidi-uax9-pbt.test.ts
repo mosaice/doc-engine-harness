@@ -63,8 +63,8 @@ function measureApprox(text: string): number {
 }
 
 describe("UAX #9 BiDi property-based invariants (fast-check)", () => {
-  it("visual fragment boxes are non-overlapping and exactly partition logical character coverage", () => {
-    fc.assert(
+  it("visual fragment boxes are non-overlapping and exactly partition logical character coverage", async () => {
+    await fc.assert(
       fc.property(bidiTextArb, baseDirArb, (text, baseDir: BidiBaseDirection) => {
         const lineStartX = 24;
         const lineWidth = 600;
@@ -105,8 +105,8 @@ describe("UAX #9 BiDi property-based invariants (fast-check)", () => {
     );
   });
 
-  it("queryBidiCaretX is strictly monotonic inside every single-direction text fragment", () => {
-    fc.assert(
+  it("queryBidiCaretX is strictly monotonic inside every single-direction text fragment", async () => {
+    await fc.assert(
       fc.property(bidiTextArb, baseDirArb, (text, baseDir) => {
         const posFrom = 1;
         const raw: BidiRawFragment[] = [
@@ -146,8 +146,8 @@ describe("UAX #9 BiDi property-based invariants (fast-check)", () => {
     );
   });
 
-  it("stepVisualCaret('right') visits every logical boundary without cycles and 'left' is its exact inverse", () => {
-    fc.assert(
+  it("stepVisualCaret('right') visits every logical boundary without cycles and 'left' is its exact inverse", async () => {
+    await fc.assert(
       fc.property(bidiTextArb, baseDirArb, (text, baseDir) => {
         const posFrom = 0;
         const raw: BidiRawFragment[] = [

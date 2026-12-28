@@ -41,6 +41,8 @@ export interface RawResourceAsset {
 export interface ClipboardInboundEnvelope {
   /** Optional internal lossless carrier (treated strictly as an optimization, NEVER a hard gate!). */
   readonly privateJson?: string;
+  /** Optional pre-parsed rich AST blocks (preserves marks, headings, lists, align, atoms, tables). */
+  readonly richBlocks?: readonly BlockNode[];
   readonly html?: string;
   readonly plainText?: string;
   readonly resources?: readonly RawResourceAsset[];
@@ -117,6 +119,7 @@ export type ClipboardPasteOutcome =
 
 interface ParsedInboundFragment {
   readonly paragraphs: readonly string[];
+  readonly richBlocks?: readonly BlockNode[];
   readonly imageRefs: readonly string[];
   readonly bookmarks: readonly { id: string; relOffset: number }[];
 }
@@ -125,11 +128,36 @@ function tryParsePrivateJson(raw: string): ParsedInboundFragment | null {
   try {
     const obj = JSON.parse(raw) as {
       schemaVersion?: unknown;
+      format?: unknown;
+      doc?: { children?: unknown };
       paragraphs?: unknown;
       imageRefs?: unknown;
       bookmarks?: unknown;
     };
-    if (obj.schemaVersion !== 1 || !Array.isArray(obj.paragraphs)) return null;
+    if (obj.schemaVersion !== 1) return null;
+
+    // Support CanonicalJsonCodec envelopes with rich BlockNode[] AST
+    if (
+      obj.format === "docengine-canonical-json" &&
+      obj.doc &&
+      typeof obj.doc === "object" &&
+      Array.isArray(obj.doc.children)
+    ) {
+      const richBlocks = obj.doc.children as BlockNode[];
+      const paragraphs = richBlocks.map((b) =>
+        b.kind === "paragraph"
+          ? b.children.map((c) => (c.kind === "text" ? c.text : "")).join("")
+          : "",
+      );
+      return {
+        paragraphs,
+        richBlocks,
+        imageRefs: [],
+        bookmarks: [],
+      };
+    }
+
+    if (!Array.isArray(obj.paragraphs)) return null;
     if (!obj.paragraphs.every((p) => typeof p === "string")) return null;
     return {
       paragraphs: obj.paragraphs as string[],
@@ -230,7 +258,20 @@ export function executeInboundPastePipeline(
   let usedCarrier: "private_json" | "html_fallback" | "plain_text_fallback" | null = null;
   let parsed: ParsedInboundFragment | null = null;
 
-  if (envelope.privateJson !== undefined) {
+  if (!parsed && envelope.richBlocks && envelope.richBlocks.length > 0) {
+    parsed = {
+      paragraphs: envelope.richBlocks.map((b) =>
+        b.kind === "paragraph"
+          ? b.children.map((c) => (c.kind === "text" ? c.text : "")).join("")
+          : "",
+      ),
+      richBlocks: envelope.richBlocks,
+      imageRefs: [],
+      bookmarks: [],
+    };
+    usedCarrier = "private_json";
+  }
+  if (!parsed && envelope.privateJson !== undefined) {
     parsed = tryParsePrivateJson(envelope.privateJson);
     if (parsed) {
       usedCarrier = "private_json";
@@ -507,10 +548,18 @@ export function executeInboundPastePipeline(
     }
   }
 
+  const richBlocks = parsed.richBlocks;
+  const hasTableInRich = Boolean(richBlocks?.some((b) => b.kind === "table"));
   const slice =
-    builtParagraphs.length === 1 && !isCrossParagraph
-      ? new Slice(builtParagraphs[0]!.children, 0, 0)
-      : new Slice(builtParagraphs, 1, 1);
+    richBlocks && richBlocks.length > 0
+      ? hasTableInRich
+        ? new Slice(richBlocks, 0, 0)
+        : richBlocks.length === 1 && richBlocks[0]!.kind === "paragraph" && !isCrossParagraph
+          ? new Slice(richBlocks[0]!.children, 0, 0)
+          : new Slice(richBlocks, 1, 1)
+      : builtParagraphs.length === 1 && !isCrossParagraph
+        ? new Slice(builtParagraphs[0]!.children, 0, 0)
+        : new Slice(builtParagraphs, 1, 1);
 
   // Prevent host document annotation spillover: inbound offsets MUST stay within pasted slice [0, slice.size]
   const pastedSpan = slice.size;

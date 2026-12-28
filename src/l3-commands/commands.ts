@@ -6,6 +6,7 @@ import {
   type BlockNode,
   canonicalizeMarks,
   collectCommentRefPositions,
+  contentSize,
   createAtom,
   createParagraph,
   createTable,
@@ -1167,11 +1168,28 @@ export function executeCommand(
     };
     const steps: Step[] = [];
     if (annotationKind === "comment") {
+      // Find the nearest valid inline paragraph position <= selection.to (safe for CellSelection!).
+      let refPos: number = selection.to;
+      while (refPos > selection.from) {
+        if (resolvePos(doc, refPos).parent.kind === "paragraph") break;
+        refPos -= 1;
+      }
+      if (resolvePos(doc, refPos).parent.kind !== "paragraph") {
+        let forwardPos: number = selection.from;
+        const maxPos = contentSize(doc);
+        while (forwardPos <= maxPos) {
+          if (resolvePos(doc, forwardPos).parent.kind === "paragraph") {
+            refPos = forwardPos;
+            break;
+          }
+          forwardPos += 1;
+        }
+      }
       const refAtom = createAtom("comment_ref", { commentId: id });
       steps.push({
         kind: "replace",
-        from: selection.to,
-        to: selection.to,
+        from: refPos,
+        to: refPos,
         slice: new Slice([refAtom], 0, 0),
       });
     }

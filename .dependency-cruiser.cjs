@@ -16,6 +16,13 @@ module.exports = {
       to: { path: "^(workbench|host|tests|scripts)/" }
     },
     {
+      name: "host-sdk-isolation",
+      severity: "error",
+      comment: "Reusable host/ SDK must never import workbench, tests, or scripts.",
+      from: { path: "^host/" },
+      to: { path: "^(workbench|tests|scripts)/" }
+    },
+    {
       name: "no-kernel-to-adapters",
       severity: "error",
       comment: "Strict inward dependency: kernel layers (L0..L9) must never import src/adapters/.",

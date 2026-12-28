@@ -5,6 +5,7 @@ import {
   type TableCellNode,
   type TableNode,
 } from "../l0-model/index.ts";
+import { type BidiRawFragment, classifyBidiCodePoint, layoutLineVisualFragments } from "./bidi.ts";
 import {
   breakParagraphIntoLines,
   DEFAULT_LINE_HEIGHT,
@@ -83,6 +84,8 @@ interface MeasuredLineTemplate {
   readonly height: number;
   readonly posFrom: number;
   readonly posTo: number;
+  readonly outlineLevel?: number;
+  readonly align?: "left" | "center" | "right";
   readonly fragments: readonly {
     readonly kind: ElementKind;
     readonly text: string;
@@ -93,6 +96,8 @@ interface MeasuredLineTemplate {
     readonly width: number;
     readonly height: number;
     readonly isDynamicField: boolean;
+    readonly bidiLevel?: number;
+    readonly outlineLevel?: number;
   }[];
 }
 
@@ -488,24 +493,97 @@ function measureCellBands(
         totalPagesStr,
         { skipRel, measurer },
       );
+      const outlineLevel = block.attrs.outlineLevel;
+      const align = block.attrs.align;
       for (let li = 0; li < rawLines.length; li += 1) {
         const rl = rawLines[li]!;
-        let fx = CELL_PADDING_H;
-        const frags = rl.fragments.map((rf) => {
-          const f = {
+        const needsBidi = rl.fragments.some((rf) => {
+          for (let i = 0; i < rf.text.length; i += 1) {
+            const cp = rf.text.codePointAt(i);
+            if (cp !== undefined) {
+              const cls = classifyBidiCodePoint(cp);
+              if (cls === "R" || cls === "AL") return true;
+              if (cp > 0xffff) i += 1;
+            }
+          }
+          return false;
+        });
+
+        let lineFrags: {
+          readonly kind: ElementKind;
+          readonly text: string;
+          readonly marks: MarkSet;
+          readonly posFrom: number;
+          readonly posTo: number;
+          readonly relX: number;
+          readonly width: number;
+          readonly height: number;
+          readonly isDynamicField: boolean;
+          readonly bidiLevel?: number;
+          readonly outlineLevel?: number;
+        }[];
+
+        if (needsBidi) {
+          const rawBidiFrags: BidiRawFragment[] = rl.fragments.map((rf) => ({
             kind: rf.kind,
             text: rf.text,
             marks: rf.marks,
             posFrom: innerContentStart + rf.relFrom,
             posTo: innerContentStart + rf.relTo,
-            relX: fx,
             width: rf.width,
             height: rl.height,
             isDynamicField: rf.isDynamicField,
-          };
-          fx += rf.width;
-          return f;
-        });
+          }));
+          const visual = layoutLineVisualFragments(
+            rawBidiFrags,
+            CELL_PADDING_H,
+            contentMaxWidth,
+            "ltr",
+            measurer,
+          );
+          lineFrags = visual.map((vf) => ({
+            kind: vf.kind,
+            text: vf.text,
+            marks: vf.marks,
+            posFrom: vf.posFrom,
+            posTo: vf.posTo,
+            relX: vf.x,
+            width: vf.width,
+            height: vf.height ?? rl.height,
+            isDynamicField: vf.isDynamicField,
+            bidiLevel: vf.bidiLevel,
+            ...(outlineLevel !== undefined ? { outlineLevel } : {}),
+          }));
+        } else {
+          let fx = CELL_PADDING_H;
+          lineFrags = rl.fragments.map((rf) => {
+            const f = {
+              kind: rf.kind,
+              text: rf.text,
+              marks: rf.marks,
+              posFrom: innerContentStart + rf.relFrom,
+              posTo: innerContentStart + rf.relTo,
+              relX: fx,
+              width: rf.width,
+              height: rl.height,
+              isDynamicField: rf.isDynamicField,
+              ...(outlineLevel !== undefined ? { outlineLevel } : {}),
+            };
+            fx += rf.width;
+            return f;
+          });
+        }
+
+        const usedW = lineFrags.reduce((sum, f) => sum + f.width, 0);
+        const alignShift =
+          align === "center"
+            ? Math.max(0, (contentMaxWidth - usedW) / 2)
+            : align === "right"
+              ? Math.max(0, contentMaxWidth - usedW)
+              : 0;
+        const shiftedFrags =
+          alignShift > 0 ? lineFrags.map((f) => ({ ...f, relX: f.relX + alignShift })) : lineFrags;
+
         const endDocPos = li === rawLines.length - 1 ? blockEnd : innerContentStart + rl.relTo;
         bands.push({
           height: rl.height,
@@ -519,7 +597,9 @@ function measureCellBands(
               height: rl.height,
               posFrom: innerContentStart + rl.relFrom,
               posTo: innerContentStart + rl.relTo,
-              fragments: frags,
+              ...(outlineLevel !== undefined ? { outlineLevel } : {}),
+              ...(align !== undefined ? { align } : {}),
+              fragments: shiftedFrags,
             },
           ],
         });
@@ -707,6 +787,8 @@ function materializeCellSliceLines(
         width: rf.width,
         height: rf.height,
         isDynamicField: rf.isDynamicField,
+        ...(rf.bidiLevel !== undefined ? { bidiLevel: rf.bidiLevel } : {}),
+        ...(rf.outlineLevel !== undefined ? { outlineLevel: rf.outlineLevel } : {}),
       }));
       outLines.push({
         blockId: tmpl.blockId,
@@ -717,6 +799,8 @@ function materializeCellSliceLines(
         posFrom: tmpl.posFrom,
         posTo: tmpl.posTo,
         ...(isRepeatedHeader ? { isRepeatedTableHeader: true } : {}),
+        ...(tmpl.outlineLevel !== undefined ? { outlineLevel: tmpl.outlineLevel } : {}),
+        ...(tmpl.align !== undefined ? { align: tmpl.align } : {}),
         fragments: frags,
       });
     }

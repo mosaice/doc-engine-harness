@@ -131,8 +131,8 @@ const hostAndInboundArb = fc
   });
 
 describe("6-Category Dependency Reconciliation Property-Based Tests", () => {
-  it("guarantees zero ID collisions, injective active mappings, and style reuse equivalence across randomized 6-category manifests", () => {
-    fc.assert(
+  it("guarantees zero ID collisions, injective active mappings, and style reuse equivalence across randomized 6-category manifests", async () => {
+    await fc.assert(
       fc.property(hostAndInboundArb, ({ host, inbound }) => {
         const outcome = reconcileInboundDependencies(host, inbound, []);
         expect(outcome.ok).toBe(true);
@@ -183,8 +183,8 @@ describe("6-Category Dependency Reconciliation Property-Based Tests", () => {
     );
   });
 
-  it("maintains repeated paste safety and single-Ctrl+Z undo atomicity over randomized colliding manifests", () => {
-    fc.assert(
+  it("maintains repeated paste safety and single-Ctrl+Z undo atomicity over randomized colliding manifests", async () => {
+    await fc.assert(
       fc.property(
         fc.record({
           commentIds: fc.uniqueArray(fc.constantFrom("c1", "c2", "c3"), {
@@ -260,8 +260,8 @@ describe("6-Category Dependency Reconciliation Property-Based Tests", () => {
     );
   });
 
-  it("enforces Fail-Closed rejection across randomized dangling references, invalid numbering IDs, and inverted bookmark ranges", () => {
-    fc.assert(
+  it("enforces Fail-Closed rejection across randomized dangling references, invalid numbering IDs, and inverted bookmark ranges", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.integer({ min: 1, max: 20 }).map((numId) => ({

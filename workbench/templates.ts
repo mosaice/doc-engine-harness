@@ -142,6 +142,7 @@ function makeBidiAnnotationsTemplate(): EditorTemplatePreset {
     createParagraph([
       createText("中文排版与 English mixed script with RTL: "),
       createText("مرحبا بالعالم שלום עולם"),
+      createAtom("comment_ref", { commentId: "c_bidi_1" }),
       createText(" — use Left/Right arrows to step visually across script boundaries."),
     ]),
     createParagraph([createText("Checklist", ["bold"])], { outlineLevel: 2 }),
@@ -172,8 +173,8 @@ function makeBidiAnnotationsTemplate(): EditorTemplatePreset {
     {
       id: "c_bidi_1",
       kind: "comment",
-      start: 2,
-      end: 28,
+      start: 48,
+      end: 109,
       startAssoc: 1,
       endAssoc: -1,
       text: "Verify visual caret order across CJK + Latin + RTL runs.",
@@ -181,8 +182,8 @@ function makeBidiAnnotationsTemplate(): EditorTemplatePreset {
     {
       id: "b_sec_1",
       kind: "bookmark",
-      start: 46,
-      end: 78,
+      start: 48,
+      end: 82,
       startAssoc: 1,
       endAssoc: -1,
       text: "mixed_script_anchor",

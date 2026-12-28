@@ -314,9 +314,9 @@ describe("Top-15 Adversarial Litmus Suite", () => {
     it("empty section boundary carrier takes 0 list increment, 0 LineBox, and projects caret without mutating selection", () => {
       const customSec = { ...DEFAULT_SECTION_PROPS, sectionType: "nextPage" as const };
       const engine = makeEngineFromDsl([
-        tp("Item one", { listNumId: 1 }),
-        tp("", { listNumId: 1, sectionProps: customSec }),
-        tp("Item two", { listNumId: 1 }),
+        tp("Item one", { listNumId: 2 }),
+        tp("", { listNumId: 2, sectionProps: customSec }),
+        tp("Item two", { listNumId: 2 }),
       ]);
 
       const carrier = engine.getState().doc.children[1] as ParagraphNode;

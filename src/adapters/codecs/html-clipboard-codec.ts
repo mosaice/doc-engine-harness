@@ -26,6 +26,7 @@ interface HtmlToken {
 const SELF_CLOSING_TAGS = new Set(["br"]);
 const ALLOWED_TAGS = new Set([
   "p",
+  "div",
   "h1",
   "h2",
   "h3",
@@ -275,7 +276,7 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
       continue;
     }
 
-    if (tag === "p" || tag === "li" || /^h[1-6]$/.test(tag)) {
+    if (tag === "p" || tag === "div" || tag === "li" || /^h[1-6]$/.test(tag)) {
       if (tok.kind === "open") {
         flushParagraph();
         if (tag === "li") {

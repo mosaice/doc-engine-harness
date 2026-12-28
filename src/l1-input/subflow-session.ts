@@ -268,6 +268,20 @@ export class HeaderFooterSubflowSessionManager {
     }
   }
 
+  /**
+   * Atomically replaces the host document and optional subflow catalog,
+   * force-closing any active subflow session cleanly (for New Blank / Open / Import / Snapshot).
+   */
+  public loadHostState(nextHostDoc: DocumentNode, catalog?: HeaderFooterCatalog): void {
+    if (this.activeSession) {
+      this.focusOwner.handBack(this.activeSession.focusEpoch, "load_host_state");
+      this.activeSession = null;
+    }
+    this.hostDoc = nextHostDoc;
+    this.catalog = catalog ?? { sections: [{}] };
+    this.hostLayout = layoutDocument(nextHostDoc, null, null, this.measurer);
+  }
+
   public evaluateSubflowCommandStates(): CommandStateSnapshot | null {
     if (!this.activeSession) return null;
     const syncedDoc = syncHostGovernanceFlags(this.activeSession.state.doc, this.hostDoc);

@@ -217,8 +217,8 @@ const arbEditOp: fc.Arbitrary<RandomEditOp> = fc.record({
 });
 
 describe("Incremental vs Cold Layout Equivalence Oracle (PBT)", () => {
-  it("matches fresh cold layoutDocument(doc, null, null) 100% after every randomized L3/L5 edit", () => {
-    fc.assert(
+  it("matches fresh cold layoutDocument(doc, null, null) 100% after every randomized L3/L5 edit", async () => {
+    await fc.assert(
       fc.property(
         fc.array(arbParagraphSpec, { minLength: 10, maxLength: 18 }),
         fc.boolean(),

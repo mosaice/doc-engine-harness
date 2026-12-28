@@ -84,8 +84,8 @@ function buildMultiSectionDoc(sectionPropsList: readonly SectionProps[]): Docume
 }
 
 describe("Header/Footer Subflows Property-Based Tests (DST)", () => {
-  it("inheritance resolution always terminates within section bounds, never underflows, and never mutates catalog", () => {
-    fc.assert(
+  it("inheritance resolution always terminates within section bounds, never underflows, and never mutates catalog", async () => {
+    await fc.assert(
       fc.property(
         catalogArb,
         fc.nat({ max: 4 }),
@@ -118,8 +118,8 @@ describe("Header/Footer Subflows Property-Based Tests (DST)", () => {
     );
   });
 
-  it("detaching linkToPrevious preserves current rendered text while isolating subsequent edits from upstream sections", () => {
-    fc.assert(
+  it("detaching linkToPrevious preserves current rendered text while isolating subsequent edits from upstream sections", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 2, max: 5 }),
         fc.string({ minLength: 1, maxLength: 10 }),
@@ -185,8 +185,8 @@ describe("Header/Footer Subflows Property-Based Tests (DST)", () => {
     );
   });
 
-  it("dynamic {PAGE}/{NUMPAGES} fields in header/footer bands always honor ADR-06 bbox snap", () => {
-    fc.assert(
+  it("dynamic {PAGE}/{NUMPAGES} fields in header/footer bands always honor ADR-06 bbox snap", async () => {
+    await fc.assert(
       fc.property(
         fc.string({ minLength: 0, maxLength: 8 }),
         fc.constantFrom<"page_number" | "num_pages">("page_number", "num_pages"),

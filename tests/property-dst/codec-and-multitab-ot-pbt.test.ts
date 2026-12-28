@@ -52,8 +52,8 @@ class InMemoryLease implements LeaderLeaseProvider {
 }
 
 describe("Property-based tests: Codecs & Multi-Tab BroadcastSequencerCore", () => {
-  it("CanonicalJsonCodec preserves invariants and plain text across arbitrary paragraphs", () => {
-    fc.assert(
+  it("CanonicalJsonCodec preserves invariants and plain text across arbitrary paragraphs", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.string({ minLength: 0, maxLength: 32 }), { minLength: 1, maxLength: 6 }),
         (lines) => {
@@ -71,9 +71,9 @@ describe("Property-based tests: Codecs & Multi-Tab BroadcastSequencerCore", () =
     );
   });
 
-  it("MarkdownCodec always yields invariant-valid documents for arbitrary safe text", () => {
+  it("MarkdownCodec always yields invariant-valid documents for arbitrary safe text", async () => {
     const safeChar = fc.stringMatching(/^[a-zA-Z0-9 ]{1,20}$/);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(safeChar, { minLength: 0, maxLength: 5 }), (lines) => {
         const md = lines.join("\n\n");
         const parsed = MarkdownCodec.deserialize(md);
@@ -85,8 +85,8 @@ describe("Property-based tests: Codecs & Multi-Tab BroadcastSequencerCore", () =
     );
   });
 
-  it("BroadcastSequencerCore converges with late-joining Tab C at v25 and mid-flight leader failover", () => {
-    fc.assert(
+  it("BroadcastSequencerCore converges with late-joining Tab C at v25 and mid-flight leader failover", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({

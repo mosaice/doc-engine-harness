@@ -35,8 +35,8 @@ const arbValidAnchorInput = fc.record({
 });
 
 describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
-  it("Property 1: all valid WpAnchorInput round-trip through buildWpAnchorXml -> normalizeInboundFloatingOrWatermark identically", () => {
-    fc.assert(
+  it("Property 1: all valid WpAnchorInput round-trip through buildWpAnchorXml -> normalizeInboundFloatingOrWatermark identically", async () => {
+    await fc.assert(
       fc.property(arbValidAnchorInput, (input) => {
         const built = buildWpAnchorXml(input);
         expect(built.ok).toBe(true);
@@ -68,7 +68,7 @@ describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
     );
   });
 
-  it("Property 2: any non-positive or non-finite extentCx/extentCy is 100% rejected Fail-Closed", () => {
+  it("Property 2: any non-positive or non-finite extentCx/extentCy is 100% rejected Fail-Closed", async () => {
     const arbInvalidExtent = fc.oneof(
       fc.integer({ min: -10_000_000, max: 0 }),
       fc.constant(Number.NaN),
@@ -77,7 +77,7 @@ describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
       fc.double({ min: -1e9, max: 0, noNaN: true }),
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         arbValidAnchorInput,
         arbInvalidExtent,
@@ -97,12 +97,12 @@ describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
     );
   });
 
-  it("Property 3: any negative distT/B/L/R (including fractional [-1, 0)) is 100% rejected Fail-Closed", () => {
+  it("Property 3: any negative distT/B/L/R (including fractional [-1, 0)) is 100% rejected Fail-Closed", async () => {
     const arbNegDist = fc.oneof(
       fc.integer({ min: -1_000_000, max: -1 }),
       fc.double({ min: -1, max: -1e-6, noNaN: true }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         arbValidAnchorInput,
         arbNegDist,
@@ -119,14 +119,14 @@ describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
     );
   });
 
-  it("Property 4: valid VML unit dimensions convert accurately to EMU + pt, and non-positive VML dimensions are 100% rejected", () => {
+  it("Property 4: valid VML unit dimensions convert accurately to EMU + pt, and non-positive VML dimensions are 100% rejected", async () => {
     const unitEntries = Object.entries(specJson.unitToEmu) as [
       keyof typeof specJson.unitToEmu,
       number,
     ][];
     const arbUnitEntry = fc.constantFrom(...unitEntries);
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         arbUnitEntry,
         fc.integer({ min: 1, max: 200 }),
@@ -146,7 +146,7 @@ describe("OOXML/VML Anti-Corruption Property-Based Tests (fast-check)", () => {
       { numRuns: 150 },
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(arbUnitEntry, fc.integer({ min: -500, max: 0 }), ([unit], badW) => {
         const vml = `<v:shape id="PowerPlusWaterMarkObject" style="width:${badW}${unit};height:10pt"><v:textpath string="BAD"/></v:shape>`;
         const res = normalizeInboundFloatingOrWatermark(vml);
