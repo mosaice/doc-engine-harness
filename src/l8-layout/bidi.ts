@@ -1,6 +1,12 @@
 import bidiSpecJson from "../../spec/bidi-direction.json" with { type: "json" };
 import type { ElementKind, MarkSet } from "../l0-model/index.ts";
-import { charAdvanceWidth, measureStringWidth } from "./primitives.ts";
+import {
+  DETERMINISTIC_TEXT_MEASURER,
+  hitTestTextFragment,
+  measureFragmentOffsetX,
+  resolveFragmentFontSpec,
+  type TextMeasurer,
+} from "./primitives.ts";
 
 export type BidiDirection = "ltr" | "rtl";
 export type BidiBaseDirection = "ltr" | "rtl" | "auto";
@@ -49,6 +55,7 @@ export interface BidiRawFragment {
   readonly isDynamicField: boolean;
   readonly y?: number;
   readonly height?: number;
+  readonly outlineLevel?: number;
 }
 
 export interface BidiVisualFragment {
@@ -64,6 +71,7 @@ export interface BidiVisualFragment {
   readonly isDynamicField: boolean;
   readonly y?: number;
   readonly height?: number;
+  readonly outlineLevel?: number;
 }
 
 export interface BidiHitTestResult {
@@ -642,6 +650,7 @@ export function layoutLineVisualFragments(
   lineStartX: number,
   lineWidth: number,
   baseDir: BidiBaseDirection = "ltr",
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): readonly BidiVisualFragment[] {
   if (rawFragments.length === 0) return [];
 
@@ -680,6 +689,7 @@ export function layoutLineVisualFragments(
     readonly isDynamicField: boolean;
     readonly y?: number;
     readonly height?: number;
+    readonly outlineLevel?: number;
   }
 
   const pending: PendingFrag[] = [];
@@ -702,12 +712,14 @@ export function layoutLineVisualFragments(
         isDynamicField: frag.isDynamicField,
         ...(frag.y !== undefined ? { y: frag.y } : {}),
         ...(frag.height !== undefined ? { height: frag.height } : {}),
+        ...(frag.outlineLevel !== undefined ? { outlineLevel: frag.outlineLevel } : {}),
       });
       continue;
     }
 
     // Split text fragment wherever BiDi level changes
     const subParts: Array<{ start: number; end: number; level: number; rawW: number }> = [];
+    const fragStyle = resolveFragmentFontSpec(frag.marks, frag.outlineLevel);
     let s = 0;
     while (s < frag.text.length) {
       const lv = offsetLevels[slice.vStart + s]!;
@@ -720,7 +732,7 @@ export function layoutLineVisualFragments(
         start: s,
         end: e,
         level: lv,
-        rawW: measureStringWidth(subStr, frag.marks),
+        rawW: measurer.measureWidth(subStr, fragStyle),
       });
       s = e;
     }
@@ -739,6 +751,7 @@ export function layoutLineVisualFragments(
         isDynamicField: frag.isDynamicField,
         ...(frag.y !== undefined ? { y: frag.y } : {}),
         ...(frag.height !== undefined ? { height: frag.height } : {}),
+        ...(frag.outlineLevel !== undefined ? { outlineLevel: frag.outlineLevel } : {}),
       });
     } else {
       const totalRaw = subParts.reduce((acc, p) => acc + p.rawW, 0);
@@ -767,6 +780,7 @@ export function layoutLineVisualFragments(
           isDynamicField: frag.isDynamicField,
           ...(frag.y !== undefined ? { y: frag.y } : {}),
           ...(frag.height !== undefined ? { height: frag.height } : {}),
+          ...(frag.outlineLevel !== undefined ? { outlineLevel: frag.outlineLevel } : {}),
         });
       }
     }
@@ -796,21 +810,12 @@ export function layoutLineVisualFragments(
       isDynamicField: f.isDynamicField,
       ...(f.y !== undefined ? { y: f.y } : {}),
       ...(f.height !== undefined ? { height: f.height } : {}),
+      ...(f.outlineLevel !== undefined ? { outlineLevel: f.outlineLevel } : {}),
     });
     cursorX += f.width;
   }
 
   return out;
-}
-
-function scaledSubWidth(frag: BidiVisualFragment, utf16PrefixLen: number): number {
-  if (utf16PrefixLen <= 0) return 0;
-  if (utf16PrefixLen >= frag.text.length) return frag.width;
-  const fullRaw = measureStringWidth(frag.text, frag.marks);
-  if (fullRaw <= 0) return (frag.width * utf16PrefixLen) / frag.text.length;
-  const prefixRaw = measureStringWidth(frag.text.slice(0, utf16PrefixLen), frag.marks);
-  if (fullRaw === frag.width) return prefixRaw;
-  return (prefixRaw / fullRaw) * frag.width;
 }
 
 function trailingEdgeX(frag: BidiVisualFragment): number {
@@ -856,6 +861,7 @@ export function queryBidiCaretX(
   baseDir: BidiDirection,
   logicalPos: number,
   affinity: BidiAffinity,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): number {
   if (visualFragments.length === 0) {
     return baseDir === "rtl" ? lineStartX + lineWidth : lineStartX;
@@ -878,9 +884,7 @@ export function queryBidiCaretX(
       if (frag.posFrom === clampedPos) nextFrag = frag;
       if (clampedPos > frag.posFrom && clampedPos < frag.posTo) {
         if (frag.kind === "text") {
-          const offset = clampedPos - frag.posFrom;
-          const dx = scaledSubWidth(frag, offset);
-          return frag.direction === "ltr" ? frag.x + dx : frag.x + frag.width - dx;
+          return measureFragmentOffsetX(frag, clampedPos - frag.posFrom, measurer);
         }
         return affinity === "backward" ? trailingEdgeX(frag) : leadingEdgeX(frag);
       }
@@ -909,6 +913,7 @@ export function hitTestBidiFragments(
   linePosFrom: number,
   _lineStartX: number,
   clickX: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): BidiHitTestResult {
   if (visualFragments.length === 0) {
     return { pos: linePosFrom, affinity: "forward", hitDynamicField: false };
@@ -940,40 +945,8 @@ export function hitTestBidiFragments(
           : { pos: frag.posFrom, affinity: "forward", hitDynamicField: false };
       }
 
-      const bold = frag.marks.includes("bold");
-      const fullRaw = measureStringWidth(frag.text, frag.marks);
-      const scale = fullRaw > 0 ? frag.width / fullRaw : 1;
-
-      if (frag.direction === "ltr") {
-        let accX = frag.x;
-        let i = 0;
-        while (i < frag.text.length) {
-          const cp = frag.text.codePointAt(i)!;
-          const step = cp > 0xffff ? 2 : 1;
-          const gw = charAdvanceWidth(cp, bold) * scale;
-          if (clickX <= accX + gw / 2) {
-            return { pos: frag.posFrom + i, affinity: "forward", hitDynamicField: false };
-          }
-          accX += gw;
-          i += step;
-        }
-        return { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
-      }
-
-      // RTL text fragment: logical offset increases from RIGHT edge leftward
-      let accX = frag.x + frag.width;
-      let i = 0;
-      while (i < frag.text.length) {
-        const cp = frag.text.codePointAt(i)!;
-        const step = cp > 0xffff ? 2 : 1;
-        const gw = charAdvanceWidth(cp, bold) * scale;
-        if (clickX >= accX - gw / 2) {
-          return { pos: frag.posFrom + i, affinity: "forward", hitDynamicField: false };
-        }
-        accX -= gw;
-        i += step;
-      }
-      return { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
+      const hit = hitTestTextFragment(frag, clickX, measurer);
+      return { pos: hit.pos, affinity: hit.affinity, hitDynamicField: false };
     }
   }
 
@@ -991,6 +964,7 @@ export function hitTestBidiFragments(
 export function buildVisualCaretStops(
   visualFragments: readonly BidiVisualFragment[],
   linePosFrom: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): readonly BidiCaretStop[] {
   if (visualFragments.length === 0) {
     return [{ pos: linePosFrom, affinity: "forward" }];
@@ -1020,8 +994,7 @@ export function buildVisualCaretStops(
 
     const offsetX = (off: number): number => {
       if (frag.kind === "text" && frag.text.length > 0) {
-        const dx = scaledSubWidth(frag, off);
-        return frag.direction === "ltr" ? frag.x + dx : frag.x + frag.width - dx;
+        return measureFragmentOffsetX(frag, off, measurer);
       }
       if (off === 0) return leadingEdgeX(frag);
       return trailingEdgeX(frag);

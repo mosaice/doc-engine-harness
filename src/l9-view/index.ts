@@ -1,6 +1,12 @@
 import commandsSpecJson from "../../spec/commands-and-denials.json" with { type: "json" };
 import type { CommandId, CommandStateSnapshot, DenialCode } from "../l3-commands/contracts.ts";
-import { type LayoutSnapshot, type PageBox, queryCaretGeometry } from "../l8-layout/index.ts";
+import {
+  type LayoutSnapshot,
+  type PageBox,
+  queryCaretGeometry,
+  querySelectionRects,
+  type TextMeasurer,
+} from "../l8-layout/index.ts";
 
 export interface ViewPreferences {
   readonly hidePageWhitespace: boolean;
@@ -110,8 +116,9 @@ export function paintFormOfCaret(
   modelPos: number,
   affinity: "backward" | "forward" = "forward",
   horizontalPad = 24,
+  measurer?: TextMeasurer,
 ): ScreenCaretOverlay {
-  const local = queryCaretGeometry(layout, modelPos, affinity);
+  const local = queryCaretGeometry(layout, modelPos, affinity, measurer);
   const placement = stack.placements[local.pageIndex] ?? stack.placements[0]!;
   const pageLeft =
     horizontalPad + (stack.totalCanvasWidth - horizontalPad * 2 - placement.page.pageWidth) / 2;
@@ -129,6 +136,52 @@ export function paintFormOfCaret(
     pageIndex: local.pageIndex,
     isProjectedCollapsedCarrier: local.isProjectedCollapsedCarrier,
   };
+}
+
+export interface ScreenSelectionRect {
+  readonly pageIndex: number;
+  readonly screenX: number;
+  readonly screenY: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Pure L9 screen-space selection highlight projection (`paintFormOfSelectionRects`).
+ * Translates and vertically clips L8 `querySelectionRects` through `PlacementStack`
+ * (`canonicalVisibleBounds` + `displayOffsetY`) with zero domain branching.
+ */
+export function paintFormOfSelectionRects(
+  layout: LayoutSnapshot,
+  stack: PlacementStack,
+  fromPos: number,
+  toPos: number,
+  horizontalPad = 24,
+  measurer?: TextMeasurer,
+): readonly ScreenSelectionRect[] {
+  const pageRects = querySelectionRects(layout, fromPos, toPos, measurer);
+  const out: ScreenSelectionRect[] = [];
+
+  for (const rect of pageRects) {
+    const placement = stack.placements[rect.pageIndex];
+    if (!placement) continue;
+    const { cropTop, cropBottom } = placement.canonicalVisibleBounds;
+    const visTop = Math.max(cropTop, rect.y);
+    const visBottom = Math.min(cropBottom, rect.y + rect.height);
+    if (visBottom <= visTop) continue;
+
+    const pageLeft =
+      horizontalPad + (stack.totalCanvasWidth - horizontalPad * 2 - placement.page.pageWidth) / 2;
+    out.push({
+      pageIndex: rect.pageIndex,
+      screenX: pageLeft + rect.x,
+      screenY: placement.displayOffsetY + (visTop - cropTop),
+      width: rect.width,
+      height: visBottom - visTop,
+    });
+  }
+
+  return out;
 }
 
 /** Inverse screen -> page-local coordinate conversion honoring `canonicalVisibleBounds`. */

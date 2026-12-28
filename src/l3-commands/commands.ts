@@ -1,18 +1,30 @@
 import commandsSpecJson from "../../spec/commands-and-denials.json" with { type: "json" };
 import {
+  type AnnotationEntry,
+  type AnnotationKind,
+  allocateNodeId,
+  type BlockNode,
   canonicalizeMarks,
+  collectCommentRefPositions,
   createAtom,
   createParagraph,
+  createTable,
+  createTableCell,
+  createTableRow,
   createText,
   type DocumentNode,
+  type FloatingObstacleSpec,
+  type InlineAtomKind,
   isTwoStepDeleteKind,
   type MarkSet,
   type MarkType,
   nodeSize,
+  type ParagraphAttrs,
   type ParagraphNode,
   resolvePos,
   type SectionBreakType,
   type SectionProps,
+  type TableRowNode,
 } from "../l0-model/index.ts";
 import {
   type CanonicalSelection,
@@ -59,7 +71,26 @@ export type CommandExecutionOutcome =
     };
 
 export type CommandParams =
-  { readonly text: string } | { readonly sectionType?: SectionBreakType } | undefined;
+  | { readonly text: string }
+  | { readonly sectionType?: SectionBreakType }
+  | { readonly align: "left" | "center" | "right" }
+  | { readonly level: 0 | 1 | 2 }
+  | { readonly listNumId?: number }
+  | { readonly rows?: number; readonly cols?: number }
+  | { readonly position?: "above" | "below" }
+  | {
+      readonly id?: string;
+      readonly width?: number;
+      readonly height?: number;
+      readonly offsetY?: number;
+    }
+  | {
+      readonly annotationKind: AnnotationKind;
+      readonly text?: string;
+      readonly id?: string;
+    }
+  | { readonly id: string }
+  | undefined;
 
 export type RemovalOwnerRoute =
   | { readonly owner: "table_cells_clear"; readonly cellPositions: readonly number[] }
@@ -576,30 +607,213 @@ function executeMultiCellClear(
     : denialResponse(sealed.denialCode, sealed.diagnostic);
 }
 
+interface LocatedParagraph {
+  readonly openPos: number;
+  readonly node: ParagraphNode;
+}
+
+function collectTouchedParagraphs(
+  doc: DocumentNode,
+  selection: CanonicalSelection,
+): readonly LocatedParagraph[] {
+  const out: LocatedParagraph[] = [];
+  const selFrom = selection.from;
+  const selTo = selection.to;
+  const isEmpty = selection.empty;
+  const cellSet: ReadonlySet<number> | null =
+    selection.kind === "cell" ? new Set<number>(selection.cellPositions) : null;
+
+  const walkBlocks = (blocks: readonly BlockNode[], startPos: number, inSelectedCell: boolean) => {
+    let cursor = startPos;
+    for (const block of blocks) {
+      const size = nodeSize(block);
+      const end = cursor + size;
+      if (block.kind === "paragraph") {
+        const touched = inSelectedCell
+          ? true
+          : isEmpty
+            ? selFrom >= cursor && selFrom <= end
+            : end > selFrom && cursor < selTo;
+        if (touched) {
+          out.push({ openPos: cursor, node: block });
+        }
+      } else {
+        let rowCursor = cursor + 1;
+        for (const row of block.children) {
+          let cellCursor = rowCursor + 1;
+          for (const cell of row.children) {
+            const cellSize = nodeSize(cell);
+            const cellEnd = cellCursor + cellSize;
+            const cellSelected = inSelectedCell || (cellSet?.has(cellCursor) ?? false);
+            if (cellSelected || (cellEnd >= selFrom && cellCursor <= selTo)) {
+              walkBlocks(cell.children, cellCursor + 1, cellSelected);
+            }
+            cellCursor = cellEnd;
+          }
+          rowCursor += nodeSize(row);
+        }
+      }
+      cursor = end;
+    }
+  };
+
+  walkBlocks(doc.children, 0, false);
+  return out;
+}
+
+function executeToggleMark(
+  state: EngineStateSnapshot,
+  commandId: CommandId,
+  markType: MarkType,
+): CommandExecutionOutcome {
+  const { doc, selection } = state;
+  const active = activeMarksAtSelection(doc, selection);
+  const hasMark = active.includes(markType);
+
+  if (selection.empty) {
+    // Law G1: toggle pending storedMarks on selection without mutating document tree!
+    const nextMarks = hasMark
+      ? active.filter((m) => m !== markType)
+      : canonicalizeMarks([...active, markType]);
+    const nextSelection = commitSelectionWrite(
+      doc,
+      {
+        kind: "text",
+        anchor: selection.anchor,
+        head: selection.head,
+        affinity: selection.affinity,
+        storedMarks: nextMarks,
+      },
+      "local_command",
+    );
+    return {
+      status: "selection_only",
+      nextState: { ...state, selection: nextSelection },
+    };
+  }
+
+  const sealed = sealTransaction({
+    before: state,
+    commandId,
+    historyCoalesce: false,
+    draftSteps: [
+      {
+        kind: "mark",
+        op: hasMark ? "remove" : "add",
+        from: selection.from,
+        to: selection.to,
+        mark: markType,
+      },
+    ],
+  });
+  return sealed.ok
+    ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
+    : denialResponse(sealed.denialCode, sealed.diagnostic);
+}
+
+function executeParagraphAttrCommand(
+  state: EngineStateSnapshot,
+  commandId: CommandId,
+  computeNextAttrs: (
+    para: ParagraphNode,
+    touched: readonly LocatedParagraph[],
+    index: number,
+  ) => ParagraphAttrs | null,
+): CommandExecutionOutcome {
+  const touched = collectTouchedParagraphs(state.doc, state.selection);
+  if (touched.length === 0) return { status: "noop", nextState: state };
+
+  const steps: Step[] = [];
+  for (let i = 0; i < touched.length; i += 1) {
+    const target = touched[i]!;
+    const nextAttrs = computeNextAttrs(target.node, touched, i);
+    if (nextAttrs !== null) {
+      steps.push({
+        kind: "attr",
+        pos: target.openPos,
+        attrs: nextAttrs,
+      });
+    }
+  }
+  if (steps.length === 0) return { status: "noop", nextState: state };
+
+  const sealed = sealTransaction({
+    before: state,
+    commandId,
+    historyCoalesce: false,
+    draftSteps: steps,
+  });
+  return sealed.ok
+    ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
+    : denialResponse(sealed.denialCode, sealed.diagnostic);
+}
+
+function executeInlineAtomInsertion(
+  state: EngineStateSnapshot,
+  commandId: CommandId,
+  atomKind: InlineAtomKind,
+): CommandExecutionOutcome {
+  return executeInlineNodeInsertion(state, commandId, false, createAtom(atomKind));
+}
+
+function resolveActiveParagraph(
+  doc: DocumentNode,
+  selection: CanonicalSelection,
+): ParagraphNode | null {
+  const $pos = resolvePos(doc, selection.from);
+  if ($pos.parent.kind === "paragraph") return $pos.parent;
+  const touched = collectTouchedParagraphs(doc, selection);
+  return touched[0]?.node ?? null;
+}
+
 /**
  * Evaluates the read-only `CommandStateSnapshot` for L9 UI toolbars (`evaluate ⇔ execute` single source).
  */
 export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateSnapshot {
   const activeMarks = activeMarksAtSelection(state.doc, state.selection);
   const govSection = resolveGoverningSectionProps(state.doc, state.selection.from);
+  const activePara = resolveActiveParagraph(state.doc, state.selection);
+  const inTableRow = findAncestorOfKind(state.doc, state.selection.from, "table_row") !== null;
+  const inTableCell =
+    findAncestorOfKind(state.doc, state.selection.from, "table_cell") !== null ||
+    findAncestorOfKind(state.doc, state.selection.to, "table_cell") !== null;
   const commandIds = Object.keys(commandsSpecJson.commands) as CommandId[];
   const items = {} as Record<CommandId, CommandEvaluationItem>;
 
   for (const id of commandIds) {
     const spec = commandsSpecJson.commands[id];
     const admission = evaluateCommandAdmission(state, id);
+    let enabled = admission.allowed;
+    let denialCode: DenialCode | null = admission.allowed ? null : admission.denialCode;
+
+    if (enabled && id === "insert_table_row" && !inTableRow) {
+      enabled = false;
+      denialCode = "NO_TABLE_IN_CONTEXT";
+    } else if (enabled && id === "insert_table" && inTableCell) {
+      enabled = false;
+      denialCode = "NESTED_TABLE_UNSUPPORTED";
+    }
+
     const active =
       id === "toggle_bold"
         ? activeMarks.includes("bold")
-        : id === "set_section_orientation"
-          ? govSection.props.orientation === "landscape"
-          : false;
+        : id === "toggle_italic"
+          ? activeMarks.includes("italic")
+          : id === "toggle_underline"
+            ? activeMarks.includes("underline")
+            : id === "set_heading_level"
+              ? (activePara?.attrs.outlineLevel ?? 0) > 0
+              : id === "toggle_list"
+                ? (activePara?.attrs.listNumId ?? 0) > 0
+                : id === "set_section_orientation"
+                  ? govSection.props.orientation === "landscape"
+                  : false;
     items[id] = {
       id,
       label: spec.label,
-      enabled: admission.allowed,
+      enabled,
       active,
-      denialCode: admission.allowed ? null : admission.denialCode,
+      denialCode,
     };
   }
 
@@ -769,45 +983,232 @@ export function executeCommand(
   }
 
   if (commandId === "toggle_bold") {
-    const active = activeMarksAtSelection(doc, selection);
-    const hasBold = active.includes("bold");
-    const mark: MarkType = "bold";
+    return executeToggleMark(state, commandId, "bold");
+  }
 
-    if (selection.empty) {
-      // Law G1: toggle pending storedMarks on selection without mutating document tree!
-      const nextMarks = hasBold
-        ? active.filter((m) => m !== "bold")
-        : canonicalizeMarks([...active, "bold"]);
-      const nextSelection = commitSelectionWrite(
-        doc,
-        {
-          kind: "text",
-          anchor: selection.anchor,
-          head: selection.head,
-          affinity: selection.affinity,
-          storedMarks: nextMarks,
-        },
-        "local_command",
-      );
-      return {
-        status: "selection_only",
-        nextState: { ...state, selection: nextSelection },
-      };
+  if (commandId === "toggle_italic") {
+    return executeToggleMark(state, commandId, "italic");
+  }
+
+  if (commandId === "toggle_underline") {
+    return executeToggleMark(state, commandId, "underline");
+  }
+
+  if (commandId === "insert_hard_break") {
+    return executeInlineAtomInsertion(state, commandId, "hard_break");
+  }
+
+  if (commandId === "set_paragraph_align") {
+    const align = params && "align" in params ? params.align : "left";
+    return executeParagraphAttrCommand(state, commandId, (para) => {
+      if ((para.attrs.align ?? "left") === align && para.attrs.align === align) return null;
+      return { ...para.attrs, align };
+    });
+  }
+
+  if (commandId === "set_heading_level") {
+    const level = params && "level" in params ? params.level : 0;
+    return executeParagraphAttrCommand(state, commandId, (para) => {
+      if (level === 0) {
+        if (para.attrs.outlineLevel === undefined) return null;
+        const { outlineLevel: _drop, ...rest } = para.attrs;
+        return rest;
+      }
+      if (para.attrs.outlineLevel === level) return null;
+      return { ...para.attrs, outlineLevel: level };
+    });
+  }
+
+  if (commandId === "toggle_list") {
+    const targetListId =
+      params && "listNumId" in params && params.listNumId !== undefined ? params.listNumId : 1;
+    return executeParagraphAttrCommand(state, commandId, (para, touched) => {
+      const allMatch = touched.every((t) => t.node.attrs.listNumId === targetListId);
+      if (allMatch) {
+        const { listNumId: _drop, ...rest } = para.attrs;
+        return rest;
+      }
+      return { ...para.attrs, listNumId: targetListId };
+    });
+  }
+
+  if (commandId === "insert_table") {
+    if (
+      findAncestorOfKind(doc, selection.from, "table_cell") ||
+      findAncestorOfKind(doc, selection.to, "table_cell")
+    ) {
+      return denialResponse("NESTED_TABLE_UNSUPPORTED");
+    }
+    const rawRows = params && "rows" in params && params.rows !== undefined ? params.rows : 3;
+    const rawCols = params && "cols" in params && params.cols !== undefined ? params.cols : 3;
+    const rows = Math.max(1, Math.min(12, Math.floor(rawRows)));
+    const cols = Math.max(1, Math.min(8, Math.floor(rawCols)));
+
+    const tableRows = Array.from({ length: rows }, () =>
+      createTableRow(Array.from({ length: cols }, () => createTableCell([createParagraph([])]))),
+    );
+    const tableNode = createTable(tableRows);
+
+    const $from = resolvePos(doc, selection.from);
+    const rootFrame = $from.path[0]!;
+    let insertPos = 0;
+    const targetBlockIdx = Math.min(rootFrame.childIndex, Math.max(0, doc.children.length - 1));
+    for (let i = 0; i <= targetBlockIdx && i < doc.children.length; i += 1) {
+      insertPos += nodeSize(doc.children[i]!);
     }
 
+    const caretInFirstCell = insertPos + 4;
     const sealed = sealTransaction({
       before: state,
       commandId,
       historyCoalesce: false,
       draftSteps: [
         {
-          kind: "mark",
-          op: hasBold ? "remove" : "add",
-          from: selection.from,
-          to: selection.to,
-          mark,
+          kind: "replace",
+          from: insertPos,
+          to: insertPos,
+          slice: new Slice([tableNode], 0, 0),
         },
       ],
+      selectionAfter: {
+        kind: "text",
+        anchor: caretInFirstCell,
+        head: caretInFirstCell,
+        affinity: "forward",
+      },
+    });
+    return sealed.ok
+      ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
+      : denialResponse(sealed.denialCode, sealed.diagnostic);
+  }
+
+  if (commandId === "insert_table_row") {
+    const rowAncestor = findAncestorOfKind(doc, selection.from, "table_row");
+    if (!rowAncestor) return denialResponse("NO_TABLE_IN_CONTEXT");
+    const rowNode = rowAncestor.node as TableRowNode;
+    const colBudget = Math.max(
+      1,
+      rowNode.children.reduce((acc, c) => acc + Math.max(1, Math.floor(c.attrs.colSpan ?? 1)), 0),
+    );
+    const newRow = createTableRow(
+      Array.from({ length: colBudget }, () => createTableCell([createParagraph([])])),
+    );
+    const position = params && "position" in params && params.position ? params.position : "below";
+    const insertPos =
+      position === "above" ? rowAncestor.openPos : rowAncestor.openPos + nodeSize(rowNode);
+    const caretInNewRow = insertPos + 3;
+    const sealed = sealTransaction({
+      before: state,
+      commandId,
+      historyCoalesce: false,
+      draftSteps: [
+        {
+          kind: "replace",
+          from: insertPos,
+          to: insertPos,
+          slice: new Slice([newRow], 0, 0),
+        },
+      ],
+      selectionAfter: {
+        kind: "text",
+        anchor: caretInNewRow,
+        head: caretInNewRow,
+        affinity: "forward",
+      },
+    });
+    return sealed.ok
+      ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
+      : denialResponse(sealed.denialCode, sealed.diagnostic);
+  }
+
+  if (commandId === "insert_num_pages") {
+    return executeInlineAtomInsertion(state, commandId, "num_pages");
+  }
+
+  if (commandId === "insert_floating_box") {
+    const width =
+      params && "width" in params && params.width !== undefined ? Math.max(16, params.width) : 140;
+    const height =
+      params && "height" in params && params.height !== undefined
+        ? Math.max(16, params.height)
+        : 84;
+    const offsetY =
+      params && "offsetY" in params && params.offsetY !== undefined ? params.offsetY : 0;
+    const id = params && "id" in params && params.id ? params.id : allocateNodeId("float");
+    const spec: FloatingObstacleSpec = { id, width, height, offsetY };
+    return executeParagraphAttrCommand(state, commandId, (para, _touched, idx) => {
+      if (idx > 0) return null;
+      return {
+        ...para.attrs,
+        floatingObstacles: [...(para.attrs.floatingObstacles ?? []), spec],
+      };
+    });
+  }
+
+  if (commandId === "add_annotation") {
+    const annotationKind: AnnotationKind =
+      params && "annotationKind" in params ? params.annotationKind : "bookmark";
+    if (annotationKind === "comment" && selection.empty) {
+      return denialResponse("ANNOTATION_RANGE_INVALID");
+    }
+    const id =
+      params && "id" in params && params.id
+        ? params.id
+        : allocateNodeId(annotationKind === "comment" ? "cmt" : "bm");
+    const text = params && "text" in params ? params.text : undefined;
+    const entry: AnnotationEntry = {
+      id,
+      kind: annotationKind,
+      start: selection.from,
+      end: selection.to,
+      startAssoc: annotationKind === "bookmark" ? -1 : 1,
+      endAssoc: 1,
+      ...(text !== undefined ? { text } : {}),
+    };
+    const steps: Step[] = [];
+    if (annotationKind === "comment") {
+      const refAtom = createAtom("comment_ref", { commentId: id });
+      steps.push({
+        kind: "replace",
+        from: selection.to,
+        to: selection.to,
+        slice: new Slice([refAtom], 0, 0),
+      });
+    }
+    steps.push({ kind: "annotation", action: "upsert", entry });
+    const sealed = sealTransaction({
+      before: state,
+      commandId,
+      historyCoalesce: false,
+      draftSteps: steps,
+    });
+    return sealed.ok
+      ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
+      : denialResponse(sealed.denialCode, sealed.diagnostic);
+  }
+
+  if (commandId === "remove_annotation") {
+    const id = params && "id" in params ? params.id : undefined;
+    if (!id) return { status: "noop", nextState: state };
+    const existing = state.annotations.find((a) => a.id === id);
+    if (!existing) return { status: "noop", nextState: state };
+    const steps: Step[] = [{ kind: "annotation", action: "remove", entry: existing }];
+    if (existing.kind === "comment") {
+      const refPos = collectCommentRefPositions(doc).get(existing.id);
+      if (refPos !== undefined) {
+        steps.push({
+          kind: "replace",
+          from: refPos,
+          to: refPos + 1,
+          slice: Slice.EMPTY,
+        });
+      }
+    }
+    const sealed = sealTransaction({
+      before: state,
+      commandId,
+      historyCoalesce: false,
+      draftSteps: steps,
     });
     return sealed.ok
       ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
@@ -906,8 +1307,7 @@ export function executeCommand(
   }
 
   if (commandId === "insert_page_number") {
-    const pageAtom = createAtom("page_number");
-    return executeInlineNodeInsertion(state, commandId, false, pageAtom);
+    return executeInlineAtomInsertion(state, commandId, "page_number");
   }
 
   if (commandId === "delete_table_row") {

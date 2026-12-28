@@ -46,6 +46,114 @@
       "blockedOnForwardMixedTable": false,
       "label": "Bold"
     },
+    "toggle_italic": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Italic"
+    },
+    "toggle_underline": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Underline"
+    },
+    "insert_hard_break": {
+      "owner": "l3-commands/text-editing",
+      "operationCategory": "input",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": true,
+      "label": "Insert Line Break"
+    },
+    "set_paragraph_align": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Paragraph Alignment"
+    },
+    "set_heading_level": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Heading Level"
+    },
+    "toggle_list": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Toggle List"
+    },
+    "insert_table": {
+      "owner": "l3-commands/table-commands",
+      "operationCategory": "structural",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": true,
+      "blockedOnForwardMixedTable": false,
+      "label": "Insert Table"
+    },
+    "insert_table_row": {
+      "owner": "l3-commands/table-commands",
+      "operationCategory": "structural",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": true,
+      "blockedOnForwardMixedTable": false,
+      "label": "Insert Table Row"
+    },
+    "insert_num_pages": {
+      "owner": "l3-commands/field-commands",
+      "operationCategory": "input",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": true,
+      "label": "Insert Total Pages"
+    },
+    "insert_floating_box": {
+      "owner": "l3-commands/layout-objects",
+      "operationCategory": "structural",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": true,
+      "blockedOnForwardMixedTable": false,
+      "label": "Insert Floating Box"
+    },
+    "add_annotation": {
+      "owner": "l3-commands/annotations",
+      "operationCategory": "annotation",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Add Annotation"
+    },
+    "remove_annotation": {
+      "owner": "l3-commands/annotations",
+      "operationCategory": "annotation",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Remove Annotation"
+    },
     "insert_section_break": {
       "owner": "l3-commands/section-commands",
       "operationCategory": "structural",
@@ -142,6 +250,16 @@
       "category": "internal",
       "messageZh": "事务收尾结构结算未收敛，已整笔回滚保护文档一致性。",
       "messageEn": "Transaction seal failed to converge; rolled back atomically."
+    },
+    "ANNOTATION_RANGE_INVALID": {
+      "category": "target",
+      "messageZh": "批注需要非空文本选区，请先选中内容后再添加批注。",
+      "messageEn": "Comments require a non-empty text selection."
+    },
+    "NESTED_TABLE_UNSUPPORTED": {
+      "category": "context",
+      "messageZh": "当前光标已在表格单元格内，不支持通过命令嵌套插入表格。",
+      "messageEn": "Inserting a table inside an existing table cell is not supported."
     }
   }
 }
