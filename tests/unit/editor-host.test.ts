@@ -18,6 +18,7 @@ import {
 } from "../../host/index.ts";
 import { createDocument, createParagraph, createText } from "../../src/l0-model/index.ts";
 import { DocumentEngineCoordinator } from "../../src/l1-input/index.ts";
+import { breakParagraphIntoLines } from "../../src/l8-layout/index.ts";
 
 class FakeTextarea implements TextareaLike {
   public value = "";
@@ -593,5 +594,18 @@ describe("Browser Broadcast Bus, Leader Lease & Draft Storage", () => {
     expect(throwingStorage.set("draft", "hello")).toBe(false);
     expect(throwingStorage.get("draft")).toBeNull();
     expect(throwingStorage.clear("draft")).toBe(false);
+  });
+
+  it("wraps ASCII words at whitespace boundaries with proportional CanvasTextMeasurer", () => {
+    const measurer = new CanvasTextMeasurer({
+      autoHookDocumentFonts: false,
+      backend: (_fontCss, text) => text.length * 8,
+    });
+    const para = createParagraph([createText("repeating table headers across page boundaries")]);
+    // 34 chars * 8px = 272px -> "repeating table headers across pag" fits, "page" must wrap intact!
+    const lines = breakParagraphIntoLines(para, 272, "1", "1", { measurer });
+    expect(lines.length).toBe(2);
+    expect(lines[0]!.fragments.map((f) => f.text).join("")).toBe("repeating table headers across ");
+    expect(lines[1]!.fragments.map((f) => f.text).join("")).toBe("page boundaries");
   });
 });

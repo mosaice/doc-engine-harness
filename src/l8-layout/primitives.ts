@@ -541,6 +541,23 @@ export function breakParagraphIntoLines(
         }
 
         if (overflowed) {
+          // Prefer wrapping at the last ASCII whitespace boundary so English words stay intact.
+          if (fitEndRel > 0 && fitEndRel < remaining.length) {
+            const nextCh = remaining[fitEndRel];
+            if (nextCh !== " " && nextCh !== "\t") {
+              let lastWsEnd = -1;
+              for (let wi = fitEndRel - 1; wi >= 0; wi -= 1) {
+                const ch = remaining[wi];
+                if (ch === " " || ch === "\t") {
+                  lastWsEnd = wi + 1;
+                  break;
+                }
+              }
+              if (lastWsEnd > 0) {
+                fitEndRel = lastWsEnd;
+              }
+            }
+          }
           if (fitEndRel > 0) {
             const sub = remaining.slice(0, fitEndRel);
             const w = measurer.measureWidth(sub, style);

@@ -187,15 +187,11 @@ const dtTraces = byId<HTMLElement>("dt-traces");
 
 // Live Dual-Client Sandbox preview container (shown when Sandbox: Dual A|B is active)
 const sandboxPreview = document.createElement("div");
-sandboxPreview.className = "hidden";
-sandboxPreview.style.cssText =
-  "display:flex;gap:12px;padding:12px;width:100%;max-width:1100px;justify-content:center;";
+sandboxPreview.className = "sandbox-preview hidden";
 const sandboxCardA = document.createElement("div");
-sandboxCardA.style.cssText =
-  "flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px;font-size:12px;";
+sandboxCardA.className = "sandbox-card";
 const sandboxCardB = document.createElement("div");
-sandboxCardB.style.cssText =
-  "flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px;font-size:12px;";
+sandboxCardB.className = "sandbox-card";
 sandboxPreview.appendChild(sandboxCardA);
 sandboxPreview.appendChild(sandboxCardB);
 editorMount.parentElement?.appendChild(sandboxPreview);
@@ -791,6 +787,8 @@ function loadTemplate(id: TemplateId): void {
     { doc: preset.doc, annotations: preset.annotations, subflows: preset.subflows },
     0,
   );
+  editorMount.scrollTop = 0;
+  editorMount.scrollLeft = 0;
   resetTimeTravelFromEditor();
   if (syncActive) {
     startLiveSync();

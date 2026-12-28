@@ -30,8 +30,23 @@ body {
   overflow: hidden;
 }
 
-.hidden {
-  display: none;
+.sandbox-preview {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  width: 100%;
+  max-width: 1100px;
+  justify-content: center;
+  margin: 0 auto;
+}
+
+.sandbox-card {
+  flex: 1;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 12px;
 }
 
 .app-header {
@@ -407,4 +422,8 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 4px;
+}
+
+.hidden {
+  display: none;
 }

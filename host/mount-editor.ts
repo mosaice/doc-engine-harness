@@ -561,15 +561,18 @@ export function mountEditor(
     engine.setTextMeasurer(measurer);
   }
 
-  // Ensure container can host an absolutely positioned hidden `<textarea>` cleanly.
-  if (container.style.position === "" || container.style.position === "static") {
-    container.style.position = "relative";
-  }
+  // Dedicated canvas stage keeps canvas and hidden `<textarea>` in an identical (0, 0) coordinate frame
+  // even when the outer container uses flexbox centering or padding.
+  const stage = document.createElement("div");
+  stage.style.position = "relative";
+  stage.style.display = "inline-block";
+  stage.style.flexShrink = "0";
+  container.appendChild(stage);
 
   const canvas = document.createElement("canvas");
   canvas.style.display = "block";
   canvas.style.cursor = "text";
-  container.appendChild(canvas);
+  stage.appendChild(canvas);
   const ctx = canvas.getContext("2d");
 
   const getActiveZone = (): SurfaceZone => {
@@ -956,7 +959,7 @@ export function mountEditor(
   };
 
   const imeBridge = new ImeClipboardBridge({
-    container,
+    container: stage,
     ...(options.textarea ? { textarea: options.textarea } : {}),
     handlers: {
       onCompositionStart: () => {
@@ -1083,6 +1086,10 @@ export function mountEditor(
   };
 
   const onCanvasMouseDown = (e: MouseEvent): void => {
+    // Prevent Chromium's default mousedown action on non-focusable <canvas> from blurring the hidden <textarea>.
+    if (e.button === 0) {
+      e.preventDefault();
+    }
     imeBridge.focusEditorInput();
     const pt = canvasCoords(e);
     pointerController.handleMouseDown({
@@ -1500,7 +1507,7 @@ export function mountEditor(
       if (ownsMeasurer) {
         measurer.dispose();
       }
-      canvas.remove();
+      stage.remove();
     },
   };
 }
