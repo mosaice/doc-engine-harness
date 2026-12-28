@@ -23,6 +23,24 @@ export const TEST_IDS = {
   syncStatusPill: "sync-status-pill",
   btnToggleAnnotations: "btn-toggle-annotations",
 
+  // Bilingual switch, onboarding & help/verification guide (additive)
+  langSwitch: "lang-switch",
+  btnLangZh: "btn-lang-zh",
+  btnLangEn: "btn-lang-en",
+  btnHelpGuide: "btn-help-guide",
+  helpGuideModal: "help-guide-modal",
+  helpGuideClose: "help-guide-close",
+  onboardingHint: "onboarding-hint",
+  onboardingDismiss: "onboarding-dismiss",
+  toolbarJumpLab: "toolbar-jump-lab",
+  hoverTooltip: "hover-tooltip",
+  helpSectionIntro: "help-section-intro",
+  helpSectionSteps: "help-section-steps",
+  helpSectionCapabilities: "help-section-capabilities",
+  helpSectionShortcuts: "help-section-shortcuts",
+  helpSectionVerification: "help-section-verification",
+  hiddenTextarea: "hidden-textarea",
+
   // Toolbar & subflow/float chrome
   editorToolbar: "editor-toolbar",
   subflowBanner: "subflow-banner",
@@ -84,6 +102,10 @@ export function pageFrameTestId(pageIndex: number): string {
 
 export function heatmapCellTestId(pageIndex: number): string {
   return `heatmap-cell-${pageIndex}`;
+}
+
+export function toolbarGroupTestId(groupId: string): string {
+  return `toolbar-group-${groupId}`;
 }
 
 export function overlayToggleTestId(key: string): string {

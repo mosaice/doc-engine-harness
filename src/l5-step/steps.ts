@@ -502,3 +502,47 @@ export function rebaseStep(
     entry: { ...step.entry, start: nextStart, end: nextEnd },
   };
 }
+
+export interface DocumentGovernanceFlags {
+  readonly readOnly?: boolean;
+  readonly trackRevisions?: boolean;
+}
+
+function patchRootGovernanceFlagsInSteps(
+  steps: readonly Step[],
+  flags: DocumentGovernanceFlags,
+): readonly Step[] {
+  let changed = false;
+  const next = steps.map((step) => {
+    if (step.kind !== "attr" || step.pos !== -1) return step;
+    changed = true;
+    return {
+      ...step,
+      attrs: {
+        ...step.attrs,
+        ...(flags.readOnly !== undefined ? { readOnly: flags.readOnly } : {}),
+        ...(flags.trackRevisions !== undefined ? { trackRevisions: flags.trackRevisions } : {}),
+      },
+    };
+  });
+  return changed ? next : steps;
+}
+
+/**
+ * Patches `readOnly` / `trackRevisions` governance flags on root `AttrStep(pos === -1)` entries
+ * inside history items or time-travel frames so replaying them never reverts live document flags.
+ */
+export function patchRootGovernanceFlagsInStepPairs<
+  T extends { readonly forwardSteps: readonly Step[]; readonly inverseSteps: readonly Step[] },
+>(items: readonly T[], flags: DocumentGovernanceFlags): readonly T[] {
+  if (flags.readOnly === undefined && flags.trackRevisions === undefined) return items;
+  let anyChanged = false;
+  const next = items.map((item) => {
+    const forwardSteps = patchRootGovernanceFlagsInSteps(item.forwardSteps, flags);
+    const inverseSteps = patchRootGovernanceFlagsInSteps(item.inverseSteps, flags);
+    if (forwardSteps === item.forwardSteps && inverseSteps === item.inverseSteps) return item;
+    anyChanged = true;
+    return { ...item, forwardSteps, inverseSteps };
+  });
+  return anyChanged ? next : items;
+}

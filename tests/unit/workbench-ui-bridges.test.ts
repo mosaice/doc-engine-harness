@@ -106,6 +106,12 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
       subflowManager.loadHostState(bundle.doc, bundle.subflows);
       notify();
     },
+    setDocumentFlags: (flags) => {
+      const next = engine.setDocumentFlags(flags);
+      subflowManager.setHostDocument(next.doc);
+      notify();
+      return next;
+    },
     setSelection: (candidate) => {
       engine.setSelection(candidate);
       notify();
@@ -115,6 +121,8 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
       notify();
     },
     getDebugOverlays: () => overlays,
+    setLocale: () => {},
+    getLocale: () => "zh",
     getPipelineTrace: () => [],
     getTimeTravel: () => timeTravelStub,
     subscribe: (listener) => {
@@ -239,7 +247,28 @@ describe("Workbench UI Bridges & Data-Driven Modules", () => {
     const roSnap = editor.getEngine().getCommandStates();
     const roBold = resolveToolbarButtonState(boldItem, roSnap, baseCtx);
     expect(roBold.disabled).toBe(true);
-    expect(roBold.title).toContain("Blocked [");
+    expect(roBold.title).toContain("Unavailable");
+    expect(roBold.title).toContain("read-only mode");
+    expect(roBold.title).not.toContain("READ_ONLY_DOCUMENT");
+    expect(roBold.denialCode).toBe("READ_ONLY_DOCUMENT");
+
+    // Read-Only also disables undo, redo, and format_painter with plain-language ZH/EN tooltips
+    for (const key of ["undo", "redo", "format_painter"] as const) {
+      const targetItem = allItems.find((i) => i.testIdKey === key)!;
+      const roEn = resolveToolbarButtonState(targetItem, roSnap, baseCtx, "en");
+      expect(roEn.disabled, `${key} (en) must be disabled in read-only`).toBe(true);
+      expect(roEn.active).toBe(false);
+      expect(roEn.denialCode).toBe("READ_ONLY_DOCUMENT");
+      expect(roEn.title).toContain("read-only mode");
+      expect(roEn.title).not.toContain("READ_ONLY_DOCUMENT");
+
+      const roZh = resolveToolbarButtonState(targetItem, roSnap, baseCtx, "zh");
+      expect(roZh.disabled, `${key} (zh) must be disabled in read-only`).toBe(true);
+      expect(roZh.active).toBe(false);
+      expect(roZh.denialCode).toBe("READ_ONLY_DOCUMENT");
+      expect(roZh.title).toContain("只读模式");
+      expect(roZh.title).not.toContain("READ_ONLY_DOCUMENT");
+    }
 
     // Format painter single/double click state transitions reflected in button label
     editor.getEngine().setDocumentFlags({ readOnly: false });
@@ -252,6 +281,45 @@ describe("Workbench UI Bridges & Data-Driven Modules", () => {
     expect(
       resolveToolbarButtonState(fpItem, editor.getEngine().getCommandStates(), baseCtx).label,
     ).toBe("Painter (Locked)");
+  });
+
+  it("setDocumentFlags patches root AttrStep(pos=-1) in L6 History so undo/redo keep live governance flags", () => {
+    const editor = createHeadlessMountedEditor("flag_history_test");
+    const engine = editor.getEngine();
+    engine.setSelection({ kind: "text", anchor: 1, head: 1 });
+    const res = engine.dispatchCommand("set_section_orientation");
+    expect(res.status).toBe("executed");
+
+    // Enable trackRevisions after a root AttrStep(pos === -1) was recorded
+    engine.setDocumentFlags({ trackRevisions: true });
+    expect(engine.getState().doc.attrs.trackRevisions).toBe(true);
+
+    expect(engine.undo()).toBe(true);
+    expect(engine.getState().doc.attrs.trackRevisions).toBe(true);
+
+    expect(engine.redo()).toBe(true);
+    expect(engine.getState().doc.attrs.trackRevisions).toBe(true);
+  });
+
+  it("DocumentEngineCoordinator blocks undo and redo fail-closed when doc.attrs.readOnly is true", () => {
+    const editor = createHeadlessMountedEditor("ro_undo_redo_test");
+    const engine = editor.getEngine();
+    engine.setSelection({ kind: "text", anchor: 1, head: 1 });
+    engine.dispatchCommand("insert_text", { text: "LOCKED_" });
+    const lockedText = extractPlainText(engine.getState().doc);
+    expect(lockedText).toContain("LOCKED_");
+
+    engine.setDocumentFlags({ readOnly: true });
+    expect(engine.undo()).toBe(false);
+    expect(extractPlainText(engine.getState().doc)).toBe(lockedText);
+
+    engine.setDocumentFlags({ readOnly: false });
+    expect(engine.undo()).toBe(true);
+    expect(extractPlainText(engine.getState().doc)).not.toContain("LOCKED_");
+
+    engine.setDocumentFlags({ readOnly: true });
+    expect(engine.redo()).toBe(false);
+    expect(extractPlainText(engine.getState().doc)).not.toContain("LOCKED_");
   });
 
   it("resolveActiveTimeTravel delegates to the host time-travel controller and trace resolves from live layout", () => {

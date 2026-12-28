@@ -39,6 +39,7 @@ import {
   applyStep,
   formatStepSummary,
   getStepMap,
+  patchRootGovernanceFlagsInStepPairs,
   type Step,
 } from "../src/l5-step/index.ts";
 import {
@@ -78,6 +79,7 @@ import {
   paintFormOfSelectionRects,
   type ScreenSelectionRect,
 } from "../src/l9-view/index.ts";
+import { CANVAS_COPY, type CanvasCopy, type CanvasLocale, isCanvasLocale } from "./canvas-copy.ts";
 import { CanvasTextMeasurer } from "./canvas-measurer.ts";
 import {
   type CaretScreenRect,
@@ -145,6 +147,8 @@ export interface MountEditorOptions {
   readonly textarea?: TextareaLike;
   readonly debugOverlays?: Partial<DebugOverlayOptions>;
   readonly canvasPoolSize?: number;
+  /** Locale for strings painted onto the canvas (page reuse badges, float labels). Defaults to `"zh"`. */
+  readonly locale?: CanvasLocale;
   /** When true, this instance will NOT overwrite `window.__DOC_ENGINE_HARNESS__`. */
   readonly isSecondaryPeer?: boolean;
   readonly getActiveMode?: () => "editor" | "architecture_lab";
@@ -180,9 +184,16 @@ export interface MountedDocumentEditor {
   undo(): boolean;
   redo(): boolean;
   loadDocument(bundle: CanonicalDocBundle, syncedCollabVersion?: number): void;
+  setDocumentFlags(flags: {
+    readonly readOnly?: boolean;
+    readonly trackRevisions?: boolean;
+  }): EngineStateSnapshot;
   setSelection(candidate: SelectionCandidate): void;
   setDebugOverlays(overlays: Partial<DebugOverlayOptions>): void;
   getDebugOverlays(): DebugOverlayOptions;
+  /** Switch the locale of canvas-painted strings; repaints the visible canvases in place. */
+  setLocale(locale: CanvasLocale): void;
+  getLocale(): CanvasLocale;
   getPipelineTrace(): readonly PipelineTraceSnapshot[];
   getTimeTravel(): TimeTravelController;
   subscribe(listener: () => void): () => void;
@@ -578,14 +589,16 @@ function drawDebugBadgePill(
   pageWidth: number,
   status: PageReuseStatus,
   pageIndex: number,
+  copy: CanvasCopy,
 ): void {
   const isReused = status === "untouched_prefix" || status === "reused_suffix";
   const isEarlyExit = status === "early_exit_boundary";
+  const pageNumber = pageIndex + 1;
   const label = isEarlyExit
-    ? `P${pageIndex + 1} · === Early-Exit Boundary`
+    ? copy.badgeEarlyExit(pageNumber)
     : isReused
-      ? `P${pageIndex + 1} · === Reused`
-      : `P${pageIndex + 1} · Reflowed`;
+      ? copy.badgeReused(pageNumber)
+      : copy.badgeReflowed(pageNumber);
   const borderColor = isReused || isEarlyExit ? "#10b981" : "#f59e0b";
   const bgColor = isReused || isEarlyExit ? "rgba(16, 185, 129, 0.14)" : "rgba(245, 158, 11, 0.16)";
   const textColor = isReused || isEarlyExit ? "#047857" : "#b45309";
@@ -863,6 +876,7 @@ export function mountEditor(
     ...DEFAULT_DEBUG_OVERLAY_OPTIONS,
     ...options.debugOverlays,
   };
+  let canvasLocale: CanvasLocale = isCanvasLocale(options.locale) ? options.locale : "zh";
   const subscribers = new Set<() => void>();
   const traceHistory: PipelineTraceSnapshot[] = [];
   const bufferedRemotePackets: Array<() => void> = [];
@@ -1223,7 +1237,13 @@ export function mountEditor(
   };
 
   const applyFormatPainterMarks = (zone: SurfaceZone): void => {
-    if (isTimeTravelScrubbing) return;
+    if (
+      isTimeTravelScrubbing ||
+      engine.getState().doc.attrs.readOnly ||
+      getActiveDoc().attrs.readOnly
+    ) {
+      return;
+    }
     const doc = getActiveDoc();
     const sel = getZoneSelection(zone);
     if (sel.anchor === sel.head) return;
@@ -1378,7 +1398,7 @@ export function mountEditor(
   });
 
   const commitFloatDragTransaction = (drag: ActiveFloatDragState): boolean => {
-    if (isTimeTravelScrubbing || !drag.moved) return false;
+    if (isTimeTravelScrubbing || !drag.moved || engine.getState().doc.attrs.readOnly) return false;
     const curState = engine.getState();
     const owner = findOwningParagraphForFloat(curState.doc, drag.floatId);
     if (!owner?.para.attrs.floatingObstacles) return false;
@@ -1866,7 +1886,12 @@ export function mountEditor(
     lastPointerClientY = e.clientY;
 
     // Interactive float selection & drag (ONLY in active body zone, never in subflow or read-only scrub)
-    if (e.button === 0 && getActiveZone() === "body" && !isTimeTravelScrubbing) {
+    if (
+      e.button === 0 &&
+      getActiveZone() === "body" &&
+      !isTimeTravelScrubbing &&
+      !engine.getState().doc.attrs.readOnly
+    ) {
       const mapped = mapPointerClientToStage(e.clientX, e.clientY);
       const page = engine.getLayout().pages[mapped.pageIndex];
       if (page) {
@@ -2181,7 +2206,8 @@ export function mountEditor(
         fontStyle: "normal",
       });
       ctx.fillStyle = isSelected ? "#1d4ed8" : "#2563eb";
-      ctx.fillText(isSelected ? "FLOAT (drag)" : "FLOAT", fx + 6, fy + 15);
+      const floatCopy = CANVAS_COPY[canvasLocale];
+      ctx.fillText(isSelected ? floatCopy.floatDragLabel : floatCopy.floatLabel, fx + 6, fy + 15);
       ctx.restore();
 
       if (isDraggingThis && activeFloatDrag) {
@@ -2355,7 +2381,7 @@ export function mountEditor(
     // Optional debug reuse badge overlay
     if (debugOverlays.showPageReuseBadges) {
       const status = pageTraceMap.get(pageIndex) ?? "reflowed";
-      drawDebugBadgePill(ctx, metrics.width, status, pageIndex);
+      drawDebugBadgePill(ctx, metrics.width, status, pageIndex, CANVAS_COPY[canvasLocale]);
     }
 
     ctx.restore();
@@ -2512,6 +2538,7 @@ export function mountEditor(
     suppressTimeTravelRecording = true;
     try {
       engine.restoreFullSnapshot(liveSnapshot);
+      subflowManager.setHostDocument(liveSnapshot.state.doc);
     } finally {
       suppressTimeTravelRecording = false;
     }
@@ -2782,6 +2809,9 @@ export function mountEditor(
     getActiveZone,
     getFormatPainterMode: () => formatPainterMode,
     clickFormatPainter: () => {
+      if (engine.getState().doc.attrs.readOnly || getActiveDoc().attrs.readOnly) {
+        return formatPainterMode;
+      }
       if (formatPainterMode === "inactive") {
         const zone = getActiveZone();
         const sel = getZoneSelection(zone);
@@ -2797,6 +2827,9 @@ export function mountEditor(
       return formatPainterMode;
     },
     doubleClickFormatPainter: () => {
+      if (engine.getState().doc.attrs.readOnly || getActiveDoc().attrs.readOnly) {
+        return formatPainterMode;
+      }
       if (formatPainterMode === "inactive") {
         const zone = getActiveZone();
         const sel = getZoneSelection(zone);
@@ -2891,6 +2924,62 @@ export function mountEditor(
       notifySubscribers();
       options.onChange?.();
     },
+    setDocumentFlags: (flags: {
+      readonly readOnly?: boolean;
+      readonly trackRevisions?: boolean;
+    }): EngineStateSnapshot => {
+      const nextState = engine.setDocumentFlags(flags);
+      if (flags.readOnly === true) {
+        if (formatPainterMode !== "inactive") {
+          formatPainterMode = stepFormatPainterStatechart(formatPainterMode, "escape_key").nextMode;
+        }
+        activeFloatDrag = null;
+      }
+      const patchDocAttrs = (doc: DocumentNode): DocumentNode => ({
+        ...doc,
+        attrs: {
+          ...doc.attrs,
+          ...(flags.readOnly !== undefined ? { readOnly: flags.readOnly } : {}),
+          ...(flags.trackRevisions !== undefined ? { trackRevisions: flags.trackRevisions } : {}),
+        },
+      });
+      timeTravelLog = {
+        ...timeTravelLog,
+        baseline: {
+          ...timeTravelLog.baseline,
+          doc: patchDocAttrs(timeTravelLog.baseline.doc),
+        },
+        frames: patchRootGovernanceFlagsInStepPairs(timeTravelLog.frames, flags),
+        cursorState: {
+          ...timeTravelLog.cursorState,
+          doc: isTimeTravelScrubbing ? patchDocAttrs(timeTravelLog.cursorState.doc) : nextState.doc,
+        },
+      };
+      if (!isTimeTravelScrubbing) {
+        liveSnapshot = {
+          state: nextState,
+          history: engine.getHistory(),
+          collab: engine.getCollabState(),
+          hasReceivedRemoteEdits: engine.getHasReceivedRemoteEdits(),
+        };
+      } else {
+        liveSnapshot = {
+          ...liveSnapshot,
+          state: {
+            ...liveSnapshot.state,
+            revision: nextState.revision,
+            doc: patchDocAttrs(liveSnapshot.state.doc),
+          },
+        };
+      }
+      subflowManager.setHostDocument(
+        isTimeTravelScrubbing ? liveSnapshot.state.doc : nextState.doc,
+      );
+      render();
+      notifySubscribers();
+      options.onChange?.();
+      return nextState;
+    },
     setSelection: (candidate: SelectionCandidate) => {
       pointerController.resetGoalColumnX();
       if (subflowManager.getActiveSession()) {
@@ -2909,6 +2998,13 @@ export function mountEditor(
       notifySubscribers();
     },
     getDebugOverlays: () => debugOverlays,
+    setLocale: (locale: CanvasLocale) => {
+      const next: CanvasLocale = isCanvasLocale(locale) ? locale : "zh";
+      if (next === canvasLocale) return;
+      canvasLocale = next;
+      render();
+    },
+    getLocale: () => canvasLocale,
     getPipelineTrace: () => traceHistory,
     getTimeTravel: () => timeTravelController,
     subscribe: (listener: () => void) => {

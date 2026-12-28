@@ -25,19 +25,22 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
     );
     expect(reportPageCount).toBeGreaterThanOrEqual(3);
 
-    // Position viewport so Page 1 bottom and Page 2 top straddle the visible screen
-    const crossPoints = await page.evaluate(() => {
-      const h = window.__DOC_ENGINE_HARNESS__;
-      const stage = document.querySelector(`[data-testid="${"editor-stage"}"]`);
-      if (!h || !stage) return null;
-      const pages = h.getVisibleLayoutSlice();
-      if (pages.length < 1) return null;
-      // Scroll to near bottom of page 0
-      const p0 = pages[0];
-      if (!p0) return null;
-      stage.scrollTop = Math.max(0, Math.round(p0.screenRect.height * 0.72));
-      return true;
-    });
+    // Position viewport so the penultimate page bottom and last page top straddle the visible screen
+    const crossPoints = await page.evaluate(
+      ({ stageId, targetPage }) => {
+        const h = window.__DOC_ENGINE_HARNESS__;
+        const stage = document.querySelector(`[data-testid="${stageId}"]`);
+        if (!h || !stage) return null;
+        const pages = h.getVisibleLayoutSlice();
+        if (pages.length < 1) return null;
+        const p0 = pages[0];
+        if (!p0) return null;
+        const base = Math.max(0, targetPage - 1) * (p0.screenRect.height + 24);
+        stage.scrollTop = Math.max(0, Math.round(base + p0.screenRect.height * 0.3));
+        return true;
+      },
+      { stageId: TEST_IDS.editorStage, targetPage: reportPageCount - 1 },
+    );
     expect(crossPoints).toBe(true);
     await harness.waitForIdle();
 
@@ -56,7 +59,8 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
       let startRect: { left: number; top: number; height: number; pos: number } | null = null;
       let endRect: { left: number; top: number; height: number; pos: number } | null = null;
 
-      for (let pos = 1; pos < 1200; pos += 3) {
+      const maxPos = (h.getDocumentText("body") ?? "").length + 400;
+      for (let pos = 1; pos < maxPos; pos += 3) {
         const r = h.getCaretScreenRect("body", pos);
         if (!r || r.height <= 4) continue;
         if (!startRect && r.top >= bounds.top + 8 && r.top <= bounds.top + stageH * 0.42) {
@@ -113,12 +117,17 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
     await expect(card).toContainText("Cross-page review comment");
     await expect(page.getByTestId(TEST_IDS.annotationsPanel)).toBeVisible();
 
-    // Scroll away to the last page, then click the annotation card to jump back to the range
-    await harness.scrollToPage(page, reportPageCount - 1);
+    // Scroll away to Page 0, assert target page is NOT visible, then click the annotation card to jump to it
+    await harness.scrollToPage(page, 0);
+    await page.evaluate((stageId) => {
+      const stage = document.querySelector(`[data-testid="${stageId}"]`);
+      if (stage) stage.scrollTop = 0;
+    }, TEST_IDS.editorStage);
+    await harness.waitForIdle();
     const pagesBeforeJump = await page.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getVisibleLayoutSlice().map((p) => p.pageIndex) ?? [],
     );
-    expect(pagesBeforeJump).not.toContain(0);
+    expect(pagesBeforeJump).not.toContain(reportPageCount - 2);
 
     await card.click();
     await harness.waitForIdle();
@@ -130,7 +139,7 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
         selection: h?.getSelectionSummary() ?? null,
       };
     });
-    expect(afterJump.visiblePages).toContain(0);
+    expect(afterJump.visiblePages).toContain(reportPageCount - 2);
     expect(afterJump.selection).not.toBeNull();
     expect(afterJump.selection!.anchor).toBe(selectionStart);
     expect(afterJump.selection!.head).toBe(selectionEnd);

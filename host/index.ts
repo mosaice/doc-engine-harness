@@ -1,4 +1,5 @@
 export * from "./browser-broadcast-bus.ts";
+export * from "./canvas-copy.ts";
 export * from "./canvas-measurer.ts";
 export * from "./harness-contracts.ts";
 export * from "./ime-clipboard-bridge.ts";

@@ -1,3 +1,4 @@
+import { TEST_IDS } from "./test-ids.ts";
 import type { ClipboardPastePayload, ClipboardSerializeResult } from "./types.ts";
 
 export type EditorKeyAction =
@@ -233,6 +234,7 @@ export class ImeClipboardBridge {
       el.setAttribute("autocorrect", "off");
       el.setAttribute("spellcheck", "false");
       el.setAttribute("aria-label", "Document editor input");
+      el.setAttribute("data-testid", TEST_IDS.hiddenTextarea);
       el.tabIndex = -1;
       this.textarea = el as unknown as TextareaLike;
       this.ownsTextarea = true;
