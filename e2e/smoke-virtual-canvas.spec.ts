@@ -1,6 +1,13 @@
 import { TEST_IDS, toolbarBtnTestId } from "../host/test-ids.ts";
 import { expect, test } from "./fixtures.ts";
 
+// Body paragraph glyphs are dark ink (#0f172a) covering a meaningful fraction of each text-glyph
+// span. Measuring strictly inside glyph spans of pure text lines means disabling body-text
+// rendering (fillText) drops the ratio to ~0 and fails the check — margin art, float labels,
+// list markers, table borders, headers/footers or highlights can never satisfy it.
+const MIN_BODY_TEXT_INK_RATIO = 0.04;
+const MIN_BODY_TEXT_INK_LINES = 2;
+
 test.describe("@smoke Virtualized HiDPI Canvas Pool & Clean Boot", () => {
   test("cold-boot clean state and 100+ page stress_167_floats virtualized canvas pixel sanity @smoke", async ({
     page,
@@ -60,11 +67,16 @@ test.describe("@smoke Virtualized HiDPI Canvas Pool & Clean Boot", () => {
         .poll(
           async () => {
             const samples = await harness.sampleCanvasPixelSanity(page);
-            return samples.some((s) => s.lineBoxInkRatio > 0 && s.marginBgRatio > 0.7);
+            return samples.some(
+              (s) =>
+                s.lineBoxInkRatio >= MIN_BODY_TEXT_INK_RATIO &&
+                s.lineBoxInkSamples >= MIN_BODY_TEXT_INK_LINES &&
+                s.marginBgRatio > 0.7,
+            );
           },
           {
             timeout: 8_000,
-            message: `Expected real ink + light paper margin pixels at pageIndex=${targetPageIndex}`,
+            message: `Expected real body-text glyph ink (>= ${MIN_BODY_TEXT_INK_RATIO} over >= ${MIN_BODY_TEXT_INK_LINES} pure text lines) + light paper margin pixels at pageIndex=${targetPageIndex}`,
           },
         )
         .toBe(true);

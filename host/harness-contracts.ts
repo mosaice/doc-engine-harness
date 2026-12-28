@@ -170,6 +170,7 @@ export interface MountedCanvasDiagnostic {
   readonly dpr: number;
   readonly visible: boolean;
   readonly lineBoxInkRatio?: number;
+  readonly lineBoxInkSamples?: number;
   readonly marginBgRatio?: number;
 }
 

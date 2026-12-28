@@ -148,9 +148,13 @@ function compactCanvas(canvas: MountedCanvasWithPixels): MountedCanvasWithPixels
     canvas.lineBoxInkRatio !== undefined
       ? { ...base, lineBoxInkRatio: canvas.lineBoxInkRatio }
       : base;
+  const withSamples =
+    canvas.lineBoxInkSamples !== undefined
+      ? { ...withInk, lineBoxInkSamples: canvas.lineBoxInkSamples }
+      : withInk;
   return canvas.marginBgRatio !== undefined
-    ? { ...withInk, marginBgRatio: canvas.marginBgRatio }
-    : withInk;
+    ? { ...withSamples, marginBgRatio: canvas.marginBgRatio }
+    : withSamples;
 }
 
 function compactVisiblePage(page: VisiblePageLayoutDump, maxFloats: number): VisiblePageLayoutDump {

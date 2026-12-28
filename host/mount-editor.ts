@@ -714,7 +714,11 @@ function sampleCanvasPixelRatios(
   slot: CanvasPoolSlot,
   page: PageBox | undefined,
   cropTop: number,
-): { readonly lineBoxInkRatio?: number; readonly marginBgRatio?: number } {
+): {
+  readonly lineBoxInkRatio?: number;
+  readonly lineBoxInkSamples?: number;
+  readonly marginBgRatio?: number;
+} {
   const ctx = slot.ctx;
   if (!ctx || !page || slot.canvas.width === 0 || slot.canvas.height === 0) {
     return {};
@@ -743,34 +747,74 @@ function sampleCanvasPixelRatios(
       if (total > 0) marginBgRatio = brightCount / total;
     }
 
-    // 2) Sample first non-empty line box for dark ink pixels (luminance < 140)
-    let lineBoxInkRatio: number | undefined;
-    const targetLine = page.lines.find((l) => l.fragments.some((f) => f.text.trim().length > 0));
-    if (targetLine) {
-      const lx = Math.max(0, Math.floor(targetLine.x * scaleX));
-      const ly = Math.max(0, Math.floor((targetLine.y - cropTop) * scaleY));
-      const lw = Math.max(
-        4,
-        Math.min(slot.canvas.width - lx, Math.floor(Math.max(40, targetLine.width) * scaleX)),
+    // 2) Strict body-text ink: sample ONLY inside glyph fragment spans of pure text lines
+    //    (no list markers, no repeated table headers, no dynamic atoms, no float/table overlap),
+    //    so the ratio can only be satisfied by real painted paragraph text. Median over up to
+    //    `MAX_INK_LINES` lines keeps a single caret/selection line from skewing the reading.
+    const MAX_INK_LINES = 5;
+    const intersects = (
+      a: { x: number; y: number; width: number; height: number },
+      b: { x: number; y: number; width: number; height: number },
+    ): boolean =>
+      a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+    const obstacles: Array<{ x: number; y: number; width: number; height: number }> = [
+      ...page.floats.map((f) => ({ x: f.x, y: f.y, width: f.width, height: f.height })),
+      ...(page.tableCells ?? []).map((c) => ({
+        x: c.x,
+        y: c.y,
+        width: c.width,
+        height: c.height,
+      })),
+    ];
+    const lineRatios: number[] = [];
+    for (const line of page.lines) {
+      if (lineRatios.length >= MAX_INK_LINES) break;
+      if (line.listMarkerText || line.isRepeatedTableHeader) continue;
+      if (line.fragments.some((f) => f.isDynamicField)) continue;
+      const glyphFragments = line.fragments.filter((f) => f.text.trim().length > 0 && f.width > 0);
+      if (glyphFragments.length === 0) continue;
+      const lineRect = { x: line.x, y: line.y, width: line.width, height: line.height };
+      if (obstacles.some((o) => intersects(lineRect, o))) continue;
+
+      const sy0 = Math.max(0, Math.floor((line.y - cropTop) * scaleY));
+      const sy1 = Math.min(
+        slot.canvas.height,
+        Math.ceil((line.y + line.height - cropTop) * scaleY),
       );
-      const lh = Math.max(
-        4,
-        Math.min(slot.canvas.height - ly, Math.floor(targetLine.height * scaleY)),
-      );
-      if (lw > 0 && lh > 0 && lx + lw <= slot.canvas.width && ly + lh <= slot.canvas.height) {
-        const data = ctx.getImageData(lx, ly, lw, lh).data;
-        let inkCount = 0;
-        const total = data.length / 4;
+      if (sy1 - sy0 < 2) continue;
+      let inkPixels = 0;
+      let totalPixels = 0;
+      for (const frag of glyphFragments) {
+        const sx0 = Math.max(0, Math.floor(frag.x * scaleX));
+        const sx1 = Math.min(slot.canvas.width, Math.ceil((frag.x + frag.width) * scaleX));
+        if (sx1 - sx0 < 1) continue;
+        const data = ctx.getImageData(sx0, sy0, sx1 - sx0, sy1 - sy0).data;
         for (let i = 0; i < data.length; i += 4) {
+          if ((data[i + 3] ?? 0) <= 128) continue;
           const lum = 0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!;
-          if (lum < 140) inkCount += 1;
+          totalPixels += 1;
+          if (lum < 140) inkPixels += 1;
         }
-        if (total > 0) lineBoxInkRatio = inkCount / total;
       }
+      if (totalPixels > 0) lineRatios.push(inkPixels / totalPixels);
+    }
+
+    let lineBoxInkRatio: number | undefined;
+    let lineBoxInkSamples: number | undefined;
+    if (lineRatios.length > 0) {
+      const sorted = [...lineRatios].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const median =
+        sorted.length % 2 === 0
+          ? ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2
+          : (sorted[mid] ?? 0);
+      lineBoxInkRatio = median;
+      lineBoxInkSamples = lineRatios.length;
     }
 
     return {
       ...(lineBoxInkRatio !== undefined ? { lineBoxInkRatio } : {}),
+      ...(lineBoxInkSamples !== undefined ? { lineBoxInkSamples } : {}),
       ...(marginBgRatio !== undefined ? { marginBgRatio } : {}),
     };
   } catch {

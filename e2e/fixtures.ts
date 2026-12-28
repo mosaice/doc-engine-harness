@@ -26,6 +26,7 @@ export interface CanvasPixelSanity {
   readonly dpr: number;
   readonly visible: boolean;
   readonly lineBoxInkRatio: number;
+  readonly lineBoxInkSamples: number;
   readonly marginBgRatio: number;
 }
 
@@ -121,8 +122,10 @@ async function samplePageCanvasPixels(page: Page): Promise<readonly MountedCanva
         const ratios = sampleCanvas(matchedCanvas ?? undefined);
         return {
           ...entry,
-          lineBoxInkRatio: ratios.lineBoxInkRatio,
-          marginBgRatio: ratios.marginBgRatio,
+          // Trust the host's strict glyph-span sampler (body text ink only) when present.
+          lineBoxInkRatio: entry.lineBoxInkRatio ?? ratios.lineBoxInkRatio,
+          lineBoxInkSamples: entry.lineBoxInkSamples ?? 0,
+          marginBgRatio: entry.marginBgRatio ?? ratios.marginBgRatio,
         };
       });
     }
@@ -277,6 +280,7 @@ export const test = base.extend<HarnessFixtures>({
           dpr: entry.dpr,
           visible: entry.visible,
           lineBoxInkRatio: entry.lineBoxInkRatio ?? 0,
+          lineBoxInkSamples: entry.lineBoxInkSamples ?? 0,
           marginBgRatio: entry.marginBgRatio ?? 0,
         }));
     };
