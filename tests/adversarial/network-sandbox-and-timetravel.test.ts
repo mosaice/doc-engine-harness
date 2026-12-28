@@ -21,6 +21,7 @@ import {
 } from "../../src/l2-selection/index.ts";
 import {
   type AnnotationStep,
+  applyStep,
   type MarkStep,
   type ReplaceStep,
   Slice,
@@ -40,6 +41,11 @@ import {
   summarizeFrameDiff,
 } from "../../src/l6-history/time-travel.ts";
 import { CollabNetworkSandbox } from "../../src/l7-collab/network-sandbox.ts";
+import {
+  createCollabClientState,
+  receiveAuthoritativeSteps,
+  recordLocalCollabSteps,
+} from "../../src/l7-collab/ot-collab.ts";
 
 function makeInsertTextStep(pos: number, text: string): ReplaceStep {
   return {
@@ -510,6 +516,113 @@ describe("L7 CollabNetworkSandbox (Adversarial)", () => {
     );
     expect(u2.performed).toBe(true);
     expect(extractPlainText(u2.doc)).toBe("B!Base");
+  });
+
+  it("Round 3.5: queued same-client packets with mixed baseVersions rebase with valid delta frontier accounting (bookmark survives)", () => {
+    const initialDoc = createDocument([
+      createParagraph([createText("Alpha Beta Gamma")]),
+      createParagraph([createText("Second Sentence")]),
+    ]);
+    const sandbox = new CollabNetworkSandbox({ doc: initialDoc, annotations: [] }, [
+      "client_A",
+      "client_B",
+      "client_C",
+    ]);
+
+    // client_C stages an insert that becomes authoritative v1
+    const resC = sandbox.applyLocalSteps("client_C", [makeInsertTextStep(1, "> ")]);
+    expect(sandbox.deliverOutboundPacketToServer(resC.stagedPacket!.packetId).status).toBe(
+      "accepted",
+    );
+    expect(sandbox.getServerVersion()).toBe(1);
+
+    // client_B stages a packet at base 0 before receiving C's step
+    const resB1 = sandbox.applyLocalSteps("client_B", [makeDeleteStep(1, 2)]);
+    expect(resB1.stagedPacket).not.toBeNull();
+
+    // Partial downlink drain: client_B receives only C's envelope, advancing its confirmed version
+    const partial = sandbox.deliverInboundToClient("client_B", 1);
+    expect(partial.deliveredCount).toBe(1);
+    expect(sandbox.getPeer("client_B").collab.version).toBe(1);
+
+    // Two more packets staged at baseVersion 1 while pkt_B1 (base 0) is still queued ahead of them
+    const resB2 = sandbox.applyLocalSteps("client_B", [makeDeleteStep(2, 3)]);
+    const resB3 = sandbox.applyLocalSteps("client_B", [
+      {
+        kind: "annotation",
+        action: "upsert",
+        entry: {
+          id: "bm_track",
+          kind: "bookmark",
+          start: 1,
+          end: 2,
+          startAssoc: -1,
+          endAssoc: 1,
+        },
+      } satisfies AnnotationStep,
+    ]);
+    expect(resB2.stagedPacket).not.toBeNull();
+    expect(resB3.stagedPacket).not.toBeNull();
+    expect(sandbox.getPeer("client_B").collab.version).toBe(1);
+
+    // Deliver client_B's stale base-0 packet first, then flush everything to quiescence
+    expect(sandbox.deliverOutboundPacketToServer(resB1.stagedPacket!.packetId).status).toBe(
+      "accepted",
+    );
+    const flush = sandbox.flushAllQueuesToQuiescence();
+    expect(flush.rejectedSchemaInvalidCount).toBe(0);
+    expect(flush.convergence.isQuiescent).toBe(true);
+    expect(flush.convergence.allOnlineConverged).toBe(true);
+    expect(flush.convergence.serverInvariantIssues).toHaveLength(0);
+
+    // The bookmark staged in a queued base-1 packet must be rebased (not silently dropped)
+    expect(sandbox.getServerState().annotations.map((a) => a.id)).toContain("bm_track");
+    for (const summary of flush.convergence.perClientSummary) {
+      expect(summary.convergedWithServer).toBe(true);
+      expect(summary.unconfirmedCount).toBe(0);
+      expect(summary.pendingInboundCount).toBe(0);
+      expect(summary.pendingOutboundCount).toBe(0);
+      expect(summary.invariantIssues).toHaveLength(0);
+    }
+  });
+});
+
+describe("L7 Collab OT Receive Provenance (Adversarial)", () => {
+  it("maps every surviving unconfirmed entry back to its input index across acks, rebases and conflict drops", () => {
+    const baseDoc = createDocument([createParagraph([createText("Hello World")])]);
+    const baseState = { doc: baseDoc, annotations: [] as AnnotationTable };
+    const selection = commitSelectionWrite(baseDoc, { kind: "text", anchor: 1, head: 1 }, "init");
+    // Client A applies two local steps: delete "H" at 1..2, then insert "!" at the end of the text.
+    const localSteps = [makeDeleteStep(1, 2), makeInsertTextStep(3, "!")];
+    let state = baseState;
+    for (const step of localSteps) {
+      state = applyStep(state, step);
+    }
+    const recorded = recordLocalCollabSteps(
+      createCollabClientState("client_A", 0),
+      baseState,
+      localSteps,
+    );
+    expect(recorded.unconfirmed).toHaveLength(2);
+
+    // 1) Empty fresh batch: provenance is the identity over the current unconfirmed list.
+    const noop = receiveAuthoritativeSteps(recorded, state, selection, []);
+    expect(noop.unconfirmedProvenance).toEqual([0, 1]);
+
+    // 2) Remote peer B deletes the same "H": A's delete entry is conflict-dropped, the insert survives.
+    const rebased = receiveAuthoritativeSteps(recorded, state, selection, [
+      { version: 1, clientId: "client_B", step: makeDeleteStep(1, 2) },
+    ]);
+    expect(rebased.collab.unconfirmed).toHaveLength(1);
+    expect(rebased.droppedConflictSteps).toBe(1);
+    expect(rebased.unconfirmedProvenance).toEqual([1]);
+
+    // 3) Pure acknowledgement of A's own first step (fast path): the remaining entry shifts to 1.
+    const acked = receiveAuthoritativeSteps(recorded, state, selection, [
+      { version: 1, clientId: "client_A", step: makeDeleteStep(1, 2) },
+    ]);
+    expect(acked.collab.unconfirmed).toHaveLength(1);
+    expect(acked.unconfirmedProvenance).toEqual([1]);
   });
 });
 

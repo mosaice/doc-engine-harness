@@ -273,4 +273,38 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       expect(violations.length).toBe(1);
     });
   });
+
+  it("15. catches no-runtime-npm-deps-in-kernel when src/l0-model imports parse5", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "src/l0-model/index.ts",
+        'import { parse } from "parse5";\nexport const _mutParse5 = parse;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("no-runtime-npm-deps-in-kernel");
+    });
+  });
+
+  it("16. allows src/adapters/codecs to import unified and parse5 while blocking unapproved npm deps", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "src/adapters/codecs/canonical-json-codec.ts",
+        'import { parse } from "parse5";\nimport { unified } from "unified";\nexport const _okCodecs = { parse, unified };',
+      );
+      const okDep = runDepcruise(tmpDir);
+      expect(okDep.status).toBe(0);
+
+      appendToFile(
+        tmpDir,
+        "src/adapters/codecs/canonical-json-codec.ts",
+        'import React from "react";\nexport const _badReact = React;',
+      );
+      const badDep = runDepcruise(tmpDir);
+      expect(badDep.status).not.toBe(0);
+      expect(badDep.output).toContain("adapters-npm-allowlist");
+    });
+  });
 });

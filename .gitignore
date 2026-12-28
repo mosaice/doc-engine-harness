@@ -6,3 +6,4 @@ reports/
 index.scip
 *.tsbuildinfo
 .DS_Store
+test-results/

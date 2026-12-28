@@ -124,6 +124,49 @@ function runDvSemanticSelfCheck(rootDir: string): string {
   }
 }
 
+function hasPlaywrightChromium(): boolean {
+  const probe = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "import('node:fs').then(async (fs) => { const { chromium } = await import('@playwright/test'); process.exit(fs.existsSync(chromium.executablePath()) ? 0 : 1); }).catch(() => process.exit(1));",
+    ],
+    { stdio: "ignore" },
+  );
+  return probe.status === 0;
+}
+
+function runPlaywrightGate(tier: "full" | "deep", unverified: string[]): void {
+  if (process.env.SKIP_E2E === "1") {
+    const msg = "UNVERIFIED (SKIP_E2E=1)";
+    console.warn(`WARN [playwright-e2e]: ${msg}`);
+    unverified.push(`playwright-e2e: ${msg}`);
+    return;
+  }
+  if (!hasPlaywrightChromium()) {
+    const msg = "UNVERIFIED (Playwright Chromium binary not installed)";
+    console.warn(`WARN [playwright-e2e]: ${msg}`);
+    unverified.push(`playwright-e2e: ${msg}`);
+    return;
+  }
+  if (tier === "full") {
+    runStep("playwright-smoke", "pnpm", ["exec", "playwright", "test", "--grep", "@smoke"]);
+  } else {
+    runStep("playwright-e2e", "pnpm", ["exec", "playwright", "test"]);
+  }
+}
+
+/**
+ * Unverified checks (skipped Playwright, missing optional binaries, skipped Stryker) are NOT passes.
+ * The gate must fail loudly instead of printing GATE PASSED with exit code 0.
+ */
+function failIfUnverifiedOrExit(unverified: readonly string[], tier: Tier): void {
+  if (unverified.length === 0) return;
+  console.error(`\nGATE FAILED (tier=${tier}): ${unverified.length} check(s) were not verified:`);
+  for (const u of unverified) console.error(`  - ${u}`);
+  process.exit(1);
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const forceIdx = args.indexOf("--force");
@@ -151,6 +194,7 @@ function main(): void {
     "workbench",
     "host",
     "spec",
+    "e2e",
   ]);
   runStep("typecheck", "pnpm", ["exec", "tsc", "--noEmit"]);
   runStep("depcruise-dag", "pnpm", [
@@ -164,6 +208,7 @@ function main(): void {
     ".dependency-cruiser.cjs",
   ]);
   runStep("arch-ast-guard", "node", ["scripts/arch-ast-guard.ts"]);
+  runStep("check-no-lore", "node", ["scripts/check-no-lore.ts"]);
 
   if (tier === "fast") {
     console.log("\nGATE PASSED (tier=fast)");
@@ -182,12 +227,15 @@ function main(): void {
   );
 
   if (tier === "full") {
+    runPlaywrightGate("full", unverified);
+    failIfUnverifiedOrExit(unverified, "full");
     console.log("\nGATE PASSED (tier=full)");
     return;
   }
 
-  // L2: Deep guardrail mutation self-tests, Stryker code mutation, & dv semantic fork scan
+  // L2: Deep guardrail mutation self-tests, Stryker code mutation, Playwright E2E, & dv semantic fork scan
   runStep("guardrail-self-tests", "pnpm", ["exec", "vitest", "run", "tests/architecture"]);
+  runPlaywrightGate("deep", unverified);
 
   if (process.env.SKIP_STRYKER === "1") {
     unverified.push("stryker-mutation: UNVERIFIED (SKIP_STRYKER=1)");
@@ -206,6 +254,8 @@ function main(): void {
   } else {
     console.log("  All checks verified and passed.");
   }
+  failIfUnverifiedOrExit(unverified, "deep");
+  console.log("\nGATE PASSED (tier=deep)");
 }
 
 main();

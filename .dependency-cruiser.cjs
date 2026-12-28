@@ -32,11 +32,29 @@ module.exports = {
     {
       name: "adapters-deps",
       severity: "error",
-      comment: "src/adapters/ may only depend on pure kernel primitives, dependency-reconciliation, header-footer, and spec/.",
+      comment: "src/adapters/ may only depend on pure kernel primitives, dependency-reconciliation, header-footer, spec/, and approved pure-ESM AST packages (codecs only).",
       from: { path: "^src/adapters/" },
       to: {
         pathNot:
-          "^(src/adapters/|src/l0-model/|src/l1-input/dependency-reconciliation\\.ts$|src/l2-selection/|src/l5-step/|src/l7-collab/|src/l8-layout/header-footer\\.ts$|spec/)"
+          "(^(src/adapters/|src/l0-model/|src/l1-input/dependency-reconciliation\\.ts$|src/l2-selection/|src/l5-step/|src/l7-collab/|src/l8-layout/header-footer\\.ts$|spec/))|((^|/)node_modules/(unified|remark-parse|remark-gfm|remark-stringify|parse5|@types/mdast|@types/unist|mdast|unist)(/|$))"
+      }
+    },
+    {
+      name: "adapters-codecs-npm-allowlist",
+      severity: "error",
+      comment: "Only src/adapters/codecs/ may import approved pure-ESM AST packages.",
+      from: { path: "^src/adapters/", pathNot: "^src/adapters/codecs/" },
+      to: { dependencyTypes: ["npm", "npm-dev", "npm-optional", "npm-peer"] }
+    },
+    {
+      name: "adapters-npm-allowlist",
+      severity: "error",
+      comment: "src/adapters/codecs/ may only import approved pure-ESM AST packages (unified, remark-parse, remark-gfm, remark-stringify, parse5, and mdast/unist types).",
+      from: { path: "^src/adapters/codecs/" },
+      to: {
+        dependencyTypes: ["npm", "npm-dev", "npm-optional", "npm-peer"],
+        pathNot:
+          "(^|/)node_modules/(unified|remark-parse|remark-gfm|remark-stringify|parse5|@types/mdast|@types/unist|mdast|unist)(/|$)"
       }
     },
     {
@@ -49,8 +67,8 @@ module.exports = {
     {
       name: "no-runtime-npm-deps-in-kernel",
       severity: "error",
-      comment: "Kernel src/ has zero third-party runtime dependencies.",
-      from: { path: "^src/" },
+      comment: "Kernel layers (src/l0-model..src/l9-view) have zero third-party npm dependencies.",
+      from: { path: "^src/l[0-9]-" },
       to: { dependencyTypes: ["npm", "npm-dev", "npm-optional", "npm-peer"] }
     },
     {

@@ -577,6 +577,7 @@ describe("Op4 Runnable Presentation Editor E2E Integration", () => {
       height: 0,
       value: "",
       appendChild: noop,
+      insertBefore: (child: unknown) => child,
       addEventListener: noop,
       removeEventListener: noop,
       setAttribute: noop,

@@ -41,7 +41,7 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | 65-page / 167-float perf budgets & incremental layout equivalence | `spec/performance-budgets.json` -> `src/l8-layout/perf-harness.ts` |
 | Step-delta transaction time-travel log & cursor scrub | `src/l6-history/time-travel.ts` |
 | Deterministic N-peer OT flight-queue network sandbox | `src/l7-collab/network-sandbox.ts` |
-| Headless dual-client workbench controller & interactive UI | `workbench/workbench-controller.ts` + `workbench/main.ts` |
+| Interactive Paged Editor & Architecture Lab UI (mounts `mountEditor`) | `workbench/App.tsx` + `workbench/components/` + `workbench/live-sync.ts` |
 | Pluggable codecs (`CanonicalJsonCodec`, `MarkdownCodec`, `HtmlClipboardCodec`) | `src/adapters/codecs/` |
 | Zero-backend multi-tab OT sequencer (`BroadcastSequencerCore`) | `src/adapters/transports/broadcast-sequencer.ts` |
 | Evicted OOXML/legacy dialect compatibility adapter | `src/adapters/ooxml-dialect/` |

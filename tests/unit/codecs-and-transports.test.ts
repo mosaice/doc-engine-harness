@@ -5,6 +5,7 @@ import {
   type BroadcastWireMessage,
   CanonicalJsonCodec,
   CodecValidationError,
+  isBroadcastWireMessage,
   type LeaderLeaseProvider,
   MarkdownCodec,
   parseHtmlFragmentToBlocks,
@@ -231,7 +232,7 @@ describe("DocumentCodecs (.docjson, .md, HTML clipboard)", () => {
     expect(reserialized).toContain("{NUMPAGES}");
     expect(reserialized).toContain("&lt;tag&gt;");
     expect(reserialized).toContain("| H1 | H2 |");
-    expect(reserialized).toContain("| --- | :---: |");
+    expect(reserialized).toMatch(/\|\s*-+\s*\|\s*:-+:\s*\|/);
 
     // Empty markdown produces valid 1-empty-paragraph document
     const empty = MarkdownCodec.deserialize("");
@@ -241,12 +242,60 @@ describe("DocumentCodecs (.docjson, .md, HTML clipboard)", () => {
   });
 
   it("handles two-space trailing hard break in Markdown", () => {
-    const parsed = MarkdownCodec.deserialize("hello  ");
+    const parsed = MarkdownCodec.deserialize("hello  \nworld");
     const p = parsed.doc.children[0];
     expect(p?.kind).toBe("paragraph");
     if (p?.kind === "paragraph") {
       expect(p.children.some((c) => c.kind === "hard_break")).toBe(true);
     }
+  });
+
+  it("handles nested marks, GFM escaped pipes, and nested XSS payloads via remark/parse5 ASTs", () => {
+    // Nested marks + GFM escaped pipe in table
+    const md = [
+      "***bold-italic*** and <u>**bold-underline**</u>",
+      "",
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "| a\\|b | c |",
+    ].join("\n");
+    const parsedMd = MarkdownCodec.deserialize(md);
+    expect(validateDocumentInvariants(parsedMd.doc, [])).toEqual([]);
+    const p0 = parsedMd.doc.children[0];
+    expect(p0?.kind).toBe("paragraph");
+    if (p0?.kind === "paragraph") {
+      const bi = p0.children.find((c) => c.kind === "text" && c.text.includes("bold-italic"));
+      expect(bi?.kind === "text" && bi.marks.includes("bold") && bi.marks.includes("italic")).toBe(
+        true,
+      );
+      const bu = p0.children.find((c) => c.kind === "text" && c.text.includes("bold-underline"));
+      expect(
+        bu?.kind === "text" && bu.marks.includes("bold") && bu.marks.includes("underline"),
+      ).toBe(true);
+    }
+    const tbl = parsedMd.doc.children[1];
+    expect(tbl?.kind).toBe("table");
+    if (tbl?.kind === "table") {
+      const firstBodyCell = tbl.children[1]?.children[0]?.children[0];
+      expect(firstBodyCell?.kind === "paragraph" ? extractPlainText(parsedMd.doc) : "").toContain(
+        "a|b",
+      );
+    }
+
+    // Nested XSS payloads via parse5 AST
+    const xss =
+      `<div><svg onload="alert(1)"><script>alert(2)</script></svg>` +
+      `<iframe src="javascript:alert(3)">x</iframe>` +
+      `<p><img src=x onerror=alert(4)><b><u>safe</u></b></p></div>`;
+    const blocks = parseHtmlFragmentToBlocks(xss);
+    const out = serializeBlocksToHtmlFragment(blocks);
+    expect(out).not.toContain("script");
+    expect(out).not.toContain("svg");
+    expect(out).not.toContain("iframe");
+    expect(out).not.toContain("onerror");
+    expect(out).not.toContain("onload");
+    expect(out).not.toContain("javascript:");
+    expect(out).toContain("<b><u>safe</u></b>");
   });
 
   it("sanitizes XSS vectors and out-of-range numeric entities in HtmlClipboardCodec", () => {
@@ -413,5 +462,107 @@ describe("CollabTransports & BroadcastSequencerCore", () => {
 
     tabB.dispose();
     tabC.dispose();
+  });
+
+  it("scopes Header/Footer subflow OT rebasing per zoneId without shifting body offsets", () => {
+    const bus = new InMemoryBus();
+    const lease = new InMemoryLease();
+    const initialSubflows: HeaderFooterCatalog = {
+      sections: [
+        {
+          slots: {
+            "header:default": createDocument([createParagraph([createText("HDR")])], {
+              sectionProps: DEFAULT_SECTION_PROPS,
+            }),
+          },
+        },
+      ],
+    };
+
+    const tabA = new BroadcastSequencerCore({
+      clientId: "tab_a",
+      initialState: makeInitialState("BODY123"),
+      initialSubflows,
+      bus,
+      lease,
+      settleMs: 0,
+    });
+    const tabB = new BroadcastSequencerCore({
+      clientId: "tab_b",
+      initialState: makeInitialState("BODY123"),
+      initialSubflows,
+      bus,
+      lease,
+      settleMs: 0,
+    });
+
+    expect(tabA.campaignForLeader()).toBe(true);
+
+    // Edit header at pos=2 (must NOT shift body pos=5!)
+    tabA.applyAndProposeSubflowSteps("header:default", [
+      { kind: "replace", from: 2, to: 2, slice: new Slice([createText("XYZ")], 0, 0) },
+    ]);
+    // Edit body at pos=5 on Tab B
+    tabB.applyAndProposeLocalSteps([
+      { kind: "replace", from: 5, to: 5, slice: new Slice([createText("!")], 0, 0) },
+    ]);
+
+    expect(tabA.getSubflowZoneVersion("header:default")).toBe(1);
+    expect(tabB.getSubflowZoneVersion("header:default")).toBe(1);
+    expect(tabA.getVersion()).toBe(1);
+    expect(tabB.getVersion()).toBe(1);
+
+    const hdrA = tabA.getSubflowZoneDoc("header:default");
+    const hdrB = tabB.getSubflowZoneDoc("header:default");
+    expect(hdrA && extractPlainText(hdrA)).toBe("HXYZDR");
+    expect(hdrB && extractPlainText(hdrB)).toBe("HXYZDR");
+    expect(extractPlainText(tabA.getState().doc)).toBe("BODY!123");
+    expect(extractPlainText(tabB.getState().doc)).toBe("BODY!123");
+
+    // Late-joining Tab C receives BOTH body and subflows in SNAPSHOT
+    const tabC = new BroadcastSequencerCore({
+      clientId: "tab_c",
+      initialState: makeInitialState(""),
+      bus,
+      lease,
+      settleMs: 0,
+      lateJoin: true,
+    });
+    expect(extractPlainText(tabC.getState().doc)).toBe("BODY!123");
+    const hdrC = tabC.getSubflowZoneDoc("header:default");
+    expect(hdrC && extractPlainText(hdrC)).toBe("HXYZDR");
+
+    tabA.dispose();
+    tabB.dispose();
+    tabC.dispose();
+  });
+
+  it("isBroadcastWireMessage rejects malformed structured-clone payloads instead of blind-casting", () => {
+    expect(isBroadcastWireMessage({ kind: "COMMIT", term: 1, envelopes: [] })).toBe(true);
+    expect(
+      isBroadcastWireMessage({
+        kind: "LEADER_CLAIM",
+        term: 2,
+        leaderId: "tab_a",
+        knownVersion: 0,
+      }),
+    ).toBe(true);
+    expect(isBroadcastWireMessage(null)).toBe(false);
+    expect(isBroadcastWireMessage("COMMIT")).toBe(false);
+    expect(isBroadcastWireMessage({ kind: "COMMIT", term: "1", envelopes: [] })).toBe(false);
+    expect(isBroadcastWireMessage({ kind: "COMMIT", term: 1, envelopes: [{ version: "x" }] })).toBe(
+      false,
+    );
+    expect(
+      isBroadcastWireMessage({
+        kind: "PROPOSE",
+        term: 1,
+        clientId: "a",
+        reqId: "r",
+        baseVersion: 0,
+        steps: "not-an-array",
+      }),
+    ).toBe(false);
+    expect(isBroadcastWireMessage({ kind: "UNKNOWN_KIND", term: 1 })).toBe(false);
   });
 });

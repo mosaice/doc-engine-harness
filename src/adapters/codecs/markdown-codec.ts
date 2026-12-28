@@ -1,3 +1,18 @@
+import type {
+  AlignType,
+  BlockContent,
+  ListItem,
+  Paragraph,
+  PhrasingContent,
+  Root,
+  Table,
+  TableCell,
+  TableRow,
+} from "mdast";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import remarkStringify from "remark-stringify";
+import { unified } from "unified";
 import {
   type BlockNode,
   createAtom,
@@ -14,244 +29,312 @@ import {
   buildTableFromRowInputs,
   type CanonicalDocBundle,
   type DocumentCodec,
-  decodeHtmlEntities,
   escapeTextAngleBrackets,
   mergeAdjacentTextInlines,
   type ParsedTableRowInput,
 } from "./types.ts";
 
-function serializeInline(node: InlineNode): string {
-  if (node.kind === "hard_break") return "<br>";
-  if (node.kind === "page_number") return "{PAGE}";
-  if (node.kind === "num_pages") return "{NUMPAGES}";
-  if (node.kind !== "text") return "";
+const markdownParser = unified().use(remarkParse).use(remarkGfm);
+const markdownStringifier = unified()
+  .use(remarkGfm, { tableCellPadding: true, tablePipeAlign: false })
+  .use(remarkStringify, { bullet: "-", emphasis: "*", strong: "*" });
 
-  let out = escapeTextAngleBrackets(node.text).replace(/\\/g, "\\\\").replace(/\*/g, "\\*");
-  const marks = node.marks;
-  if (marks.includes("underline")) out = `<u>${out}</u>`;
-  if (marks.includes("italic")) out = `*${out}*`;
-  if (marks.includes("bold")) out = `**${out}**`;
+function buildMarksList(active: ReadonlySet<MarkType>): MarkType[] {
+  const out: MarkType[] = [];
+  if (active.has("bold")) out.push("bold");
+  if (active.has("italic")) out.push("italic");
+  if (active.has("underline")) out.push("underline");
   return out;
 }
 
-function serializeParagraph(p: ParagraphNode): string {
-  const body = p.children.map(serializeInline).join("");
-  const level = p.attrs.outlineLevel;
-  if (level !== undefined && level >= 1 && level <= 6) {
-    return `${"#".repeat(level)} ${body}`;
-  }
-  if (p.attrs.listNumId === 1) {
-    return `- ${body}`;
-  }
-  if (p.attrs.listNumId === 2) {
-    return `1. ${body}`;
-  }
-  // Escape leading block markers on plain paragraphs so literal text round-trips losslessly.
-  return body
-    .replace(/^(#{1,6})(\s)/, "\\$1$2")
-    .replace(/^([-*])(\s)/, "\\$1$2")
-    .replace(/^(\d+)\.(\s)/, "$1\\.$2");
-}
-
-function alignmentDelimiter(align: "left" | "center" | "right" | undefined): string {
-  if (align === "center") return ":---:";
-  if (align === "right") return "---:";
-  if (align === "left") return ":---";
-  return "---";
-}
-
-function serializeTable(table: TableNode): string {
-  const rows = table.children;
-  if (rows.length === 0) return "";
-
-  const cellText = (rowIdx: number, colIdx: number): string => {
-    const cell = rows[rowIdx]?.children[colIdx];
-    if (!cell) return "";
-    return cell.children
-      .map((blk) => (blk.kind === "paragraph" ? blk.children.map(serializeInline).join("") : ""))
-      .join("<br>")
-      .replace(/\|/g, "\\|");
-  };
-
-  const colCount = Math.max(...rows.map((r) => r.children.length));
-  const lines: string[] = [];
-
-  const headerRow = rows[0]!;
-  const headerCells: string[] = [];
-  const delimCells: string[] = [];
-  for (let c = 0; c < colCount; c += 1) {
-    headerCells.push(cellText(0, c));
-    const firstPara = headerRow.children[c]?.children[0];
-    const align = firstPara?.kind === "paragraph" ? firstPara.attrs.align : undefined;
-    delimCells.push(alignmentDelimiter(align));
-  }
-  lines.push(`| ${headerCells.join(" | ")} |`);
-  lines.push(`| ${delimCells.join(" | ")} |`);
-
-  for (let r = 1; r < rows.length; r += 1) {
-    const cells: string[] = [];
-    for (let c = 0; c < colCount; c += 1) {
-      cells.push(cellText(r, c));
-    }
-    lines.push(`| ${cells.join(" | ")} |`);
-  }
-  return lines.join("\n");
-}
-
-function parseMarkdownInlines(raw: string): readonly InlineNode[] {
-  const out: InlineNode[] = [];
+function pushTextWithDynamicTokens(
+  text: string,
+  marks: readonly MarkType[],
+  out: InlineNode[],
+): void {
+  if (text.length === 0) return;
   let i = 0;
-  let bold = false;
-  let italic = false;
-  let underline = false;
   let buf = "";
 
-  const currentMarks = (): MarkType[] => {
-    const marks: MarkType[] = [];
-    if (bold) marks.push("bold");
-    if (italic) marks.push("italic");
-    if (underline) marks.push("underline");
-    return marks;
-  };
-
-  const flush = (): void => {
+  const flushBuf = (): void => {
     if (buf.length > 0) {
-      out.push(createText(decodeHtmlEntities(buf), currentMarks()));
+      out.push(createText(buf, marks));
       buf = "";
     }
   };
 
-  while (i < raw.length) {
-    // Dynamic fields
-    if (raw.startsWith("{PAGE}", i)) {
-      flush();
+  while (i < text.length) {
+    if (text.startsWith("{PAGE}", i)) {
+      flushBuf();
       out.push(createAtom("page_number"));
       i += 6;
       continue;
     }
-    if (raw.startsWith("{NUMPAGES}", i)) {
-      flush();
+    if (text.startsWith("{NUMPAGES}", i)) {
+      flushBuf();
       out.push(createAtom("num_pages"));
       i += 10;
       continue;
     }
-    // Strict inline <br> / <br/>
-    const brMatch = /^<br\s*\/?>/i.exec(raw.slice(i));
-    if (brMatch) {
-      flush();
-      out.push(createAtom("hard_break"));
-      i += brMatch[0].length;
-      continue;
-    }
-    // Strict inline <u> / </u> only
-    if (raw.startsWith("<u>", i) || raw.startsWith("<U>", i)) {
-      flush();
-      underline = true;
-      i += 3;
-      continue;
-    }
-    if (raw.startsWith("</u>", i) || raw.startsWith("</U>", i)) {
-      flush();
-      underline = false;
-      i += 4;
-      continue;
-    }
-    // Two trailing spaces at end of line -> hard_break
-    if (raw[i] === " " && raw[i + 1] === " " && i + 2 === raw.length) {
-      flush();
-      out.push(createAtom("hard_break"));
-      i += 2;
-      continue;
-    }
-    // Escaped literal characters (\\, \*, \#, \-, \., \|)
-    if (raw[i] === "\\" && i + 1 < raw.length) {
-      const next = raw[i + 1]!;
-      if (
-        next === "\\" ||
-        next === "*" ||
-        next === "#" ||
-        next === "-" ||
-        next === "." ||
-        next === "|"
-      ) {
-        buf += next;
-        i += 2;
-        continue;
-      }
-    }
-    // Bold **
-    if (raw.startsWith("**", i)) {
-      flush();
-      bold = !bold;
-      i += 2;
-      continue;
-    }
-    // Italic *
-    if (raw[i] === "*") {
-      flush();
-      italic = !italic;
-      i += 1;
-      continue;
-    }
-    buf += raw[i]!;
+    buf += text[i]!;
     i += 1;
   }
-  flush();
+  flushBuf();
+}
+
+function collectInlinesFromPhrasing(
+  nodes: readonly PhrasingContent[],
+  activeMarks: Set<MarkType>,
+  out: InlineNode[],
+): void {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "text":
+        pushTextWithDynamicTokens(node.value, buildMarksList(activeMarks), out);
+        break;
+      case "strong": {
+        const hadBold = activeMarks.has("bold");
+        activeMarks.add("bold");
+        collectInlinesFromPhrasing(node.children, activeMarks, out);
+        if (!hadBold) activeMarks.delete("bold");
+        break;
+      }
+      case "emphasis": {
+        const hadItalic = activeMarks.has("italic");
+        activeMarks.add("italic");
+        collectInlinesFromPhrasing(node.children, activeMarks, out);
+        if (!hadItalic) activeMarks.delete("italic");
+        break;
+      }
+      case "delete":
+        collectInlinesFromPhrasing(node.children, activeMarks, out);
+        break;
+      case "link":
+        collectInlinesFromPhrasing(node.children, activeMarks, out);
+        break;
+      case "inlineCode":
+        pushTextWithDynamicTokens(node.value, buildMarksList(activeMarks), out);
+        break;
+      case "break":
+        out.push(createAtom("hard_break"));
+        break;
+      case "html": {
+        const tag = node.value.trim().toLowerCase();
+        if (tag === "<u>") {
+          activeMarks.add("underline");
+        } else if (tag === "</u>") {
+          activeMarks.delete("underline");
+        } else if (tag === "<br>" || tag === "<br/>" || tag === "<br />") {
+          out.push(createAtom("hard_break"));
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+function phrasingToInlines(nodes: readonly PhrasingContent[]): readonly InlineNode[] {
+  const out: InlineNode[] = [];
+  collectInlinesFromPhrasing(nodes, new Set<MarkType>(), out);
   return mergeAdjacentTextInlines(out);
 }
 
-function splitPipeRow(line: string): string[] {
-  let trimmed = line.trim();
-  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) trimmed = trimmed.slice(0, -1);
-
-  const cells: string[] = [];
-  let current = "";
-  for (let i = 0; i < trimmed.length; i += 1) {
-    if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
-      current += "\\|";
-      i += 1;
-      continue;
-    }
-    if (trimmed[i] === "|") {
-      cells.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += trimmed[i]!;
-  }
-  cells.push(current.trim());
-  return cells;
-}
-
-function parseDelimiterAlign(cell: string): "left" | "center" | "right" | undefined | null {
-  const trimmed = cell.trim();
-  if (!/^:?-{3,}:?$/.test(trimmed)) return null;
-  const left = trimmed.startsWith(":");
-  const right = trimmed.endsWith(":");
-  if (left && right) return "center";
-  if (right) return "right";
-  if (left) return "left";
+function normalizeAlign(align: AlignType | undefined): "left" | "center" | "right" | undefined {
+  if (align === "left" || align === "center" || align === "right") return align;
   return undefined;
 }
 
-function isTableHeaderPair(
-  lines: readonly string[],
-  idx: number,
-): ("left" | "center" | "right" | undefined)[] | null {
-  const header = lines[idx];
-  const delim = lines[idx + 1];
-  if (!header || !delim) return null;
-  if (!header.includes("|") || !delim.includes("|")) return null;
-  const delimCells = splitPipeRow(delim);
-  if (delimCells.length === 0) return null;
-  const aligns: ("left" | "center" | "right" | undefined)[] = [];
-  for (const dc of delimCells) {
-    const a = parseDelimiterAlign(dc);
-    if (a === null) return null;
-    aligns.push(a);
+function convertMdastBlock(node: BlockContent, out: BlockNode[]): void {
+  switch (node.type) {
+    case "heading": {
+      const attrs: ParagraphAttrs = { outlineLevel: node.depth };
+      out.push(buildParagraphFromInlines(phrasingToInlines(node.children), attrs));
+      break;
+    }
+    case "paragraph": {
+      out.push(buildParagraphFromInlines(phrasingToInlines(node.children), {}));
+      break;
+    }
+    case "list": {
+      const listNumId = node.ordered ? 2 : 1;
+      for (const item of node.children) {
+        if (item.children.length === 0) {
+          out.push(buildParagraphFromInlines([], { listNumId }));
+          continue;
+        }
+        for (const child of item.children) {
+          if (child.type === "paragraph") {
+            out.push(buildParagraphFromInlines(phrasingToInlines(child.children), { listNumId }));
+          } else if (child.type === "heading") {
+            out.push(
+              buildParagraphFromInlines(phrasingToInlines(child.children), {
+                listNumId,
+                outlineLevel: child.depth,
+              }),
+            );
+          } else {
+            convertMdastBlock(child as BlockContent, out);
+          }
+        }
+      }
+      break;
+    }
+    case "table": {
+      const aligns = node.align ?? [];
+      const rows: ParsedTableRowInput[] = node.children.map((row, rowIdx) => ({
+        isHeader: rowIdx === 0,
+        cells: row.children.map((cell, colIdx) => {
+          const align = normalizeAlign(aligns[colIdx]);
+          return {
+            inlines: phrasingToInlines(cell.children),
+            ...(align !== undefined ? { align } : {}),
+          };
+        }),
+      }));
+      const built = buildTableFromRowInputs(rows);
+      if (built) out.push(built);
+      break;
+    }
+    case "code": {
+      out.push(buildParagraphFromInlines([createText(node.value)], {}));
+      break;
+    }
+    case "blockquote": {
+      for (const child of node.children) {
+        convertMdastBlock(child as BlockContent, out);
+      }
+      break;
+    }
+    case "html": {
+      // Ignore raw block-level HTML for safety.
+      break;
+    }
+    default:
+      break;
   }
-  return aligns;
+}
+
+function inlineNodeToPhrasing(node: InlineNode): PhrasingContent[] {
+  if (node.kind === "hard_break") {
+    return [{ type: "html", value: "<br>" }];
+  }
+  if (node.kind === "page_number") {
+    return [{ type: "text", value: "{PAGE}" }];
+  }
+  if (node.kind === "num_pages") {
+    return [{ type: "text", value: "{NUMPAGES}" }];
+  }
+  if (node.kind !== "text") {
+    return [];
+  }
+
+  let content: PhrasingContent[] =
+    node.text.includes("<") || node.text.includes(">")
+      ? [{ type: "html", value: escapeTextAngleBrackets(node.text) }]
+      : [{ type: "text", value: node.text }];
+
+  if (node.marks.includes("underline")) {
+    content = [{ type: "html", value: "<u>" }, ...content, { type: "html", value: "</u>" }];
+  }
+  if (node.marks.includes("italic")) {
+    content = [{ type: "emphasis", children: content }];
+  }
+  if (node.marks.includes("bold")) {
+    content = [{ type: "strong", children: content }];
+  }
+  return content;
+}
+
+function paragraphInlinesToPhrasing(p: ParagraphNode): PhrasingContent[] {
+  const out: PhrasingContent[] = [];
+  for (const child of p.children) {
+    out.push(...inlineNodeToPhrasing(child));
+  }
+  return out;
+}
+
+function tableNodeToMdast(table: TableNode): Table {
+  const rows = table.children;
+  const colCount = rows.reduce((max, r) => Math.max(max, r.children.length), 0);
+  const aligns: AlignType[] = [];
+  const headerRow = rows[0];
+  for (let c = 0; c < colCount; c += 1) {
+    const firstPara = headerRow?.children[c]?.children[0];
+    const align = firstPara?.kind === "paragraph" ? firstPara.attrs.align : undefined;
+    aligns.push(align ?? null);
+  }
+
+  const mdastRows: TableRow[] = rows.map((row) => {
+    const cells: TableCell[] = [];
+    for (let c = 0; c < colCount; c += 1) {
+      const cell = row.children[c];
+      const cellChildren: PhrasingContent[] = [];
+      if (cell) {
+        cell.children.forEach((blk, bIdx) => {
+          if (bIdx > 0) {
+            cellChildren.push({ type: "html", value: "<br>" });
+          }
+          if (blk.kind === "paragraph") {
+            cellChildren.push(...paragraphInlinesToPhrasing(blk));
+          }
+        });
+      }
+      cells.push({ type: "tableCell", children: cellChildren });
+    }
+    return { type: "tableRow", children: cells };
+  });
+
+  return { type: "table", align: aligns, children: mdastRows };
+}
+
+function blocksToMdastRoot(blocks: readonly BlockNode[]): Root {
+  const children: Root["children"] = [];
+  let i = 0;
+
+  while (i < blocks.length) {
+    const blk = blocks[i]!;
+    if (blk.kind === "table") {
+      if (blk.children.length > 0) {
+        children.push(tableNodeToMdast(blk));
+      }
+      i += 1;
+      continue;
+    }
+
+    if (blk.attrs.listNumId === 1 || blk.attrs.listNumId === 2) {
+      const listNumId = blk.attrs.listNumId;
+      const ordered = listNumId === 2;
+      const items: ListItem[] = [];
+      while (i < blocks.length) {
+        const cur = blocks[i]!;
+        if (cur.kind !== "paragraph" || cur.attrs.listNumId !== listNumId) break;
+        const p: Paragraph = { type: "paragraph", children: paragraphInlinesToPhrasing(cur) };
+        items.push({ type: "listItem", spread: false, children: [p] });
+        i += 1;
+      }
+      children.push({ type: "list", ordered, spread: false, children: items });
+      continue;
+    }
+
+    const level = blk.attrs.outlineLevel;
+    if (level !== undefined && level >= 1 && level <= 6) {
+      children.push({
+        type: "heading",
+        depth: level as 1 | 2 | 3 | 4 | 5 | 6,
+        children: paragraphInlinesToPhrasing(blk),
+      });
+    } else {
+      children.push({
+        type: "paragraph",
+        children: paragraphInlinesToPhrasing(blk),
+      });
+    }
+    i += 1;
+  }
+
+  return { type: "root", children };
 }
 
 export const MarkdownCodec: DocumentCodec<string> = {
@@ -261,11 +344,8 @@ export const MarkdownCodec: DocumentCodec<string> = {
   mimeType: "text/markdown",
 
   serialize(bundle: CanonicalDocBundle): string {
-    return bundle.doc.children
-      .map((block) =>
-        block.kind === "paragraph" ? serializeParagraph(block) : serializeTable(block),
-      )
-      .join("\n\n");
+    const root = blocksToMdastRoot(bundle.doc.children);
+    return markdownStringifier.stringify(root).trimEnd();
   },
 
   deserialize(raw: string): CanonicalDocBundle {
@@ -274,86 +354,10 @@ export const MarkdownCodec: DocumentCodec<string> = {
       return buildBundleFromBlocks([]);
     }
 
-    const lines = normalized.split("\n");
+    const tree = markdownParser.parse(normalized);
     const blocks: BlockNode[] = [];
-    let i = 0;
-
-    while (i < lines.length) {
-      const line = lines[i]!;
-      if (line.trim().length === 0) {
-        i += 1;
-        continue;
-      }
-
-      // GFM pipe table
-      const tableAligns = isTableHeaderPair(lines, i);
-      if (tableAligns) {
-        const headerCells = splitPipeRow(line);
-        const rows: ParsedTableRowInput[] = [
-          {
-            isHeader: true,
-            cells: headerCells.map((text, cIdx) => {
-              const align = tableAligns[cIdx];
-              return {
-                inlines: parseMarkdownInlines(text),
-                ...(align !== undefined ? { align } : {}),
-              };
-            }),
-          },
-        ];
-        i += 2;
-        while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim().length > 0) {
-          const rowCells = splitPipeRow(lines[i]!);
-          rows.push({
-            isHeader: false,
-            cells: rowCells.map((text, cIdx) => {
-              const align = tableAligns[cIdx];
-              return {
-                inlines: parseMarkdownInlines(text),
-                ...(align !== undefined ? { align } : {}),
-              };
-            }),
-          });
-          i += 1;
-        }
-        const table = buildTableFromRowInputs(rows);
-        if (table) blocks.push(table);
-        continue;
-      }
-
-      // Heading
-      const headingMatch = /^(#{1,6})\s+(.*)$/.exec(line);
-      if (headingMatch) {
-        const level = headingMatch[1]!.length;
-        blocks.push(
-          buildParagraphFromInlines(parseMarkdownInlines(headingMatch[2]!), {
-            outlineLevel: level,
-          }),
-        );
-        i += 1;
-        continue;
-      }
-
-      // Unordered list
-      const ulMatch = /^[-*]\s+(.*)$/.exec(line);
-      if (ulMatch) {
-        blocks.push(buildParagraphFromInlines(parseMarkdownInlines(ulMatch[1]!), { listNumId: 1 }));
-        i += 1;
-        continue;
-      }
-
-      // Ordered list
-      const olMatch = /^\d+\.\s+(.*)$/.exec(line);
-      if (olMatch) {
-        blocks.push(buildParagraphFromInlines(parseMarkdownInlines(olMatch[1]!), { listNumId: 2 }));
-        i += 1;
-        continue;
-      }
-
-      // Plain paragraph (preserve two-space trailing hard break inside line)
-      const attrs: ParagraphAttrs = {};
-      blocks.push(buildParagraphFromInlines(parseMarkdownInlines(line), attrs));
-      i += 1;
+    for (const child of tree.children) {
+      convertMdastBlock(child as BlockContent, blocks);
     }
 
     return buildBundleFromBlocks(blocks);

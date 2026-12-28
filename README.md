@@ -1,91 +1,218 @@
 # doc-engine-harness
 
-**重型流式文档引擎（Word 兼容级）的正向架构母体与 Harness 工程基座。**
+**A Word-grade paged presentation document engine, pluggable codec/transport SDK, interactive visual Architecture Lab, and self-verifying Harness.**
 
-本项目不是一个堆砌表层 UI 的富文本玩具，而是将 **770 条真实工业级故障复盘**（选区 5,730 例多写法雪崩、跨表删书签崩溃、分节 `preserve-right` 冲突、页码域吞键、65 页 167 浮动图 9 秒卡顿、剪贴板 17 入口分裂、132 条 UI 越权私判）与开源标杆（**ProseMirror / CKEditor 5 / LibreOffice Writer / Chromium LayoutNG / Peritext**）交叉提炼后，从零构建的**可执行参考架构（Executable Reference Architecture）**。
-
-在此仓库中，**架构规则归属、编译期名义类型防呆（Pokayoke）、无环依赖护栏（DAG Fitness）、独立参考模型对拍（Oracle PBT + Shrinking）、确定性多端协同仿真（DST）与代码变异杀伤门禁（Mutation Gate）是一等公民**；最小九层内核与双栏透视工作台是承载并验证这套基建的活体标尺。
+Built on a **9-layer runtime pipeline × compile-time acyclic hourglass DAG** with zero third-party runtime dependencies in the core (`src/l0-model` through `src/l9-view`), `doc-engine-harness` separates immutable algebraic document state, deterministic layout pagination, pure view projection, and browser host bindings behind strict compiler-enforced boundaries.
 
 ---
 
-## 一、核心架构拓扑：运行时九层单向环 × 编译期无环沙漏 DAG
+## 1. What This Repository Delivers
 
-传统分层图最大的陷阱是把「运行时事件顺序 L1→L9」直接写成「静态代码 `import` 顺序」，导致 `L2(选区) ↔ L5(模型)` 与 `L2(选区) ↔ L8(几何命中)` 循环依赖，或让 `L6(撤销)/L7(协同)` 误调 `L4(本地业务结算)`。
+### A. Paged Presentation Editor v0.1 (`Editor Mode`)
 
-本项目在编译期通过 [`.dependency-cruiser.cjs`](.dependency-cruiser.cjs) 硬锁死如下**有向无环沙漏拓扑（DAG）**：
+Run `pnpm dev` to launch the full paged document editor directly in your browser:
+
+- **Virtualized Multi-Page HiDPI Canvas Pool**: Renders long multi-page documents (the `stress_167_floats` corpus paginates to **88 pages** under the real-browser proportional `CanvasTextMeasurer`, and **109 pages** under the deterministic Node benchmark measurer) using a bounded pool of HiDPI (`dpr=2`) `<canvas>` elements (`<= 10` mounted canvases in DOM, clamped to `3..10`, each within hardware texture limits) instead of allocating one canvas per page or a single giant backing buffer.
+- **2D Cross-Page Tables with `rowSpan`/`colSpan` & Repeated Headers**: Pure-function `BreakToken` pagination splits multi-page tables across page boundaries while projecting read-only repeating header slices onto continuation pages.
+- **Multi-Section Portrait / Landscape Layouts**: Section boundaries (`preserve-left` paragraph split) carry independent page dimensions, orientation, and margins; empty section-boundary carriers collapse out of line height and list numbering.
+- **Isolated Header / Footer Subflows**: Double-click any page's top or bottom margin band to enter an isolated header/footer editing session with `linkToPrevious` inheritance and live `{PAGE}` / `{NUMPAGES}` convergence.
+- **Draggable Floating Wrap Obstacles**: Insert and drag floating boxes with live text-wrap reflow and single-step `Mod+Z` undo.
+- **Dynamic `{PAGE}` / `{NUMPAGES}` Pills with Two-Step Delete Guard**: Modeled as `1`-token immutable atoms so caret placement cannot enter computed text; Backspace selects the pill on the first press and deletes it cleanly on the second.
+- **Cross-Block / Cross-Cell Annotations & Bookmarks**: Versioned `AnnotationTable` intervals paired with reversible `AnnotationStep` operations and four-step cell-clear settlement so cross-cell deletion never leaves dangling endpoints.
+- **CJK IME Composition & Rich HTML / Markdown Clipboard**: Hidden `<textarea>` proxy isolates IME pre-edit composition from history/collab until `compositionend`; five-stage clipboard staging supports `.docjson`, sanitized HTML (`parse5`), and GFM Markdown (`remark-parse` / `remark-stringify`) with magic-byte resource checks and 20 MB caps.
+- **Zero-Backend Multi-Tab Real-Time OT Sync & Selective Undo**: Open two or more tabs on the same URL to collaborate live via `BroadcastChannel` + Web Locks leader election, late-join `SNAPSHOT` catch-up, automatic leader failover, and local selective undo that never reverts remote collaborators' edits.
+
+### B. Interactive Visual `Architecture Lab`
+
+Switch the top-bar toggle to **Architecture Lab** to inspect the engine internals live while editing:
+
+1. **Docked X-Ray Inspector (`arch-view-xray`)**:
+   - **L4 / L5 Narrow-Waist Inspector**: Inspect every sealed transaction's `L4` admission & 3-stage `sealTransaction` summary alongside its algebraic `L5` steps (`ReplaceStep`, `AttrStep`, `MarkStep`, `AnnotationStep`).
+   - **`PageBox ===` Early-Exit Convergence Heatmap**: Load the `stress_167_floats` corpus (88 pages real-browser proportional measurement / 109 pages under the Node deterministic benchmark) and type on Page 1 to watch Page 1 reflow while suffix pages short-circuit with `===` reference reuse; click any heatmap cell to jump straight to that page.
+   - **Canvas Layout Overlays**: Toggle 5 live geometric overlays (`showPageReuseBadges`, `showLineBoxes`, `showFloatObstacles`, `showDynamicAtoms`, `showSubflowRegions`) directly on the paged canvas.
+   - **Read-Only L6 Step Time-Travel**: Scrub backward and forward through the inverse-step delta log with zero full-tree cloning; edits are blocked while scrubbing and resume seamlessly when returning to live.
+2. **Side-by-Side Dual-Canvas OT Flight-Queue Lab (`arch-view-dual-ot`)**:
+   - Trigger deterministic conflict presets (`concurrent_format_and_insert`, `concurrent_edit_selective_undo`), inspect queued in-flight packets, deliver packets out of order or flush all, inspect the OT rebase diff log, and verify selective undo convergence across Peer A and Peer B.
+
+---
+
+## 2. Architecture Topology: 9-Layer Runtime Loop × Acyclic Hourglass DAG
+
+Runtime data flows in a unidirectional loop (`L1 → L2/L3 → L4 → L5 → L6/L7/L8 → L9`), while compile-time module imports are locked into an **acyclic hourglass DAG** enforced by [`.dependency-cruiser.cjs`](.dependency-cruiser.cjs):
 
 ```mermaid
 flowchart BT
-    SPEC["spec/*.json<br/>单一事实源: 元素行为表 · 标记结算表 · 命令与拒绝码"] --> L0["src/l0-model<br/>Schema · 不可变树 · 平铺整数 Token 流 · 版本化区间表"]
-    L0 --> L5["src/l5-step<br/>极窄沙漏腰部: Replace / Attr / Mark / AnnotationStep + StepMap"]
-    L0 --> L2["src/l2-selection<br/>ResolvedPos · Branded Selection · commitSelectionWrite 唯一闸门"]
+    SPEC["spec/*.json<br/>Single Source of Truth: Elements · Markers · Commands & Denials"] --> L0["src/l0-model<br/>Immutable Tree · Flat Token Addressing · Versioned AnnotationTable"]
+    L0 --> L5["src/l5-step<br/>Narrow Algebraic Waist: Replace / Attr / Mark / AnnotationStep + StepMap"]
+    L0 --> L2["src/l2-selection<br/>ResolvedPos · Branded CanonicalSelection · commitSelectionWrite Gate"]
     L5 --> L2
 
-    L2 --> L6["src/l6-history<br/>逆步骤栈 · 合并身份推进 · 协同局部 Undo"]
+    L2 --> L6["src/l6-history<br/>Inverse-Step Stack · Coalescing Identity · Collaborative Selective Undo"]
     L5 --> L6
-    L2 --> L7["src/l7-collab<br/>权威版本 OT 变基 · 结构冲突安全门禁"]
+    L2 --> L7["src/l7-collab<br/>Authoritative OT Rebase · Structural Invariant Gate"]
     L5 --> L7
 
-    L2 --> L4["src/l4-arbitration<br/>统一能力准入 · 三阶段有限 seal (标记结算/空表修补/分节归属)"]
+    L2 --> L4["src/l4-arbitration<br/>Command Admission · 3-Stage Bounded sealTransaction"]
     L5 --> L4
-    L4 --> L3["src/l3-commands<br/>命令责任链 · routeSelectionRemoval · CommandStateSnapshot"]
+    L4 --> L3["src/l3-commands<br/>Command Chains · routeSelectionRemoval · CommandStateSnapshot"]
 
-    L0 --> L8["src/l8-layout<br/>BreakToken 双树跨页 · 浮动相交暖启动 · PageBox === 早停 · 几何 hitTest"]
+    L0 --> L8["src/l8-layout<br/>BreakToken Dual-Tree Pagination · Float Warm-Start · PageBox === Early Exit"]
     L5 --> L8
 
-    L8 --> L9["src/l9-view<br/>PageViewPlacement 隐藏空白纯视图裁剪 · paintFormOf · 只读工具栏 VM"]
-    L3 -.->|"仅允许导入只读 contracts.ts"| L9
+    L8 --> L9["src/l9-view<br/>PageViewPlacement Whitespace Crop · paintFormOf · Read-Only Toolbar VM"]
+    L3 -.->|"Read-only contracts.ts only"| L9
 
-    L8 --> L1["src/l1-input<br/>指针+hitTest转译 · IME 预编辑隔离 · 五段式剪贴板账本 · 格式刷状态表"]
+    L8 --> L1["src/l1-input<br/>Pointer+hitTest · IME Isolation · 5-Stage Clipboard · Format Painter"]
     L3 --> L1
     L6 --> L1
     L7 --> L1
     L9 --> L1
 ```
 
----
-
-## 二、架构设计蓝图与规则归属文档
-
-- [`AGENTS.md`](AGENTS.md)：控制在 80 行以内的渐进式披露导航地图与单点修改路由表。
-- [`docs/01-nine-layer-architecture.md`](docs/01-nine-layer-architecture.md)：L0–L9 每层的深模块接口契约、核心不变量与越界红线。
-- [`docs/02-capability-ownership-matrix.md`](docs/02-capability-ownership-matrix.md)：10 大核心业务域的设计规则拆解、分层落点矩阵与跨层端到端追踪卡。
-- [`docs/03-adr-catalog.md`](docs/03-adr-catalog.md)：源自 770 条实战工单与开源对抗审查的 12 篇架构决策记录（ADR：直觉诱惑 → 物理不变量 → 标准分层解法）。
-- [`docs/04-adversarial-open-source-review.md`](docs/04-adversarial-open-source-review.md)：对比八大知名开源编辑器的优缺点取舍矩阵与九层无环沙漏 DAG 可行性终审。
+Key architectural invariants:
+- **`L5` is a pure algebraic waist**: Depends only on `L0`; knows nothing about selections, commands, layout, or DOM.
+- **`L6` (History) and `L7` (Collab) cannot import `L3` or `L4`**: Undo and remote OT replay are structurally prevented from re-running local business admission or section sealing.
+- **`L9` (View) cannot import `L0`, `L2`, `L4`, or `L5`**: UI components consume only `LayoutSnapshot` and `CommandStateSnapshot`.
 
 ---
 
-## 三、Harness 质量门禁与快速上手
+## 3. Pluggable Extension Architecture
 
-内核 `src/` **零第三方运行时依赖**（且 `L0–L8` 物理禁用一切 DOM / Node 专属 API，天然可移植至 Web Worker、QuickJS / Native Shell 或服务端无头环境）。
+### Embed the Editor (`mountEditor`)
+
+```ts
+import { mountEditor } from "./host/index.ts";
+import { createDocument, createParagraph, createText } from "./src/l0-model/index.ts";
+
+const editor = mountEditor(document.getElementById("editor-root")!, {
+  initialDoc: createDocument([createParagraph([createText("Hello, paged world.")])]),
+  clientId: "client-local-1",
+  onChange: () => {
+    const states = editor.getCommandStates();
+    // Drive any framework toolbar strictly from CommandStateSnapshot
+    console.log("Bold enabled:", states.toggle_bold.enabled);
+  },
+});
+```
+
+### Implement a Custom `DocumentCodec<TRaw>`
+
+Built-in codecs include `CanonicalJsonCodec` (`.docjson`), `MarkdownCodec` (`remark-parse` + `remark-gfm` + `remark-stringify`), and `HtmlClipboardCodec` (`parse5`). Implement `DocumentCodec<TRaw>` to add any custom format:
+
+```ts
+import type { CanonicalDocBundle, DocumentCodec } from "./src/adapters/codecs/index.ts";
+import { createDocument, createParagraph, createText } from "./src/l0-model/index.ts";
+
+export const PlainTextCodec: DocumentCodec<string> = {
+  formatId: "plain-text",
+  label: "Plain Text (.txt)",
+  fileExtension: ".txt",
+  mimeType: "text/plain",
+  serialize(bundle: CanonicalDocBundle): string {
+    return bundle.doc.children
+      .map((block) =>
+        block.kind === "paragraph"
+          ? block.children.map((c) => (c.kind === "text" ? c.text : "")).join("")
+          : "",
+      )
+      .join("\n");
+  },
+  deserialize(raw: string): CanonicalDocBundle {
+    const paragraphs = raw.split(/\r?\n/).map((line) => createParagraph([createText(line)]));
+    return {
+      doc: createDocument(paragraphs.length > 0 ? paragraphs : [createParagraph([createText("")])]),
+      annotations: [],
+      subflows: { sections: [{}] },
+    };
+  },
+};
+```
+
+### Plug In a Custom Sync Transport
+
+The multi-tab OT sequencer (`BroadcastSequencerCore` in `src/adapters/transports/broadcast-sequencer.ts`) is transport-agnostic and accepts any `RawBrowserBroadcastBus` + `AsyncLockLeaseProvider` (e.g., WebSockets, WebRTC DataChannel, or SharedWorker):
+
+```ts
+import type { AsyncLockLeaseProvider, RawBrowserBroadcastBus } from "./host/types.ts";
+
+export function createWebSocketBus(socket: WebSocket): RawBrowserBroadcastBus {
+  const listeners = new Set<(msg: unknown) => void>();
+  socket.addEventListener("message", (event) => {
+    const parsed: unknown = JSON.parse(String(event.data));
+    for (const listener of listeners) listener(parsed);
+  });
+  return {
+    postMessage: (msg) => socket.send(JSON.stringify(msg)),
+    subscribe: (handler) => {
+      listeners.add(handler);
+      return () => listeners.delete(handler);
+    },
+    close: () => socket.close(),
+  };
+}
+
+export const ServerAuthorityLease: AsyncLockLeaseProvider = {
+  tryAcquire: () => () => {},
+};
+```
+
+See [`docs/05-extension-and-harness-guide.md`](docs/05-extension-and-harness-guide.md) for complete codec, transport, and host lifecycle recipes.
+
+---
+
+## 4. Self-Verifying & Self-Repairing Harness Standard
+
+### Tiered Quality Gates
 
 ```sh
 pnpm install
 
-# L0 秒级静态红线（pre-commit 自动挂载）：Biome + tsc + dependency-cruiser + 领域 AST 守卫
+# L0 (~2s): Biome + tsc --noEmit + dependency-cruiser DAG + AST guard
 pnpm gate:fast
 
-# L1 日常与 PR 门禁（~5-10s）：L0 + 单元契约 + Top15 深坑对弈 + fast-check Oracle 对拍 & 多端 DST + 改能力必补测试检查
+# L1 (~8s): L0 + unit/adversarial + fast-check Oracle PBT + multi-peer DST + capability-test check
 pnpm gate
 
-# L2 发版与高危架构门禁：L1 高轮次仿真 + 护栏违规注入自测 + Stryker 代码变异测试 + 本机 dv 语义规则分叉扫描
+# L2 (deep): L1 high-iteration DST + guardrail self-tests + Stryker mutation + dv fork scan
 pnpm gate:deep
 
-# 启动双栏交互式架构透视工作台（双端协同沙盒 + Step 时间旅行 + BiDi/页眉页脚子流 + 65 页 167 浮图性能门禁）
+# Real-browser Playwright verification (headless Chromium, dpr=2, zero waitForTimeout)
+pnpm exec playwright test --grep @smoke
+pnpm exec playwright test
+
+# Lore & E2E flake-sleep gate (< 200ms)
+node scripts/check-no-lore.ts
+
+# Launch interactive Paged Editor & Architecture Lab
 pnpm dev
 ```
 
+### Anti-Fake-Green Playwright 3-Way Invariants
+
+End-to-end tests in `e2e/` never mock the canvas or rely on arbitrary sleeps (`waitForTimeout` is statically banned by `scripts/check-no-lore.ts`). Instead, they enforce:
+1. **Virtualization & Composited Pixel Sanity**: Bounded mounted `<canvas>` count (`<= 10`), hardware-safe canvas height (`<= 16384` at `dpr=2`), exact real-browser page count for `stress_167_floats` (`88`), DOM stacking/occlusion checks (`document.elementsFromPoint` over page centers must hit the visible `<canvas>`, never an opaque `page-frame-*` backdrop), and **composited screenshot** verification: Playwright captures a real `page.screenshot({ clip })` PNG of the page region, decodes it in Node (`node:zlib`, `e2e/png-probe.ts`) and asserts real dark text-ink pixels exist in the composited output (a blank white page fails).
+2. **3-Way Triangle Invariant**: Query layout caret screen coordinates (`getCaretScreenRect`) → dispatch physical `page.mouse.click` → verify hidden `<textarea>` retains focus, `CanonicalSelection` lands at the exact token position, and physical `page.keyboard.type` mutates the document at that exact position.
+3. **Closed-Loop Agent Self-Repair Diagnostics**: On any Playwright test failure, `e2e/fixtures.ts` and `e2e/harness-diagnostic-reporter.ts` automatically capture:
+   - `test-results/agent-diagnostics/<test-slug>/failure-tab-0.png` (and `failure-tab-N.png` for multi-tab tests), and
+   - `test-results/agent-diagnostics/<test-slug>/report.json` — strictly bounded to **`<= 30 KB`** (`30,720` bytes) with `viewportAndMode`, `mountedCanvases`, `coordinateProbe`, `visibleLayoutSlice` (max 5 visible pages), `recentTransactions` (last 8), `collabStatus`, and `consoleAndPageErrors`.
+
+An AI agent reads `report.json` + `failure-tab-0.png` directly to diagnose coordinate mismatches, focus drops, blank-canvas regressions, or OT divergence without drowning its context window in megabyte DOM dumps. The `<= 30 KB` bound is measured on the **actual on-disk pretty-printed file**, not a compact preview.
+
+### Mutation Testing Scope (Stryker)
+
+`stryker.config.json` intentionally mutates a bounded set of 6 kernel files (`src/l5-step/step-map.ts`, `src/l4-arbitration/admission.ts`, `src/l4-arbitration/seal.ts`, `src/l4-arbitration/marker-settlement.ts`, `src/l2-selection/encoding.ts`, `src/l1-input/format-painter.ts`) — the narrow algebraic waist and admission/seal core — with thresholds `high 85 / low 80 / break 80`. Host/workbench/adapters are excluded from mutation to keep `gate:deep` wall-clock bounded; they are covered by unit, property/DST and real-browser Playwright suites instead. Extend the `mutate` array only if the deep gate timing budget is re-validated.
+
+### Gate Honesty
+
+`scripts/gate.ts` never reports `GATE PASSED` while anything is unverified: skipped Playwright (`SKIP_E2E=1`), skipped Stryker (`SKIP_STRYKER=1`), or a missing optional `dv`/`scip-typescript` binary make the gate print the unverified list and exit non-zero.
+
 ---
 
-## 四、深度工业能力覆盖
+## 5. Architecture Documentation
 
-- **OOXML / VML 反腐败与 6 类跨文档依赖对账**：`spec/ooxml-vml-anticorruption.json`、`spec/dependency-reconciliation.json`（样式/编号/脚注/尾注/批注/书签双边重映射）。
-- **UAX #9 双向排版与跨页合并单元格**：`src/l8-layout/bidi.ts`（视觉光标步进与分裂光标亲和）、`src/l8-layout/table-grid.ts`（2D `rowSpan`/`colSpan` 跨页切分与重复表头）。
-- **页眉页脚独立子流与 `linkToPrevious`**：`src/l8-layout/header-footer.ts` + `src/l1-input/subflow-session.ts`。
-- **65 页 167 浮动对象增量性能门禁**：`spec/performance-budgets.json` + `src/l8-layout/perf-harness.ts`（`PageBox ===` 99%+ 零重排复用、冷/增排版全量等价校验、`<1ms` 首页键入）。
-- **纯 L7 多端飞行队列沙盒 & 纯 L6 Step 时间旅行**：`src/l7-collab/network-sandbox.ts`（乱序投递、离线缓冲、OT 变基与选择性撤销）、`src/l6-history/time-travel.ts`（零整树克隆回放/回滚）。
-- **可插拔适配器与浏览器宿主 SDK（Operation 4）**：
-  - `src/adapters/codecs/`：`DocumentCodec` 契约、`CanonicalJsonCodec`（`.docjson`）、`MarkdownCodec`（`.md`）与 `HtmlClipboardCodec`。
-  - `src/adapters/transports/`：`BroadcastSequencerCore` 零后端多标签页 OT 定序与租约选举。
-  - `src/adapters/ooxml-dialect/`：从核心层剥离的 OOXML 兼容方言适配层。
-  - `host/`：`mountEditor`、`CanvasTextMeasurer`、`ImeClipboardBridge`、`PointerSelectionController` 及浏览器 `BroadcastChannel`/Web Locks 适配器。
+- [`AGENTS.md`](AGENTS.md): Progressive-disclosure navigation map and single-owner routing table (`<= 85` lines).
+- [`docs/01-nine-layer-architecture.md`](docs/01-nine-layer-architecture.md): Deep-module interfaces, physical invariants, and compile-time redlines for `spec/` and `L0–L9`.
+- [`docs/02-capability-ownership-matrix.md`](docs/02-capability-ownership-matrix.md): 10-domain capability ownership matrix and 6 end-to-end cross-layer trace cards.
+- [`docs/03-adr-catalog.md`](docs/03-adr-catalog.md): 12 Architecture Decision Records grounded in computer-science and layout-geometry invariants.
+- [`docs/04-adversarial-open-source-review.md`](docs/04-adversarial-open-source-review.md): 8-engine open-source architecture trade-off matrix and acyclic hourglass DAG feasibility review.
+- [`docs/05-extension-and-harness-guide.md`](docs/05-extension-and-harness-guide.md): Embedding guide, custom codecs/transports, and Playwright self-repair diagnostic bundle specification.
