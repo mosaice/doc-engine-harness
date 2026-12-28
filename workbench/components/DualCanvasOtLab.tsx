@@ -98,7 +98,7 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
           <button
             type="button"
             data-testid={TEST_IDS.otLabPreset1}
-            {...tipAttrs(copy.preset1Tip)}
+            {...tipAttrs(copy.preset1Tip, copy.preset1Label)}
             onMouseDown={preventBlur}
             onClick={() => bridge.loadConflictPreset("concurrent_format_and_insert")}
             className="cursor-pointer rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
@@ -108,7 +108,7 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
           <button
             type="button"
             data-testid={TEST_IDS.otLabPreset2}
-            {...tipAttrs(copy.preset2Tip)}
+            {...tipAttrs(copy.preset2Tip, copy.preset2Label)}
             onMouseDown={preventBlur}
             onClick={() => bridge.loadConflictPreset("concurrent_edit_selective_undo")}
             className="cursor-pointer rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
@@ -174,7 +174,7 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                 type="button"
                 data-testid={TEST_IDS.otLabDeliverOutOfOrder}
                 aria-disabled={queueEmpty}
-                {...tipAttrs(copy.deliverOutOfOrderTip)}
+                {...tipAttrs(copy.deliverOutOfOrderTip, copy.deliverOutOfOrderLabel)}
                 onMouseDown={preventBlur}
                 onClick={() => {
                   if (queueEmpty) return;
@@ -190,7 +190,7 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                 type="button"
                 data-testid={TEST_IDS.otLabFlushAll}
                 aria-disabled={queueEmpty}
-                {...tipAttrs(copy.flushAllTip)}
+                {...tipAttrs(copy.flushAllTip, copy.flushAllLabel)}
                 onMouseDown={preventBlur}
                 onClick={() => {
                   if (queueEmpty) return;
@@ -205,7 +205,7 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
               <button
                 type="button"
                 data-testid={TEST_IDS.otLabUndoPeerA}
-                {...tipAttrs(copy.undoPeerATip)}
+                {...tipAttrs(copy.undoPeerATip, copy.undoPeerALabel)}
                 onMouseDown={preventBlur}
                 onClick={() => bridge.undoPeer("A")}
                 className="cursor-pointer rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
@@ -215,7 +215,7 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
               <button
                 type="button"
                 data-testid={TEST_IDS.otLabUndoPeerB}
-                {...tipAttrs(copy.undoPeerBTip)}
+                {...tipAttrs(copy.undoPeerBTip, copy.undoPeerBLabel)}
                 onMouseDown={preventBlur}
                 onClick={() => bridge.undoPeer("B")}
                 className="cursor-pointer rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
@@ -271,7 +271,10 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                         {copy.deliverLabel}
                       </button>
                     </div>
-                    <div className="truncate text-[11px] text-slate-600" title={pkt.summary}>
+                    <div
+                      className="truncate text-[11px] text-slate-600"
+                      {...tipAttrs(friendlyPacketSummary(props.locale, pkt.summary))}
+                    >
                       {friendlyPacketSummary(props.locale, pkt.summary)}
                     </div>
                   </div>
@@ -299,7 +302,10 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                   <div
                     key={rec.recordSeq}
                     {...tipAttrs(
-                      formatCopy(copy.rebaseEntryTip, { seq: rec.recordSeq, summary: rec.summary }),
+                      formatCopy(copy.rebaseEntryTip, {
+                        seq: rec.recordSeq,
+                        summary: friendlyPacketSummary(props.locale, rec.summary),
+                      }),
                     )}
                     className={`rounded px-1.5 py-1 ${
                       rec.rebasedOverSteps > 0

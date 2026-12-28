@@ -98,7 +98,7 @@ export function EditorViewport(props: EditorViewportProps) {
             <button
               type="button"
               data-testid={TEST_IDS.btnExitSubflow}
-              {...tipAttrs(copy.exitSubflowTip)}
+              {...tipAttrs(copy.exitSubflowTip, copy.exitSubflowLabel)}
               onMouseDown={preventBlur}
               onClick={props.onExitSubflow}
               className="cursor-pointer rounded bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white hover:bg-indigo-700"

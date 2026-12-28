@@ -32,8 +32,8 @@ export const CANVAS_COPY: Readonly<Record<CanvasLocale, CanvasCopy>> = {
     badgeReused: (page) => `P${page} · Reused`,
     badgeReflowed: (page) => `P${page} · Reflowed`,
     badgeEarlyExit: (page) => `P${page} · Early-Exit Boundary`,
-    floatLabel: "FLOAT",
-    floatDragLabel: "FLOAT (drag)",
+    floatLabel: "Floating Box",
+    floatDragLabel: "Drag Floating Box",
   },
 };
 

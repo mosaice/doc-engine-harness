@@ -38,6 +38,7 @@ export function TopBar(props: TopBarProps) {
   const zh = props.locale === "zh";
 
   const syncRole = props.syncStatus.isLeader ? copy.syncRoleLeader : copy.syncRoleFollower;
+  const currentLang = zh ? copy.langZhLabel : copy.langEnLabel;
   const syncPillLabel = props.syncStatus.active
     ? formatCopy(copy.syncLiveLabel, { role: syncRole })
     : copy.syncStandaloneLabel;
@@ -261,7 +262,7 @@ export function TopBar(props: TopBarProps) {
             type="button"
             data-testid={TEST_IDS.btnLangZh}
             aria-pressed={props.locale === "zh"}
-            {...tipAttrs(formatCopy(copy.langTip, { current: copy.langZhLabel }), copy.langZhLabel)}
+            {...tipAttrs(formatCopy(copy.langTip, { current: currentLang }), copy.langZhLabel)}
             onMouseDown={preventBlur}
             onClick={() => props.onChangeLocale("zh")}
             className={`cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
@@ -276,7 +277,7 @@ export function TopBar(props: TopBarProps) {
             type="button"
             data-testid={TEST_IDS.btnLangEn}
             aria-pressed={props.locale === "en"}
-            {...tipAttrs(formatCopy(copy.langTip, { current: copy.langEnLabel }), copy.langEnLabel)}
+            {...tipAttrs(formatCopy(copy.langTip, { current: currentLang }), copy.langEnLabel)}
             onMouseDown={preventBlur}
             onClick={() => props.onChangeLocale("en")}
             className={`cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${

@@ -25,15 +25,15 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 | --- | --- | --- |
 | 1 | 在中间白纸区域直接打字：支持中文输入法、鼠标拖选、Shift 扩选、`Ctrl/⌘+A` 全选、`Ctrl/⌘+Z` 撤销。 | Click the white page and type; supports CJK IME, mouse drag selection, Shift extend, `Ctrl/⌘+A`, `Ctrl/⌘+Z`. |
 | 2 | 试试顶部工具栏：加粗 / 标题 1 / 插入表格 / 环绕图框；双击页面顶部或底部空白边缘编辑页眉页脚。每个按钮悬停都有中文解释。 | Try the toolbar: Bold / Heading 1 / Insert Table / Floating Wrap Box; double-click the top or bottom page margin for headers and footers. Hover every button for an explanation. |
-| 3 | 把「模板」切到「167 浮图压力文档（约 88 页）」滚动长文档；再打开一个标签页体验多标签实时协同；点「架构透视」看九层内核实时运行。 | Switch Template to “167 浮图压力文档（约 88 页）” and scroll; open a second tab for live sync; click “架构透视” to watch the 9-layer engine live. |
+| 3 | 把「模板」切到「167 浮图压力文档（约 88 页）」滚动长文档；再打开一个标签页体验多标签实时协同；点「架构透视」看九层内核实时运行。 | Switch Template to “167-Float Stress Corpus” and scroll; open a second tab for live sync; click “Architecture Lab” to watch the 9-layer engine live. |
 
 ### 界面入口导览 / UI entry guide
 
 | 区域 / Area | 中文入口 | English entry | 说明 / Notes |
 | --- | --- | --- | --- |
-| 顶部栏左 / Top left | 品牌 + `模板` 下拉（空白文档 / 分页报告 / 中英混排 / 杂志图文混排 / 167 浮图压力文档） | Brand + `模板` (Template) select | 切换模板会替换当前文档内容，悬停有提示 |
-| 顶部栏中 / Top center | `编辑文档` \| `架构透视` 分段开关 | `编辑文档` (Edit Document) \| `架构透视` (Architecture Lab) | 编辑模式用于写作；「架构透视」用于实时观察内核与验收演示 |
-| 顶部栏右 / Top right | `新建`、`打开`（.docjson）、`保存`（.docjson）、`导入 MD`、`导出 MD`、清除草稿、`批注 (N)`、协同状态胶囊（`协同中 · 主标签/跟随标签` 或 `独立模式`）、`中文 / EN`、`帮助` | `新建` (New), `打开` (Open), `保存` (Save), `导入 MD` (Import MD), `导出 MD` (Export MD), Clear Draft, `批注` (Comments), sync pill (`Live · Leader/Follower` or `Standalone`), `中文 / EN`, `帮助` (Help) | 协同胶囊悬停解释 Leader/Follower 与独立模式；`帮助` 打开「帮助 / 快速上手」弹层 |
+| 顶部栏左 / Top left | 品牌 + `模板` 下拉（空白文档 / 分页报告 / 中英混排 / 杂志图文混排 / 167 浮图压力文档） | Brand + `Template` select | 切换模板会替换当前文档内容，悬停有提示 |
+| 顶部栏中 / Top center | `编辑文档` \| `架构透视` 分段开关 | `Edit Document` \| `Architecture Lab` | 编辑模式用于写作；「架构透视」用于实时观察内核与验收演示 |
+| 顶部栏右 / Top right | `新建`、`打开`（.docjson）、`保存`（.docjson）、`导入 MD`、`导出 MD`、清除草稿、`批注 (N)`、协同状态胶囊（`协同中 · 主标签/跟随标签` 或 `独立模式`）、`中文 / EN`、`帮助` | `New`, `Open` (.docjson), `Save` (.docjson), `Import MD`, `Export MD`, Clear Draft, `Comments (N)`, sync pill (`Live · Leader/Follower` or `Standalone`), `中文 / EN`, `Help` | 协同胶囊悬停解释 Leader/Follower 与独立模式；`帮助` 打开「帮助 / 快速上手」弹层 |
 | 工具栏分组 / Toolbar groups | 历史 / 剪贴板 · 文字样式 · 段落 · 插入 · 表格 · 插入 · 图框 / 分节 · 动态域 · 页码 · 页眉 / 页脚 · 审阅与视图 · 验收 / 开发 | History / Clipboard · Text Style · Paragraph · Insert · Table · Insert · Float / Section · Dynamic Fields · Header / Footer · Review & View · Acceptance / Developer | 每组有组名与分隔线；按钮均带图标 + 中文短标签 + 悬停解释（含快捷键与禁用原因） |
 | 状态栏 / Status bar | `正文` / `页眉编辑中` / `页脚编辑中`、新手提示（可点 `知道了` 关闭，关闭后刷新不再出现）、`第 X/Y 页`（悬停显示光标字符位置） | Body / Editing Header / Editing Footer, onboarding hint (dismiss with button, stays hidden after reload), `Page X/Y` (hover shows the caret character position) | 新手提示放在状态栏里，不遮挡画布、不改变页面几何 |
 | 架构透视 / Architecture Lab | `实时透视` 与 `双画布协同演练` 两个子视图 | `Live X-Ray` and `Dual-Canvas OT Lab` | 右侧/中间面板标题与控件均已改为中文直白名称，均带悬停解释 |

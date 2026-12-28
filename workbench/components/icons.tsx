@@ -34,7 +34,6 @@ export type IconName =
   | "importFile"
   | "exportFile"
   | "trash"
-  | "globe"
   | "grid"
   | "close";
 
@@ -235,12 +234,6 @@ const PATHS: Record<IconName, ReactNode> = {
   trash: (
     <>
       <path d="M3.4 4.6h9.2M6 4.6V3.2h4v1.4M4.6 4.6l.6 8.6h5.6l.6-8.6" />
-    </>
-  ),
-  globe: (
-    <>
-      <circle cx="8" cy="8" r="5.6" />
-      <path d="M2.6 8h10.8M8 2.4c2 1.8 2 9.4 0 11.2M8 2.4c-2 1.8-2 9.4 0 11.2" />
     </>
   ),
   grid: (

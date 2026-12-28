@@ -442,8 +442,8 @@ describe("canvas-painted strings localize (badges + float label)", () => {
     expect(CANVAS_COPY.en.badgeReused(1)).toBe("P1 · Reused");
     expect(CANVAS_COPY.en.badgeReflowed(12)).toBe("P12 · Reflowed");
     expect(CANVAS_COPY.en.badgeEarlyExit(4)).toBe("P4 · Early-Exit Boundary");
-    expect(CANVAS_COPY.en.floatLabel).toBe("FLOAT");
-    expect(CANVAS_COPY.en.floatDragLabel).toBe("FLOAT (drag)");
+    expect(CANVAS_COPY.en.floatLabel).toBe("Floating Box");
+    expect(CANVAS_COPY.en.floatDragLabel).toBe("Drag Floating Box");
   });
 });
 
@@ -508,5 +508,70 @@ describe("plain-language step summaries for the Architecture Lab", () => {
     ).toBe("重排 A→B：加粗：应用加粗 · 第 27–48 字（v2→v3）");
     expect(friendlyPacketSummary("en", "toggle_bold (+2 more)")).toBe("Bold (2 more steps)");
     expect(friendlyPacketSummary("zh", "noop")).toBe("无变化");
+  });
+});
+
+describe("subflow forbidden commands and collapsed add_comment guard", () => {
+  it("disables section break/orientation inside an active header/footer subflow", () => {
+    const doc = createDocument([createParagraph([createText("Header")])]);
+    const editor = {
+      getFormatPainterMode: () => "inactive",
+      getActiveZone: () => "header",
+      getSubflowManager: () => ({
+        getActiveSession: () => ({
+          kind: "header",
+          state: { doc, selection: { head: 1, anchor: 1, kind: "text" } },
+        }),
+      }),
+      getEngine: () => ({
+        getState: () => ({ doc, selection: { head: 1, anchor: 1, kind: "text" } }),
+        getLayout: () => ({ pages: [{}] }),
+      }),
+    } as unknown as MountedDocumentEditor;
+    const ctx = makeActionContext(editor, { locale: "zh" });
+    const snapshot = makeSnapshot();
+
+    const brk = resolveToolbarButtonState(itemByKey("insert_section_break"), snapshot, ctx, "zh");
+    expect(brk.disabled).toBe(true);
+    expect(brk.denialCode).toBe("SECTION_BREAK_IN_SUBFLOW_FORBIDDEN");
+    expect(brk.title).toContain("页眉/页脚");
+    expect(brk.title).not.toContain("SECTION_BREAK_IN_SUBFLOW_FORBIDDEN");
+
+    const ori = resolveToolbarButtonState(
+      itemByKey("set_section_orientation"),
+      snapshot,
+      ctx,
+      "en",
+    );
+    expect(ori.disabled).toBe(true);
+    expect(ori.denialCode).toBe("SECTION_ORIENTATION_IN_SUBFLOW_FORBIDDEN");
+    expect(ori.title).toContain("Return to the body");
+    expect(ori.title).not.toContain("SECTION_ORIENTATION_IN_SUBFLOW_FORBIDDEN");
+  });
+
+  it("disables add_comment when selection is collapsed and enables it when expanded", () => {
+    let selection = { head: 1, anchor: 1, kind: "text" as const };
+    const doc = createDocument([createParagraph([createText("Hello world")])]);
+    const editor = {
+      getFormatPainterMode: () => "inactive",
+      getActiveZone: () => "body",
+      getSubflowManager: () => ({ getActiveSession: () => null }),
+      getEngine: () => ({
+        getState: () => ({ doc, selection }),
+        getLayout: () => ({ pages: [{}] }),
+      }),
+    } as unknown as MountedDocumentEditor;
+    const ctx = makeActionContext(editor, { locale: "zh" });
+    const snapshot = makeSnapshot();
+
+    const collapsed = resolveToolbarButtonState(itemByKey("add_comment"), snapshot, ctx, "zh");
+    expect(collapsed.disabled).toBe(true);
+    expect(collapsed.denialCode).toBe("ANNOTATION_RANGE_INVALID");
+    expect(collapsed.title).toContain("请先选中一段文字");
+
+    selection = { head: 5, anchor: 1, kind: "text" as const };
+    const expanded = resolveToolbarButtonState(itemByKey("add_comment"), snapshot, ctx, "zh");
+    expect(expanded.disabled).toBe(false);
+    expect(expanded.denialCode).toBeUndefined();
   });
 });

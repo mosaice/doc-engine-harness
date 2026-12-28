@@ -65,7 +65,7 @@ function makePagedReportTemplate(): EditorTemplatePreset {
     { isHeader: true },
   );
 
-  const dataRows = Array.from({ length: 14 }, (_, idx) => {
+  const dataRows = Array.from({ length: 24 }, (_, idx) => {
     const label = `KPI Row ${idx + 1}`;
     const isMerged = idx === 0;
     if (isMerged) {
@@ -88,30 +88,37 @@ function makePagedReportTemplate(): EditorTemplatePreset {
     ]);
   });
 
-  const doc = createDocument([
-    createParagraph([createText("Quarterly Architecture Summary", ["bold"])], { outlineLevel: 1 }),
-    createParagraph([
-      createText(
-        "This template demonstrates two orientation sections (Portrait + Landscape), repeating table headers across page boundaries, merged 2D cells, and live {PAGE}/{NUMPAGES} header/footer subflows.",
-      ),
-    ]),
-    createParagraph([createText("Key Performance Metrics", ["bold"])], { outlineLevel: 2 }),
-    createTable([headerRow, ...dataRows]),
-    createParagraph([createText("End of Section 1 — Partition Break Below")], {
+  const doc = createDocument(
+    [
+      createParagraph([createText("Quarterly Architecture Summary", ["bold"])], {
+        outlineLevel: 1,
+      }),
+      createParagraph([
+        createText(
+          "This template demonstrates two orientation sections (Portrait + Landscape), repeating table headers across page boundaries, merged 2D cells, and live {PAGE}/{NUMPAGES} header/footer subflows.",
+        ),
+      ]),
+      createParagraph([createText("Key Performance Metrics", ["bold"])], { outlineLevel: 2 }),
+      createTable([headerRow, ...dataRows]),
+      createParagraph([createText("End of Section 1 — Partition Break Below")], {
+        sectionProps: { ...DEFAULT_SECTION_PROPS },
+      }),
+      createParagraph([createText("Landscape Appendix", ["bold"])], { outlineLevel: 1 }),
+      createParagraph([
+        createText(
+          "Section 2 uses landscape dimensions with an independent header subflow. Double-click the top or bottom margin band on any page to edit headers and footers directly.",
+        ),
+      ]),
+    ],
+    {
       sectionProps: {
         ...DEFAULT_SECTION_PROPS,
         orientation: "landscape",
         pageWidth: 842,
         pageHeight: 595,
       },
-    }),
-    createParagraph([createText("Landscape Appendix", ["bold"])], { outlineLevel: 1 }),
-    createParagraph([
-      createText(
-        "Section 2 uses landscape dimensions with an independent header subflow. Double-click the top or bottom margin band on any page to edit headers and footers directly.",
-      ),
-    ]),
-  ]);
+    },
+  );
 
   return {
     id: "report",

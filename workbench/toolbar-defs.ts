@@ -566,6 +566,40 @@ export function resolveToolbarButtonState(
     };
   }
 
+  const activeSubflow = ctx.editor.getSubflowManager().getActiveSession();
+  if (activeSubflow) {
+    const subflowDenial =
+      item.commandId === "insert_section_break"
+        ? "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN"
+        : item.commandId === "set_section_orientation"
+          ? "SECTION_ORIENTATION_IN_SUBFLOW_FORBIDDEN"
+          : undefined;
+    if (subflowDenial) {
+      const reason = describeDenial(locale, subflowDenial);
+      return {
+        active: false,
+        disabled: true,
+        title: formatCopy(toolbarCopy.titleUnavailable, { label, reason }),
+        label,
+        denialCode: subflowDenial,
+      };
+    }
+  }
+
+  if (item.kind === "add_comment") {
+    const state = activeSubflow ? activeSubflow.state : ctx.editor.getEngine().getState();
+    if (state.selection.anchor === state.selection.head) {
+      const reason = describeDenial(locale, "ANNOTATION_RANGE_INVALID");
+      return {
+        active: false,
+        disabled: true,
+        title: formatCopy(toolbarCopy.titleUnavailable, { label, reason }),
+        label,
+        denialCode: "ANNOTATION_RANGE_INVALID",
+      };
+    }
+  }
+
   if (cmdEntry) {
     const disabled = !cmdEntry.enabled;
     if (disabled) {

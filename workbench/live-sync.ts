@@ -128,8 +128,7 @@ export class LiveSyncController {
   private readonly draftAdapter: DraftStorageAdapter;
   private editor: MountedDocumentEditor | null = null;
   private isTimeTravelReadOnly: () => boolean = () => false;
-  private onNotify: (msg: string) => void = () => {};
-  private onSnapshotApplied: () => void = () => {};
+  private onSnapshotApplied: (version: number) => void = () => {};
 
   private syncActive = false;
   private batchInFlight = false;
@@ -156,13 +155,11 @@ export class LiveSyncController {
     editor: MountedDocumentEditor,
     hooks: {
       readonly isTimeTravelReadOnly: () => boolean;
-      readonly onNotify: (msg: string) => void;
-      readonly onSnapshotApplied: () => void;
+      readonly onSnapshotApplied: (version: number) => void;
     },
   ): void {
     this.editor = editor;
     this.isTimeTravelReadOnly = hooks.isTimeTravelReadOnly;
-    this.onNotify = hooks.onNotify;
     this.onSnapshotApplied = hooks.onSnapshotApplied;
   }
 
@@ -382,8 +379,7 @@ export class LiveSyncController {
       editor.enqueueRemoteSyncPacket(() => {
         editor.loadDocument(bundle, version);
       });
-      this.onSnapshotApplied();
-      this.onNotify(`Synced live document snapshot (v${version})`);
+      this.onSnapshotApplied(version);
       this.drainLocalBatches();
       this.emit();
     });

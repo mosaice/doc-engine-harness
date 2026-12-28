@@ -21,8 +21,18 @@ export function HelpGuideModal(props: HelpGuideModalProps) {
 
   // Focus the Close button once, on open only: `onClose` is a stable callback and the
   // focus move is split from the key listener so unrelated re-renders never yank focus.
+  // Restore focus to the element that opened the dialog when it unmounts.
   useEffect(() => {
+    const prevFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
+    return () => {
+      if (prevFocused?.isConnected) {
+        prevFocused.focus();
+      } else {
+        document.querySelector<HTMLElement>(`[data-testid="${TEST_IDS.btnHelpGuide}"]`)?.focus();
+      }
+    };
   }, []);
 
   useEffect(() => {

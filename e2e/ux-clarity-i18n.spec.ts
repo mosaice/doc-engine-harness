@@ -175,25 +175,28 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     );
 
     // The onboarding hint lives in the status bar above the canvas (zero layout shift, no overlap)
-    const layout = await page.evaluate(() => {
-      const stage = document.querySelector('[data-testid="editor-stage"]');
-      const hint = document.querySelector('[data-testid="onboarding-hint"]');
-      const canvas = stage?.querySelector("canvas");
-      if (!stage || !hint || !canvas) return null;
-      const sr = stage.getBoundingClientRect();
-      const hr = hint.getBoundingClientRect();
-      const cr = canvas.getBoundingClientRect();
-      const hit = document.elementFromPoint(
-        cr.left + cr.width / 2,
-        Math.min(cr.top + 60, cr.bottom - 4),
-      );
-      return {
-        hintBottom: hr.bottom,
-        stageTop: sr.top,
-        canvasHitTag: hit?.tagName ?? null,
-        hintText: (hint.textContent ?? "").trim(),
-      };
-    });
+    const layout = await page.evaluate(
+      ({ stageId, hintId }) => {
+        const stage = document.querySelector(`[data-testid="${stageId}"]`);
+        const hint = document.querySelector(`[data-testid="${hintId}"]`);
+        const canvas = stage?.querySelector("canvas");
+        if (!stage || !hint || !canvas) return null;
+        const sr = stage.getBoundingClientRect();
+        const hr = hint.getBoundingClientRect();
+        const cr = canvas.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          cr.left + cr.width / 2,
+          Math.min(cr.top + 60, cr.bottom - 4),
+        );
+        return {
+          hintBottom: hr.bottom,
+          stageTop: sr.top,
+          canvasHitTag: hit?.tagName ?? null,
+          hintText: (hint.textContent ?? "").trim(),
+        };
+      },
+      { stageId: TEST_IDS.editorStage, hintId: TEST_IDS.onboardingHint },
+    );
     expect(layout, "Expected stage, onboarding hint and a mounted canvas").not.toBeNull();
     expect(layout!.hintBottom).toBeLessThanOrEqual(layout!.stageTop + 0.5);
     expect(layout!.canvasHitTag).toBe("CANVAS");
@@ -224,25 +227,25 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
 
     // An unrelated re-render must NOT yank focus back to Close: park focus on the backdrop,
     // flip the workspace mode through the harness (re-renders App) and check focus stays put.
-    await page.evaluate(() => {
-      const dialog = document.querySelector('[data-testid="help-guide-modal"]');
+    await page.evaluate((modalId) => {
+      const dialog = document.querySelector(`[data-testid="${modalId}"]`);
       const backdrop = dialog?.parentElement?.querySelector("button");
       backdrop?.focus();
       window.__DOC_ENGINE_HARNESS__?.setActiveMode?.("architecture_lab");
-    });
+    }, TEST_IDS.helpGuideModal);
     // The mode flip is applied by a React re-render; wait for it before reading focus.
     await expect
       .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getActiveMode() ?? null))
       .toBe("architecture_lab");
-    const parkedFocus = await page.evaluate(() => {
-      const dialog = document.querySelector('[data-testid="help-guide-modal"]');
+    const parkedFocus = await page.evaluate((modalId) => {
+      const dialog = document.querySelector(`[data-testid="${modalId}"]`);
       const backdrop = dialog?.parentElement?.querySelector("button");
       return {
         parked: backdrop !== null && document.activeElement === backdrop,
         activeTestId:
           (document.activeElement as HTMLElement | null)?.getAttribute("data-testid") ?? null,
       };
-    });
+    }, TEST_IDS.helpGuideModal);
     expect(parkedFocus.parked).toBe(true);
     expect(parkedFocus.activeTestId).not.toBe(TEST_IDS.helpGuideClose);
     await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.setActiveMode?.("editor"));
@@ -421,10 +424,10 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     await page.mouse.move(720, 520);
     await expect(enHoverTip).toHaveCount(0);
 
-    const selectText = await page.evaluate(() => {
-      const el = document.querySelector<HTMLSelectElement>('[data-testid="template-select"]');
+    const selectText = await page.evaluate((selectId) => {
+      const el = document.querySelector<HTMLSelectElement>(`[data-testid="${selectId}"]`);
       return el?.selectedOptions[0]?.textContent ?? "";
-    });
+    }, TEST_IDS.templateSelect);
     expect(selectText).toContain("Paged Report");
 
     // Help modal is fully English
@@ -714,14 +717,14 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
       `no Chinese badge may be painted after the English one: ${badgeOrder.join(",")}`,
     ).toBeLessThan(badgeOrder.lastIndexOf("en"));
 
-    // Back in the editor: insert a floating wrap box; its on-canvas tag is English ("FLOAT")
+    // Back in the editor: insert a floating wrap box; its on-canvas tag is English ("Floating Box")
     await page.getByTestId(TEST_IDS.modeSwitchEditor).click();
     await harness.waitForIdle();
     await clearDrawnTexts();
     const floatSeq = await harness.getRenderSeq();
     await page.getByTestId(toolbarBtnTestId("insert_floating_box")).click();
     await harness.waitForRenderBump(page, floatSeq);
-    expect(await drawnTexts()).toContain("FLOAT");
+    expect(await drawnTexts()).toContain("Floating Box");
 
     // Switching to Chinese repaints that float tag as 环绕图框 without any English tag left
     await clearDrawnTexts();
@@ -732,8 +735,159 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     expect(zhFloatDrawn, "zh float tag must be painted").toContain("环绕图框");
     // The last float tag painted must be the Chinese one (an earlier resize repaint may still
     // carry the English tag captured before the locale commit).
-    expect(zhFloatDrawn.lastIndexOf("环绕图框")).toBeGreaterThan(zhFloatDrawn.lastIndexOf("FLOAT"));
+    expect(zhFloatDrawn.lastIndexOf("环绕图框")).toBeGreaterThan(
+      zhFloatDrawn.lastIndexOf("Floating Box"),
+    );
 
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
+
+  test("Op 6.6 regressions: lang tooltip, nested hover timer, subflow toolbar state, float HUD, help focus restore, OT tooltips @deep", async ({
+    page,
+    harness,
+  }) => {
+    await page.goto("/");
+    await harness.waitForHarnessReady();
+
+    // P1-1: Language switcher tooltip reports the ACTIVE language on both buttons
+    const btnLangEn = page.getByTestId(TEST_IDS.btnLangEn);
+    await expect(btnLangEn).toHaveAttribute("data-tooltip", /当前：中文/);
+    await expect(btnLangEn).not.toHaveAttribute("data-tooltip", /当前：EN/);
+    await btnLangEn.click();
+    const btnLangZh = page.getByTestId(TEST_IDS.btnLangZh);
+    await expect(btnLangZh).toHaveAttribute("data-tooltip", /current: EN/);
+    await expect(btnLangZh).not.toHaveAttribute("data-tooltip", /current: 中文/);
+    await btnLangZh.click();
+
+    // P1-2: 2-step pointer move from button padding onto inner <span>/<svg> keeps tooltip timer alive
+    const helpBtn = page.getByTestId(TEST_IDS.btnHelpGuide);
+    const helpBox = await helpBtn.boundingBox();
+    expect(helpBox).not.toBeNull();
+    await page.mouse.move(helpBox!.x + 2, helpBox!.y + helpBox!.height / 2);
+    await page.mouse.move(helpBox!.x + helpBox!.width / 2, helpBox!.y + helpBox!.height / 2);
+    const hoverTip = page.getByTestId(TEST_IDS.hoverTooltip);
+    await expect(hoverTip).toBeVisible();
+    await page.mouse.move(720, 520);
+    await expect(hoverTip).toHaveCount(0);
+
+    // P2-4: Opening Help from the editor and pressing Escape restores focus so typing lands in doc
+    await harness.probeClickAndVerify(page, "body", 2);
+    await expect(page.getByTestId(TEST_IDS.hiddenTextarea)).toBeFocused();
+    await helpBtn.click();
+    await expect(page.getByTestId(TEST_IDS.helpGuideModal)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(TEST_IDS.helpGuideModal)).toHaveCount(0);
+    await expect(page.getByTestId(TEST_IDS.hiddenTextarea)).toBeFocused();
+    const focusTypeSeq = await harness.getRenderSeq();
+    await page.keyboard.type("F");
+    await harness.waitForRenderBump(page, focusTypeSeq);
+    expect(
+      await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+    ).toContain("F");
+
+    // P1-4: Header/footer subflow toolbar state reflects subflow, not body bold heading
+    await harness.probeClickAndVerify(page, "body", 2);
+    await expect(page.getByTestId(toolbarBtnTestId("toggle_bold"))).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    const headerBand = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getHeaderFooterBandScreenRect(0, "header") ?? null,
+    );
+    expect(headerBand).not.toBeNull();
+    await page.mouse.dblclick(
+      headerBand!.left + headerBand!.width / 2,
+      headerBand!.top + headerBand!.height / 2,
+    );
+    await expect(page.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
+    await expect(page.getByTestId(toolbarBtnTestId("toggle_bold"))).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    const brkBtn = page.getByTestId(toolbarBtnTestId("insert_section_break"));
+    await expect(brkBtn).toHaveAttribute("aria-disabled", "true");
+    await expect(brkBtn).toHaveAttribute("data-denial-code", "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN");
+    expect(await brkBtn.getAttribute("title")).toContain("页眉/页脚");
+    const oriBtn = page.getByTestId(toolbarBtnTestId("set_section_orientation"));
+    await expect(oriBtn).toHaveAttribute("aria-disabled", "true");
+    await expect(oriBtn).toHaveAttribute(
+      "data-denial-code",
+      "SECTION_ORIENTATION_IN_SUBFLOW_FORBIDDEN",
+    );
+    await page.getByTestId(TEST_IDS.btnExitSubflow).click();
+    await expect(page.getByTestId(TEST_IDS.subflowBanner)).toHaveCount(0);
+
+    // P1-5: Float selection HUD tracks real canvas float selection (hidden on load, shown on click, hidden on Esc)
+    const floatLoadSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.templateSelect).selectOption("editorial_float");
+    await harness.waitForRenderBump(page, floatLoadSeq);
+    const hud = page.getByTestId(TEST_IDS.floatSelectionHud);
+    await expect(hud).toHaveCount(0);
+    const floatRect = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getFloatObstacleScreenRect(0) ?? null,
+    );
+    expect(floatRect).not.toBeNull();
+    await page.mouse.click(
+      floatRect!.left + floatRect!.width / 2,
+      floatRect!.top + floatRect!.height / 2,
+    );
+    await expect(hud).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(hud).toHaveCount(0);
+
+    // P1-3: OT Lab in-flight packet & rebase log tooltips in ZH contain no raw AST tokens
+    await page.getByTestId(TEST_IDS.modeSwitchArchLab).click();
+    await page.getByTestId(TEST_IDS.archViewDualOt).click();
+    await page.getByTestId(TEST_IDS.otLabPreset1).click();
+    const queueTips = await page.evaluate((queueId) => {
+      const q = document.querySelector(`[data-testid="${queueId}"]`);
+      if (!q) return [];
+      return Array.from(q.querySelectorAll("[data-tooltip], [title]")).map(
+        (el) => `${el.getAttribute("data-tooltip") ?? ""} | ${el.getAttribute("title") ?? ""}`,
+      );
+    }, TEST_IDS.otLabFlightQueue);
+    expect(queueTips.length).toBeGreaterThan(0);
+    for (const tip of queueTips) {
+      expect(tip).not.toContain("Mark(add");
+    }
+    await page.getByTestId(TEST_IDS.otLabDeliverOutOfOrder).click();
+    await page.getByTestId(TEST_IDS.otLabFlushAll).click();
+    const rebaseTips = await page.evaluate((listId) => {
+      const el = document.querySelector(`[data-testid="${listId}"]`);
+      if (!el) return [];
+      return Array.from(el.querySelectorAll("[data-tooltip], [title]")).map(
+        (n) => `${n.getAttribute("data-tooltip") ?? ""} | ${n.getAttribute("title") ?? ""}`,
+      );
+    }, TEST_IDS.otLabRebaseDiffList);
+    expect(rebaseTips.length).toBeGreaterThan(0);
+    for (const tip of rebaseTips) {
+      expect(tip).not.toContain("Mark(add");
+    }
+
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
+
+  test("multi-tab snapshot sync toast is localized in Chinese @deep", async ({
+    browser,
+    harness,
+  }) => {
+    const context = await browser.newContext();
+    try {
+      const pageA = await context.newPage();
+      await pageA.goto("/");
+      await harness.waitForHarnessReady(pageA);
+      await harness.probeClickAndVerify(pageA, "body", 2, { typeChar: "S" });
+
+      const pageB = await context.newPage();
+      await pageB.goto("/");
+      await harness.waitForHarnessReady(pageB);
+
+      const statusToast = pageB.getByRole("status");
+      await expect(statusToast).toContainText("已同步实时文档快照");
+      await expect(statusToast).not.toContainText("Synced live document snapshot");
+      expect(harness.getConsoleAndPageErrors()).toEqual([]);
+    } finally {
+      await context.close();
+    }
   });
 });

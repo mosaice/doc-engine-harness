@@ -14,7 +14,7 @@ import {
   TEST_IDS,
 } from "../host/index.ts";
 import { CanonicalJsonCodec, MarkdownCodec } from "../src/adapters/codecs/index.ts";
-import { type AnnotationEntry, extractPlainText, resolvePos } from "../src/l0-model/index.ts";
+import { type AnnotationEntry, extractPlainText } from "../src/l0-model/index.ts";
 import type { HeaderFooterSlotKey } from "../src/l8-layout/index.ts";
 import { AnnotationsSidebar } from "./components/AnnotationsSidebar.tsx";
 import { DualCanvasOtLab } from "./components/DualCanvasOtLab.tsx";
@@ -155,8 +155,8 @@ export function App() {
 
     syncController.bindEditor(mounted, {
       isTimeTravelReadOnly: () => resolveActiveTimeTravel(mounted).isScrubbingReadOnly(),
-      onNotify: showToast,
-      onSnapshotApplied: () => {
+      onSnapshotApplied: (version) => {
+        showToast(formatCopy(UI_COPY[localeRef.current].toasts.snapshotSynced, { v: version }));
         bumpTick();
       },
     });
@@ -353,9 +353,9 @@ export function App() {
       });
       if (res.status === "denied") {
         showToast(describeDenial(locale, res.denialCode));
-      } else {
-        setAnnotationsOpen(true);
+        return;
       }
+      setAnnotationsOpen(true);
     }
     setInlineAnnotationKind(null);
     setInlineAnnotationText("");
@@ -400,8 +400,10 @@ export function App() {
   const activeZone = editor?.getActiveZone() ?? "body";
   const engineState = editor?.getEngine().getState();
   const annotations = engineState?.annotations ?? [];
-  const commandSnapshot = editor?.getEngine().getCommandStates() ?? null;
   const activeSubflow = editor?.getSubflowManager().getActiveSession() ?? null;
+  const commandSnapshot = activeSubflow
+    ? (editor?.getSubflowManager().evaluateSubflowCommandStates() ?? null)
+    : (editor?.getEngine().getCommandStates() ?? null);
 
   let caretStatusText = formatCopy(copy.viewport.caretStatus, { page: 1, total: 1 });
   let caretStatusTip = formatCopy(copy.viewport.caretStatusTip, { page: 1, total: 1, pos: 1 });
@@ -428,21 +430,14 @@ export function App() {
       pos: sel.head,
     });
 
-    if (!activeSubflow) {
-      const $pos = resolvePos(engineState.doc, sel.head);
-      if (
-        $pos.parent.kind === "paragraph" &&
-        $pos.parent.attrs.floatingObstacles &&
-        $pos.parent.attrs.floatingObstacles.length > 0
-      ) {
-        const fl = $pos.parent.attrs.floatingObstacles[0]!;
-        selectedFloatInfo = {
-          id: fl.id,
-          width: fl.width,
-          height: fl.height,
-          offsetY: fl.offsetY,
-        };
-      }
+    const selFloat = !activeSubflow ? editor.getSelectedFloat() : null;
+    if (selFloat) {
+      selectedFloatInfo = {
+        id: selFloat.floatId,
+        width: selFloat.width,
+        height: selFloat.height,
+        offsetY: selFloat.y,
+      };
     }
   }
 

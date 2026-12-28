@@ -118,6 +118,11 @@ test.describe("@smoke Cross-Feature Roundtrip & 3-Way Triangle Invariant", () =>
 
     // 2. Header Subflow Double-Click -> Type -> Exit -> Persisted
     await harness.scrollToPage(page, 0);
+    await page.evaluate((stageId) => {
+      const stage = document.querySelector(`[data-testid="${stageId}"]`);
+      if (stage) stage.scrollTop = 0;
+    }, TEST_IDS.editorStage);
+    await harness.waitForIdle();
     const headerBand = await page.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getHeaderFooterBandScreenRect(0, "header") ?? null,
     );

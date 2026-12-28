@@ -322,7 +322,7 @@ export function XRayDrawer(props: XRayDrawerProps) {
             <button
               type="button"
               data-testid={TEST_IDS.timeTravelReturnLive}
-              {...tipAttrs(copy.returnLiveTip)}
+              {...tipAttrs(copy.returnLiveTip, copy.returnLiveLabel)}
               onMouseDown={preventBlur}
               onClick={() => {
                 timeTravel.returnToLive();

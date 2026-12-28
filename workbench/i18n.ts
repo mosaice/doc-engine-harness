@@ -401,6 +401,7 @@ const ZH = {
     draftCleared: "已清除本地保存的草稿",
     syncEnabled: "已开启多标签页实时协同",
     syncDisabled: "已切换为独立模式",
+    snapshotSynced: "已同步实时文档快照（v{v}）",
     timeTravelBlocked: "正在查看历史快照（只读预览），请先点「回到实时」再编辑",
   },
 };
@@ -819,6 +820,7 @@ const EN: UiCopy = {
     draftCleared: "Cleared the saved local draft",
     syncEnabled: "Multi-tab live sync enabled",
     syncDisabled: "Switched to standalone mode",
+    snapshotSynced: "Synced live document snapshot (v{v})",
     timeTravelBlocked:
       "Viewing a history snapshot (read-only). Click “Return to Live” before editing.",
   },

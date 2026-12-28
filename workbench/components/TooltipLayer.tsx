@@ -20,6 +20,7 @@ export function TooltipLayer() {
 
   useEffect(() => {
     let activeEl: HTMLElement | null = null;
+    let pendingEl: HTMLElement | null = null;
     let showTimer: ReturnType<typeof setTimeout> | null = null;
     let currentText = "";
 
@@ -28,6 +29,7 @@ export function TooltipLayer() {
         clearTimeout(showTimer);
         showTimer = null;
       }
+      pendingEl = null;
     };
 
     const restoreNativeTitle = (): void => {
@@ -61,6 +63,7 @@ export function TooltipLayer() {
     };
 
     const showNow = (el: HTMLElement, text: string): void => {
+      clearTimer();
       if (activeEl !== el) {
         restoreNativeTitle();
         activeEl = el;
@@ -85,10 +88,13 @@ export function TooltipLayer() {
       const text = el.dataset.tooltip ?? "";
       if (text.length === 0) return;
       if (activeEl === el && currentText === text) return;
-      if (!el.contains((ev as MouseEvent).relatedTarget as Node | null)) {
+      if (pendingEl === el && showTimer !== null) return;
+      if (!el.contains((ev as MouseEvent).relatedTarget as Node | null) || pendingEl === null) {
         clearTimer();
+        pendingEl = el;
         showTimer = setTimeout(() => {
           showTimer = null;
+          pendingEl = null;
           showNow(el, text);
         }, TIP_DELAY_MS);
       }
@@ -97,7 +103,7 @@ export function TooltipLayer() {
     const onPointerOut = (ev: Event): void => {
       const el = findTarget((ev as MouseEvent).relatedTarget);
       if (activeEl && el !== activeEl) hide();
-      else if (!activeEl) clearTimer();
+      else if (pendingEl && el !== pendingEl) clearTimer();
     };
 
     const onFocusIn = (ev: FocusEvent): void => {
