@@ -28,7 +28,7 @@ import {
   receiveAuthoritativeSteps,
   recordLocalCollabSteps,
   retagUnconfirmedHistoryEntryId,
-  type SendableBatch,
+  type UnconfirmedStepEntry,
   type WireStepEnvelope,
 } from "./ot-collab.ts";
 
@@ -125,10 +125,11 @@ interface UnstagedPeerBuffer {
   steps: Step[];
 }
 
-interface PeerWireAnchor {
-  serverVersion: number;
-  frontier: Mapping;
-  stateAtAnchor: KernelDocState;
+interface PacketWireTracking {
+  /** Index in `peer.collab.unconfirmed` of this packet's first still-unconfirmed step. */
+  firstEntryIndex: number;
+  /** Number of consecutive unconfirmed entries this packet currently owns. */
+  entryCount: number;
 }
 
 function canonicalAnnotationSignature(annotations: AnnotationTable): string {
@@ -171,7 +172,7 @@ export class CollabNetworkSandbox {
   private readonly outboundQueue: QueuedOutboundPacket[] = [];
   private readonly inboundQueues = new Map<string, QueuedInboundEnvelope[]>();
   private readonly unstagedBuffers = new Map<string, UnstagedPeerBuffer>();
-  private readonly wireAnchors = new Map<string, PeerWireAnchor>();
+  private readonly packetTracking = new Map<string, PacketWireTracking>();
   private nextPacketSeq = 1;
   private nextDeliverySeq = 1;
 
@@ -212,11 +213,6 @@ export class CollabNetworkSandbox {
       });
       this.inboundQueues.set(clientId, []);
       this.unstagedBuffers.set(clientId, { baseVersion: 0, steps: [] });
-      this.wireAnchors.set(clientId, {
-        serverVersion: 0,
-        frontier: new Mapping(),
-        stateAtAnchor: initialState,
-      });
     }
   }
 
@@ -323,6 +319,8 @@ export class CollabNetworkSandbox {
   /**
    * Stages any unstaged local step slice for `clientId` into the Outbound Flight Queue.
    * Offline peers or peers with 0 unstaged steps return `null`.
+   * Each packet remembers which slice of `peer.collab.unconfirmed` it owns so the wire-side
+   * delivery can resolve exactly those entries after rebasing the client over the server head.
    */
   public stageOutboundBatch(clientId: string): QueuedOutboundPacket | null {
     const peer = this.getPeer(clientId);
@@ -331,49 +329,13 @@ export class CollabNetworkSandbox {
     const buffer = this.unstagedBuffers.get(clientId)!;
     if (buffer.steps.length === 0) return null;
 
-    const rawSteps = [...buffer.steps];
-    let baseVersion = buffer.baseVersion;
+    const stepsToStage = [...buffer.steps];
+    const baseVersion = buffer.baseVersion;
     buffer.steps = [];
-
-    // If this peer already had an earlier packet land on the server before draining its own
-    // downlink ack, translate newly staged steps to the peer's latest wire anchor so they never
-    // get rebased against this peer's own already-committed envelopes!
-    const anchor = this.wireAnchors.get(clientId)!;
-    let stepsToStage: Step[] = rawSteps;
-    if (anchor.serverVersion > baseVersion) {
-      if (anchor.frontier.maps.length === 0) {
-        for (const s of rawSteps) {
-          anchor.stateAtAnchor = applyStep(anchor.stateAtAnchor, s);
-        }
-        baseVersion = anchor.serverVersion;
-      } else {
-        const translated: Step[] = [];
-        let frontier = anchor.frontier;
-        let working = anchor.stateAtAnchor;
-        for (const s of rawSteps) {
-          const origMap = getStepMap(s);
-          const mapped = rebaseStep(s, frontier, working.doc);
-          if (!mapped) {
-            frontier = prependRollbackToFrontier(frontier, origMap.invert());
-            continue;
-          }
-          const cand = applyStep(working, mapped);
-          if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
-            frontier = prependRollbackToFrontier(frontier, origMap.invert());
-            continue;
-          }
-          working = cand;
-          translated.push(mapped);
-          frontier = prependRollbackToFrontier(frontier, origMap.invert(), getStepMap(mapped));
-        }
-        anchor.frontier = frontier;
-        anchor.stateAtAnchor = working;
-        stepsToStage = translated;
-        baseVersion = anchor.serverVersion;
-      }
-    }
-
-    if (stepsToStage.length === 0) return null;
+    const tracking: PacketWireTracking = {
+      firstEntryIndex: peer.collab.unconfirmed.length - stepsToStage.length,
+      entryCount: stepsToStage.length,
+    };
 
     const seq = this.nextPacketSeq;
     this.nextPacketSeq += 1;
@@ -385,6 +347,7 @@ export class CollabNetworkSandbox {
       createdSeq: seq,
     };
     this.outboundQueue.push(packet);
+    this.packetTracking.set(packet.packetId, tracking);
     return packet;
   }
 
@@ -406,10 +369,13 @@ export class CollabNetworkSandbox {
 
   /**
    * Submits ONLY the chosen `packetId`'s step slice to `AuthoritativeCollabServer`.
-   * On `version_mismatch`, computes the OT rebase of `packet.steps` against
-   * `server.getStepsSince(packet.baseVersion)` on the wire/server side WITHOUT mutating
-   * `clientId`'s local peer state or draining its inbound downlink queue, and updates
-   * any subsequent queued outbound packets of `clientId` so they remain causally valid!
+   * Whenever the packet is stale relative to the server head, the OT rebase onto the authoritative
+   * doc is computed by replaying the client's own receive-rebase on a throw-away clone over
+   * `server.getStepsSince(peer.collab.version)` — so the wire steps, the conflict drops and the
+   * mirrors are exactly those the client will apply itself when the envelopes arrive, and the
+   * real peer's local state / inbound downlink queue is never touched or drained. Later queued
+   * packets of the same client are never smuggled into this batch; they resolve their own slice
+   * when their turn comes.
    */
   public deliverOutboundPacketToServer(packetId: string): OutboundDeliveryResult {
     const idx = this.outboundQueue.findIndex((p) => p.packetId === packetId);
@@ -457,88 +423,76 @@ export class CollabNetworkSandbox {
 
     this.outboundQueue.splice(idx, 1);
 
+    const tracking = this.packetTracking.get(packetId);
+    this.packetTracking.delete(packetId);
+    const presentedRangeStart = tracking?.firstEntryIndex ?? -1;
+    const presentedRangeEnd = presentedRangeStart + (tracking?.entryCount ?? 0);
+
     const prevServerVersion = this.server.getVersion();
-    const initialBatch: SendableBatch = {
-      baseVersion: packet.baseVersion,
-      clientId: packet.clientId,
-      steps: packet.steps,
-    };
-    const firstOutcome = this.server.submitBatch(initialBatch);
+    // Simulate the client's own rebase over every authoritative step it has not received yet, on a
+    // throw-away clone: the real peer's local doc, unconfirmed list and downlink queue stay
+    // untouched. This yields the exact rebased wire steps for THIS packet's unconfirmed slice, with
+    // the same conflict drops / mirrors the client itself will apply when the envelopes arrive.
+    const clone = receiveAuthoritativeSteps(
+      peer.collab,
+      { doc: peer.doc, annotations: peer.annotations },
+      peer.selection,
+      this.server.getStepsSince(peer.collab.version),
+    );
 
-    if (firstOutcome.accepted) {
-      this.broadcastEnvelopes(firstOutcome.newEnvelopes);
-      this.advanceSubsequentQueuedPackets(
-        packet.clientId,
-        packet.baseVersion,
-        prevServerVersion,
-        firstOutcome.version,
-        new Mapping(),
-        packet.steps,
-        firstOutcome.newEnvelopes.map((e) => e.step),
-      );
-      return {
-        status: "accepted",
-        packetId,
-        clientId: packet.clientId,
-        serverVersion: firstOutcome.version,
-        acceptedEnvelopes: firstOutcome.newEnvelopes,
-        rebasedBeforeAccept: false,
-        receiveResults: [],
-      };
-    }
-
-    if (firstOutcome.reason === "schema_invalid") {
-      return {
-        status: "rejected_schema_invalid",
-        packetId,
-        clientId: packet.clientId,
-        serverVersion: this.server.getVersion(),
-        acceptedEnvelopes: [],
-        rebasedBeforeAccept: false,
-        receiveResults: [],
-      };
-    }
-
-    // `version_mismatch`: rebase ONLY `packet.steps` on the wire/server side over missing server envelopes.
-    // Never silently drain `packet.clientId`'s inbound downlink queue or smuggle later queued packets!
-    const missingEnvelopes = this.server.getStepsSince(packet.baseVersion);
-    let frontier = new Mapping();
-    for (const env of missingEnvelopes) {
-      frontier = frontier.appendMap(getStepMap(env.step));
-    }
-
-    let workingState = this.server.getCanonicalState();
-    const rebasedSteps: Step[] = [];
-
-    for (const step of packet.steps) {
-      const originalMap = getStepMap(step);
-      const rebased = rebaseStep(step, frontier, workingState.doc);
-      if (!rebased) {
-        frontier = prependRollbackToFrontier(frontier, originalMap.invert());
-        continue;
+    const wireSteps: Step[] = [];
+    const strandedPrefix: UnconfirmedStepEntry[] = [];
+    for (let entryIdx = 0; entryIdx < clone.collab.unconfirmed.length; entryIdx += 1) {
+      const origin = clone.unconfirmedProvenance[entryIdx] ?? entryIdx;
+      const entry = clone.collab.unconfirmed[entryIdx]!;
+      if (presentedRangeStart >= 0 && origin >= presentedRangeStart && origin < presentedRangeEnd) {
+        wireSteps.push(entry.step);
+      } else if (
+        presentedRangeStart >= 0 &&
+        origin < presentedRangeStart &&
+        entry.step.kind === "replace"
+      ) {
+        // Earlier unconfirmed entries that neither got acknowledged nor dropped by the clone:
+        // roll them back so this packet's steps land directly on the authoritative head doc.
+        strandedPrefix.push(entry);
       }
-
-      const candidate = applyStep(workingState, rebased);
-      if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
-        frontier = prependRollbackToFrontier(frontier, originalMap.invert());
-        continue;
-      }
-
-      workingState = candidate;
-      rebasedSteps.push(rebased);
-      frontier = prependRollbackToFrontier(frontier, originalMap.invert(), getStepMap(rebased));
     }
 
-    if (rebasedSteps.length === 0) {
-      this.advanceSubsequentQueuedPackets(
-        packet.clientId,
-        packet.baseVersion,
-        prevServerVersion,
-        this.server.getVersion(),
-        frontier,
-        packet.steps,
-        [],
-      );
+    let stepsToSubmit: Step[] = wireSteps;
+    let rebasedBeforeAccept =
+      packet.baseVersion !== prevServerVersion || peer.collab.version !== prevServerVersion;
+    if (strandedPrefix.length > 0) {
+      let frontier = new Mapping();
+      for (let i = strandedPrefix.length - 1; i >= 0; i -= 1) {
+        for (const inverseStep of strandedPrefix[i]!.inverseSteps) {
+          frontier = frontier.appendMap(getStepMap(inverseStep));
+        }
+      }
+      let workingState = this.server.getCanonicalState();
+      const rebasedSteps: Step[] = [];
+      for (const step of wireSteps) {
+        const originalMap = getStepMap(step);
+        const rebased = rebaseStep(step, frontier, workingState.doc);
+        if (rebased) {
+          const candidate = applyStep(workingState, rebased);
+          if (validateDocumentInvariants(candidate.doc, candidate.annotations).length === 0) {
+            workingState = candidate;
+            rebasedSteps.push(rebased);
+            frontier = prependRollbackToFrontier(
+              frontier,
+              originalMap.invert(),
+              getStepMap(rebased),
+            );
+            continue;
+          }
+        }
+        frontier = prependRollbackToFrontier(frontier, originalMap.invert());
+      }
+      stepsToSubmit = rebasedSteps;
+      rebasedBeforeAccept = true;
+    }
+
+    if (stepsToSubmit.length === 0) {
       return {
         status: "superseded_after_rebase",
         packetId,
@@ -550,41 +504,32 @@ export class CollabNetworkSandbox {
       };
     }
 
-    const retryOutcome = this.server.submitBatch({
-      baseVersion: this.server.getVersion(),
+    const outcome = this.server.submitBatch({
+      baseVersion: prevServerVersion,
       clientId: packet.clientId,
-      steps: rebasedSteps,
+      steps: stepsToSubmit,
     });
-    if (!retryOutcome.accepted) {
+    if (!outcome.accepted) {
       return {
         status: "rejected_schema_invalid",
         packetId,
         clientId: packet.clientId,
         serverVersion: this.server.getVersion(),
         acceptedEnvelopes: [],
-        rebasedBeforeAccept: true,
+        rebasedBeforeAccept,
         receiveResults: [],
       };
     }
 
-    this.broadcastEnvelopes(retryOutcome.newEnvelopes);
-    this.advanceSubsequentQueuedPackets(
-      packet.clientId,
-      packet.baseVersion,
-      prevServerVersion,
-      retryOutcome.version,
-      frontier,
-      packet.steps,
-      retryOutcome.newEnvelopes.map((e) => e.step),
-    );
+    this.broadcastEnvelopes(outcome.newEnvelopes);
 
     return {
       status: "accepted",
       packetId,
       clientId: packet.clientId,
-      serverVersion: retryOutcome.version,
-      acceptedEnvelopes: retryOutcome.newEnvelopes,
-      rebasedBeforeAccept: true,
+      serverVersion: outcome.version,
+      acceptedEnvelopes: outcome.newEnvelopes,
+      rebasedBeforeAccept,
       receiveResults: [],
     };
   }
@@ -643,24 +588,7 @@ export class CollabNetworkSandbox {
       selection: receiveResult.selection,
       collab: receiveResult.collab,
     });
-
-    const anchor = this.wireAnchors.get(clientId)!;
-    if (receiveResult.collab.version >= anchor.serverVersion) {
-      anchor.serverVersion = receiveResult.collab.version;
-      anchor.frontier = new Mapping();
-      anchor.stateAtAnchor = { doc: receiveResult.doc, annotations: receiveResult.annotations };
-    } else {
-      // Partial inbound delivery: strip all envelopes <= `receiveResult.collab.version` from
-      // `anchor.frontier` so newly staged edits are never double-rebased over already-received steps.
-      let remainingRemoteFrontier = new Mapping();
-      for (const env of this.server.getStepsSince(receiveResult.collab.version)) {
-        if (env.version > anchor.serverVersion) break;
-        if (env.clientId !== clientId) {
-          remainingRemoteFrontier = remainingRemoteFrontier.appendMap(getStepMap(env.step));
-        }
-      }
-      anchor.frontier = remainingRemoteFrontier;
-    }
+    this.reindexQueuedPacketRanges(clientId, receiveResult.unconfirmedProvenance);
 
     return {
       clientId,
@@ -831,191 +759,26 @@ export class CollabNetworkSandbox {
   }
 
   /**
-   * Computes the exact rebase frontier for a packet/anchor authored at `targetBaseVersion`
-   * after an earlier packet from the same peer (`deliveredBaseVersion`) settled on the server:
-   * `(pktAtTargetBase)^-1 ∘ (targetBaseVersion .. prevServerVersion] ∘ acceptedSteps`.
+   * Re-anchors every queued packet's unconfirmed-entry slice onto the shrunk/reordered list after a
+   * receive: `provenance[newIndex] = oldIndex` (entries acked or conflict-dropped are absent).
    */
-  private buildPartialDrainDeltaFrontier(
-    deliveredBaseVersion: number,
-    targetBaseVersion: number,
-    prevServerVersion: number,
-    deliveredOriginalSteps: readonly Step[],
-    acceptedSteps: readonly Step[],
-  ): Mapping {
-    let toTargetBase = new Mapping();
-    const beforeTarget = this.server
-      .getStepsSince(deliveredBaseVersion)
-      .filter((e) => e.version <= targetBaseVersion);
-    for (const env of beforeTarget) {
-      toTargetBase = toTargetBase.appendMap(getStepMap(env.step));
-    }
-    const pktAtTargetMaps: StepMap[] = [];
-    let pktFrontier = toTargetBase;
-    for (const ds of deliveredOriginalSteps) {
-      const origMap = getStepMap(ds);
-      const rebasedAtTarget = rebaseStep(ds, pktFrontier);
-      if (!rebasedAtTarget) {
-        pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert());
-        continue;
+  private reindexQueuedPacketRanges(clientId: string, provenance: readonly number[]): void {
+    if (this.outboundQueue.length === 0) return;
+    for (const queued of this.outboundQueue) {
+      if (queued.clientId !== clientId) continue;
+      const tracking = this.packetTracking.get(queued.packetId);
+      if (!tracking) continue;
+      const rangeStart = tracking.firstEntryIndex;
+      const rangeEnd = rangeStart + tracking.entryCount;
+      let nextFirst = 0;
+      let nextCount = 0;
+      for (const origin of provenance) {
+        if (origin < rangeStart) nextFirst += 1;
+        else if (origin < rangeEnd) nextCount += 1;
       }
-      const rMap = getStepMap(rebasedAtTarget);
-      pktAtTargetMaps.push(rMap);
-      pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert(), rMap);
+      tracking.firstEntryIndex = nextFirst;
+      tracking.entryCount = nextCount;
     }
-
-    let deltaFrontier = new Mapping();
-    if (targetBaseVersion < prevServerVersion) {
-      const between = this.server
-        .getStepsSince(targetBaseVersion)
-        .filter((e) => e.version <= prevServerVersion);
-      for (const env of between) {
-        deltaFrontier = deltaFrontier.appendMap(getStepMap(env.step));
-      }
-    }
-    // Only apply rollback/accepted mirror when remote steps intervened (non-empty `between` or `accepted !== pktAtTarget`)
-    if (deltaFrontier.maps.length > 0 || pktAtTargetMaps.length !== acceptedSteps.length) {
-      const pairedCount = Math.min(pktAtTargetMaps.length, acceptedSteps.length);
-      for (let m = pktAtTargetMaps.length - 1; m >= 0; m -= 1) {
-        const rMap = m < pairedCount ? getStepMap(acceptedSteps[m]!) : undefined;
-        deltaFrontier = prependRollbackToFrontier(
-          deltaFrontier,
-          pktAtTargetMaps[m]!.invert(),
-          rMap,
-        );
-      }
-      for (let m = pairedCount; m < acceptedSteps.length; m += 1) {
-        deltaFrontier = deltaFrontier.appendMap(getStepMap(acceptedSteps[m]!));
-      }
-    }
-    return deltaFrontier;
-  }
-
-  /**
-   * Keeps subsequent queued outbound packets of `clientId` causally aligned with the server
-   * after an earlier packet from `clientId` was committed (or conflict-superseded).
-   */
-  private advanceSubsequentQueuedPackets(
-    clientId: string,
-    deliveredBaseVersion: number,
-    prevServerVersion: number,
-    newServerVersion: number,
-    afterDeliveredFrontier: Mapping,
-    deliveredOriginalSteps: readonly Step[] = [],
-    acceptedSteps: readonly Step[] = [],
-  ): void {
-    let workingState = this.server.getCanonicalState();
-    let frontier = afterDeliveredFrontier;
-
-    for (let i = 0; i < this.outboundQueue.length; i += 1) {
-      const q = this.outboundQueue[i]!;
-      if (q.clientId !== clientId) continue;
-
-      if (q.baseVersion === deliveredBaseVersion) {
-        if (frontier.maps.length === 0) {
-          // Fast path: earlier packet landed cleanly without remote interleaving; advance baseVersion
-          for (const qs of q.steps) {
-            workingState = applyStep(workingState, qs);
-          }
-          this.outboundQueue[i] = { ...q, baseVersion: newServerVersion };
-        } else {
-          const rebasedQSteps: Step[] = [];
-          for (const qs of q.steps) {
-            const origMap = getStepMap(qs);
-            const mapped = rebaseStep(qs, frontier, workingState.doc);
-            if (!mapped) {
-              frontier = prependRollbackToFrontier(frontier, origMap.invert());
-              continue;
-            }
-            const cand = applyStep(workingState, mapped);
-            if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
-              frontier = prependRollbackToFrontier(frontier, origMap.invert());
-              continue;
-            }
-            workingState = cand;
-            rebasedQSteps.push(mapped);
-            frontier = prependRollbackToFrontier(frontier, origMap.invert(), getStepMap(mapped));
-          }
-          this.outboundQueue[i] = {
-            ...q,
-            baseVersion: newServerVersion,
-            steps: rebasedQSteps,
-          };
-        }
-      } else if (q.baseVersion > deliveredBaseVersion) {
-        // Packet was staged AFTER `clientId` locally rebased up to `q.baseVersion` (so it was
-        // authored on top of unconfirmed `deliveredOriginalSteps` as rebased at `q.baseVersion`).
-        let deltaFrontier = this.buildPartialDrainDeltaFrontier(
-          deliveredBaseVersion,
-          q.baseVersion,
-          prevServerVersion,
-          deliveredOriginalSteps,
-          acceptedSteps,
-        );
-
-        if (deltaFrontier.maps.length === 0) {
-          for (const qs of q.steps) {
-            workingState = applyStep(workingState, qs);
-          }
-          this.outboundQueue[i] = { ...q, baseVersion: newServerVersion };
-        } else {
-          const rebasedQSteps: Step[] = [];
-          for (const qs of q.steps) {
-            const origMap = getStepMap(qs);
-            const mapped = rebaseStep(qs, deltaFrontier, workingState.doc);
-            if (!mapped) {
-              deltaFrontier = prependRollbackToFrontier(deltaFrontier, origMap.invert());
-              continue;
-            }
-            const cand = applyStep(workingState, mapped);
-            if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
-              deltaFrontier = prependRollbackToFrontier(deltaFrontier, origMap.invert());
-              continue;
-            }
-            workingState = cand;
-            rebasedQSteps.push(mapped);
-            deltaFrontier = prependRollbackToFrontier(
-              deltaFrontier,
-              origMap.invert(),
-              getStepMap(mapped),
-            );
-          }
-          this.outboundQueue[i] = {
-            ...q,
-            baseVersion: newServerVersion,
-            steps: rebasedQSteps,
-          };
-        }
-        frontier = deltaFrontier;
-      }
-    }
-
-    // Record the latest wire anchor for any future edits staged before this peer drains its downlink ack.
-    // - If `afterDeliveredFrontier` was empty (fast-path accept with no new remote interleaving),
-    //   PRESERVE any existing unseen frontier from earlier wire rebases until the peer drains inbound!
-    // - If the peer already drained inbound envelopes past `deliveredBaseVersion`, only server steps
-    //   strictly after `peer.collab.version` (up to `prevServerVersion`) remain unseen by the peer.
-    const currentPeer = this.getPeer(clientId);
-    const existingAnchor = this.wireAnchors.get(clientId)!;
-    let anchorFrontier =
-      afterDeliveredFrontier.maps.length === 0
-        ? existingAnchor.frontier
-        : deliveredBaseVersion > currentPeer.collab.version
-          ? existingAnchor.frontier.appendMapping(frontier)
-          : frontier;
-    if (currentPeer.collab.version > deliveredBaseVersion) {
-      anchorFrontier = this.buildPartialDrainDeltaFrontier(
-        deliveredBaseVersion,
-        currentPeer.collab.version,
-        prevServerVersion,
-        deliveredOriginalSteps,
-        acceptedSteps,
-      );
-    }
-    this.wireAnchors.set(clientId, {
-      serverVersion: newServerVersion,
-      frontier: anchorFrontier,
-      stateAtAnchor: workingState,
-    });
   }
 
   private broadcastEnvelopes(envelopes: readonly WireStepEnvelope[]): void {

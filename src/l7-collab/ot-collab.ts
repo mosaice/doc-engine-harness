@@ -121,6 +121,12 @@ export interface CollabReceiveResult {
   /** Exact rebased forward & inverse steps per unconfirmed `historyEntryId`. */
   readonly rebasedByHistoryId: ReadonlyMap<number, RebasedHistoryStepGroup>;
   readonly droppedConflictSteps: number;
+  /**
+   * For every surviving entry of the returned `collab.unconfirmed`, the index of the entry it
+   * originated from in the *input* `collab.unconfirmed` list. Lets callers (L7 sandbox wire
+   * accounting, telemetry) tell which sent steps a rebase acknowledged, rebased or dropped.
+   */
+  readonly unconfirmedProvenance: readonly number[];
 }
 
 /**
@@ -148,6 +154,7 @@ export function receiveAuthoritativeSteps(
       rebasedHistoryIdsInvolved: emptySet,
       rebasedByHistoryId: emptyMap,
       droppedConflictSteps: 0,
+      unconfirmedProvenance: collab.unconfirmed.map((_, index) => index),
     };
   }
 
@@ -176,6 +183,7 @@ export function receiveAuthoritativeSteps(
       rebasedHistoryIdsInvolved: emptySet,
       rebasedByHistoryId: emptyMap,
       droppedConflictSteps: 0,
+      unconfirmedProvenance: collab.unconfirmed.slice(ackCount).map((_, index) => index + ackCount),
     };
   }
 
@@ -225,6 +233,9 @@ export function receiveAuthoritativeSteps(
       rebasedHistoryIdsInvolved: mergedIds,
       rebasedByHistoryId: mergedById,
       droppedConflictSteps: firstRes.droppedConflictSteps + restRes.droppedConflictSteps,
+      unconfirmedProvenance: restRes.unconfirmedProvenance.map(
+        (index) => firstRes.unconfirmedProvenance[index] ?? index,
+      ),
     };
   }
 
@@ -268,6 +279,7 @@ export function receiveAuthoritativeSteps(
   }
 
   const nextUnconfirmed: UnconfirmedStepEntry[] = [];
+  const nextUnconfirmedProvenance: number[] = [];
   let rebaseFrontierMapping = remoteOnlyMappingAtBase;
   let replayForwardMapping = new Mapping();
   let droppedConflictSteps = 0;
@@ -289,7 +301,8 @@ export function receiveAuthoritativeSteps(
     return new Mapping([rollbackMap, ...frontier.maps], shiftedMirrors);
   };
 
-  for (const pending of remainingLocal) {
+  for (let localOffset = 0; localOffset < remainingLocal.length; localOffset += 1) {
+    const pending = remainingLocal[localOffset]!;
     const originalMap = getStepMap(pending.step);
     const rebased = rebaseStep(pending.step, rebaseFrontierMapping, workingState.doc);
 
@@ -320,6 +333,7 @@ export function receiveAuthoritativeSteps(
       inverseSteps: inv,
       ...(pending.historyEntryId !== undefined ? { historyEntryId: pending.historyEntryId } : {}),
     });
+    nextUnconfirmedProvenance.push(unconfirmedIdx + localOffset);
 
     if (pending.historyEntryId !== undefined) {
       const hid = pending.historyEntryId;
@@ -372,6 +386,7 @@ export function receiveAuthoritativeSteps(
     rebasedHistoryIdsInvolved,
     rebasedByHistoryId,
     droppedConflictSteps,
+    unconfirmedProvenance: nextUnconfirmedProvenance,
   };
 }
 
