@@ -11,14 +11,17 @@ import {
   type BroadcastMessageBus as SequencerBus,
   type LeaderLeaseProvider as SequencerLease,
 } from "../src/adapters/transports/index.ts";
-import { extractPlainText } from "../src/l0-model/index.ts";
+import { extractPlainText, resolvePos } from "../src/l0-model/index.ts";
 import type { CommandId, CommandParams } from "../src/l3-commands/index.ts";
+import type { EngineStateSnapshot } from "../src/l4-arbitration/index.ts";
 import {
   createTimeTravelLog,
+  type HistoryState,
   recordTimeTravelTransaction,
   scrubToFrame,
   type TransactionTimeTravelLog,
 } from "../src/l6-history/index.ts";
+import type { CollabClientState } from "../src/l7-collab/index.ts";
 import { type HeaderFooterSlotKey, queryCaretGeometry } from "../src/l8-layout/index.ts";
 import { buildTemplatePreset, TEMPLATE_PRESETS, type TemplateId } from "./templates.ts";
 import { WorkbenchController } from "./workbench-controller.ts";
@@ -238,6 +241,7 @@ let pendingAnnotationKind: "comment" | "bookmark" | null = null;
 let sandboxModeActive = false;
 
 let syncActive = false;
+let batchInFlight = false;
 let sequencer: BroadcastSequencerCore | null = null;
 let busAdapter: ReturnType<typeof createSequencerBusAdapter> | null = null;
 let leaseAdapter: ReturnType<typeof createSyncLeaseAdapter> | null = null;
@@ -264,45 +268,59 @@ let timeTravelLog: TransactionTimeTravelLog = createTimeTravelLog(
   },
   editor.getEngine().getState().selection,
 );
-let lastRecordedRevision = editor.getEngine().getState().revision;
 let isTimeTraveling = false;
 let scrubIndex = 0;
+let liveStateBackup: {
+  readonly state: EngineStateSnapshot;
+  readonly history: HistoryState;
+  readonly collab: CollabClientState;
+  readonly hasReceivedRemoteEdits: boolean;
+} | null = null;
 
 function resetTimeTravelFromEditor(): void {
   const st = editor.getEngine().getState();
   timeTravelLog = createTimeTravelLog({ doc: st.doc, annotations: st.annotations }, st.selection);
-  lastRecordedRevision = st.revision;
   isTimeTraveling = false;
   scrubIndex = 0;
+  liveStateBackup = null;
 }
 
-function recordTimeTravelIfAdvanced(): void {
+editor.getEngine().subscribeTransactions((ev) => {
   if (isTimeTraveling) return;
-  const st = editor.getEngine().getState();
-  if (st.revision === lastRecordedRevision) return;
-  lastRecordedRevision = st.revision;
-  const latestTrace = editor.getEngine().getTraces()[0];
   timeTravelLog = recordTimeTravelTransaction(timeTravelLog, {
-    beforeState: { doc: st.doc, annotations: st.annotations },
-    label: latestTrace?.label ?? "edit",
-    source:
-      latestTrace?.source === "undo" ||
-      latestTrace?.source === "redo" ||
-      latestTrace?.source === "remote_ot"
-        ? latestTrace.source
-        : "command",
-    beforeSelection: st.selection,
-    afterSelection: st.selection,
-    steps: [],
+    beforeState: { doc: ev.beforeDoc, annotations: ev.beforeAnnotations },
+    beforeSelection: ev.beforeSelection,
+    afterSelection: ev.afterSelection,
+    steps: ev.steps,
+    label: ev.label,
+    source: ev.source,
   });
   scrubIndex = timeTravelLog.frames.length;
-}
+});
 
 function scrubEditorToFrame(targetIndex: number): void {
   const maxIdx = timeTravelLog.frames.length;
   const clamped = Math.max(0, Math.min(maxIdx, Math.floor(targetIndex)));
+  if (clamped < maxIdx && !isTimeTraveling) {
+    const eng = editor.getEngine();
+    liveStateBackup = {
+      state: eng.getState(),
+      history: eng.getHistory(),
+      collab: eng.getCollabState(),
+      hasReceivedRemoteEdits: eng.getHasReceivedRemoteEdits(),
+    };
+  }
   scrubIndex = clamped;
   isTimeTraveling = clamped < maxIdx;
+  if (!isTimeTraveling && liveStateBackup) {
+    const backup = liveStateBackup;
+    liveStateBackup = null;
+    editor.getEngine().restoreFullSnapshot(backup);
+    editor.getSubflowManager().setHostDocument(backup.state.doc);
+    editor.render();
+    refreshUI();
+    return;
+  }
   const scrubbed = scrubToFrame(timeTravelLog, clamped);
   editor.getEngine().loadDocumentState(scrubbed.snapshot.doc, scrubbed.snapshot.annotations, 0);
   editor.getSubflowManager().setHostDocument(scrubbed.snapshot.doc);
@@ -316,7 +334,6 @@ function scrubEditorToFrame(targetIndex: number): void {
 function resumeLiveEditor(): void {
   if (!isTimeTraveling) return;
   scrubEditorToFrame(timeTravelLog.frames.length);
-  lastRecordedRevision = editor.getEngine().getState().revision;
   showToast("Resumed Live Editor");
 }
 
@@ -353,10 +370,13 @@ function updateSyncPill(): void {
 }
 
 function drainLocalBatchesToSequencer(): void {
-  if (!syncActive || !sequencer || isTimeTraveling) return;
+  if (!syncActive || !sequencer || isTimeTraveling || batchInFlight) return;
+  if (sequencer.getMode() !== "LIVE") return;
+  if (!sequencer.getIsLeader() && sequencer.getActiveLeaderId() === null) return;
   const engine = editor.getEngine();
   const batch = engine.flushSendableCollabBatch();
   if (batch && batch.steps.length > 0) {
+    batchInFlight = true;
     sequencer.setSubflows(editor.getSubflowManager().getCatalog());
     sequencer.sendSteps(batch);
   }
@@ -365,6 +385,7 @@ function drainLocalBatchesToSequencer(): void {
 
 function stopLiveSync(): void {
   syncActive = false;
+  batchInFlight = false;
   unsubSequencerCommit?.();
   unsubSequencerCommit = null;
   unsubSequencerSnap?.();
@@ -406,11 +427,14 @@ function startLiveSync(): void {
   });
 
   unsubSequencerCommit = sequencer.onCommit((envelopes) => {
+    const containsOwnAck = envelopes.some((e) => e.clientId === tabClientId);
     if (envelopes.length > 0) {
       engine.receiveRemoteCollabSteps(envelopes);
       editor.getSubflowManager().setHostDocument(engine.getState().doc);
-      recordTimeTravelIfAdvanced();
       editor.render();
+    }
+    if (containsOwnAck) {
+      batchInFlight = false;
     }
     // Re-drain any steps typed while previous batch was in flight!
     drainLocalBatchesToSequencer();
@@ -419,6 +443,7 @@ function startLiveSync(): void {
 
   // Single authoritative SNAPSHOT hydration path (no double-hydration!)
   unsubSequencerSnap = sequencer.onSnapshot((bundle, version) => {
+    batchInFlight = false;
     editor.loadDocument(bundle, version);
     resetTimeTravelFromEditor();
     refreshUI();
@@ -426,6 +451,7 @@ function startLiveSync(): void {
   });
 
   unsubSequencerReady = sequencer.onLeaderReady(() => {
+    batchInFlight = false;
     drainLocalBatchesToSequencer();
     updateSyncPill();
   });
@@ -440,10 +466,20 @@ function startLiveSync(): void {
 }
 
 function handleEditorStateChanged(): void {
-  recordTimeTravelIfAdvanced();
   drainLocalBatchesToSequencer();
   persistDraftIfAllowed();
   refreshUI();
+}
+
+function getActiveParagraphAttrs(): {
+  readonly outlineLevel?: number;
+  readonly align?: "left" | "center" | "right";
+  readonly listNumId?: number;
+} {
+  const activeSub = editor.getSubflowManager().getActiveSession();
+  const state = activeSub ? activeSub.state : editor.getEngine().getState();
+  const $pos = resolvePos(state.doc, state.selection.head);
+  return $pos.parent.kind === "paragraph" ? $pos.parent.attrs : {};
 }
 
 function getCaretPageIndex(): number {
@@ -535,43 +571,54 @@ const toolbarDefs: readonly ToolbarDef[] = [
     label: "Body",
     commandId: "set_heading_level",
     onClick: () => runCmd("set_heading_level", { level: 0 }),
+    isActive: () => {
+      const lvl = getActiveParagraphAttrs().outlineLevel;
+      return lvl === undefined || lvl === 0;
+    },
   },
   {
     label: "H1",
     commandId: "set_heading_level",
     onClick: () => runCmd("set_heading_level", { level: 1 }),
+    isActive: () => getActiveParagraphAttrs().outlineLevel === 1,
   },
   {
     label: "H2",
     commandId: "set_heading_level",
     onClick: () => runCmd("set_heading_level", { level: 2 }),
+    isActive: () => getActiveParagraphAttrs().outlineLevel === 2,
     sepAfter: true,
   },
   {
     label: "Align L",
     commandId: "set_paragraph_align",
     onClick: () => runCmd("set_paragraph_align", { align: "left" }),
+    isActive: () => (getActiveParagraphAttrs().align ?? "left") === "left",
   },
   {
     label: "Align C",
     commandId: "set_paragraph_align",
     onClick: () => runCmd("set_paragraph_align", { align: "center" }),
+    isActive: () => getActiveParagraphAttrs().align === "center",
   },
   {
     label: "Align R",
     commandId: "set_paragraph_align",
     onClick: () => runCmd("set_paragraph_align", { align: "right" }),
+    isActive: () => getActiveParagraphAttrs().align === "right",
     sepAfter: true,
   },
   {
     label: "• List",
     commandId: "toggle_list",
     onClick: () => runCmd("toggle_list", { listNumId: 1 }),
+    isActive: () => getActiveParagraphAttrs().listNumId === 1,
   },
   {
     label: "1. List",
     commandId: "toggle_list",
     onClick: () => runCmd("toggle_list", { listNumId: 2 }),
+    isActive: () => getActiveParagraphAttrs().listNumId === 2,
     sepAfter: true,
   },
   { label: "+ Table", commandId: "insert_table", onClick: () => runCmd("insert_table") },
@@ -878,8 +925,18 @@ function renderSandboxPreview(): void {
   const snapA = sandboxController.getClientRenderSnapshot("A");
   const snapB = sandboxController.getClientRenderSnapshot("B");
   const net = sandboxController.getNetworkStatus();
-  sandboxCardA.innerHTML = `<strong>Client A (v${net.clientVersionA})</strong><pre style="white-space:pre-wrap;margin:6px 0 0;">${extractPlainText(snapA.doc)}</pre>`;
-  sandboxCardB.innerHTML = `<strong>Client B (v${net.clientVersionB})</strong><pre style="white-space:pre-wrap;margin:6px 0 0;">${extractPlainText(snapB.doc)}</pre>`;
+  const renderCard = (card: HTMLElement, title: string, text: string): void => {
+    card.textContent = "";
+    const heading = document.createElement("strong");
+    heading.textContent = title;
+    const pre = document.createElement("pre");
+    pre.style.cssText = "white-space:pre-wrap;margin:6px 0 0;";
+    pre.textContent = text;
+    card.appendChild(heading);
+    card.appendChild(pre);
+  };
+  renderCard(sandboxCardA, `Client A (v${net.clientVersionA})`, extractPlainText(snapA.doc));
+  renderCard(sandboxCardB, `Client B (v${net.clientVersionB})`, extractPlainText(snapB.doc));
 }
 
 btnToggleSandbox.addEventListener("click", () => {

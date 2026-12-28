@@ -366,6 +366,9 @@ export class BroadcastSequencerCore implements CollabTransport {
 
     // If this newly promoted leader still has unconfirmed local steps, sequence them now
     this.reproposeUnconfirmedSteps();
+    for (const listener of this.leaderReadyListeners) {
+      listener();
+    }
   }
 
   public stepDown(): void {

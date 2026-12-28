@@ -372,8 +372,8 @@ function computeLinePosX(
   for (const frag of line.fragments) {
     if (localPos <= frag.posFrom) return frag.x;
     if (localPos <= frag.posTo) {
-      if (measurer) {
-        return frag.x + measureFragmentOffsetX(frag, localPos, measurer);
+      if (measurer && frag.kind === "text") {
+        return measureFragmentOffsetX(frag, localPos - frag.posFrom, measurer);
       }
       const span = Math.max(1, frag.posTo - frag.posFrom);
       const ratio = (localPos - frag.posFrom) / span;

@@ -7,6 +7,7 @@ import {
   type DocumentNode,
 } from "../l0-model/index.ts";
 import {
+  type CanonicalSelection,
   type CommandFocusEffect,
   commitSelectionWrite,
   FocusOwnerStatechart,
@@ -67,6 +68,16 @@ export interface ImeCompositionState {
   readonly preeditText: string;
 }
 
+export interface EngineTransactionEvent {
+  readonly beforeDoc: DocumentNode;
+  readonly beforeAnnotations: AnnotationTable;
+  readonly beforeSelection: CanonicalSelection;
+  readonly afterSelection: CanonicalSelection;
+  readonly steps: readonly Step[];
+  readonly label: string;
+  readonly source: "command" | "paste" | "undo" | "redo" | "remote_ot";
+}
+
 export interface TransactionTraceEntry {
   readonly seq: number;
   readonly source: "command" | "paste" | "undo" | "redo" | "remote_ot" | "pointer";
@@ -94,6 +105,36 @@ export class DocumentEngineCoordinator {
   private hasReceivedRemoteEdits = false;
   private traceSeq = 1;
   private readonly traces: TransactionTraceEntry[] = [];
+  private readonly txListeners = new Set<(event: EngineTransactionEvent) => void>();
+
+  public subscribeTransactions(listener: (event: EngineTransactionEvent) => void): () => void {
+    this.txListeners.add(listener);
+    return () => this.txListeners.delete(listener);
+  }
+
+  /** Restores a previously captured full engine snapshot (used by non-destructive Time-Travel resume). */
+  public restoreFullSnapshot(snapshot: {
+    readonly state: EngineStateSnapshot;
+    readonly history: HistoryState;
+    readonly collab: CollabClientState;
+    readonly hasReceivedRemoteEdits: boolean;
+  }): void {
+    this.state = snapshot.state;
+    this.history = snapshot.history;
+    this.collab = snapshot.collab;
+    this.hasReceivedRemoteEdits = snapshot.hasReceivedRemoteEdits;
+    this.layout = layoutDocument(this.state.doc, null, null, this.measurer);
+    this.placements = computePageViewPlacements(this.layout, this.viewPrefs);
+  }
+
+  public getHasReceivedRemoteEdits(): boolean {
+    return this.hasReceivedRemoteEdits;
+  }
+
+  private emitTransaction(event: EngineTransactionEvent): void {
+    if (event.steps.length === 0) return;
+    for (const l of this.txListeners) l(event);
+  }
 
   public constructor(
     initialDoc?: DocumentNode,
@@ -310,6 +351,15 @@ export class DocumentEngineCoordinator {
       this.focusOwner.settleAfterCommand(effect, commandId);
       this.refreshLayout(tr.mapping);
       this.pushTrace("command", commandId, tr.steps, tr.mapping);
+      this.emitTransaction({
+        beforeDoc: beforeState.doc,
+        beforeAnnotations: beforeState.annotations,
+        beforeSelection: beforeState.selection,
+        afterSelection: tr.after.selection,
+        steps: tr.steps,
+        label: commandId,
+        source: "command",
+      });
     } else if (outcome.status === "selection_only") {
       this.state = outcome.nextState;
     }
@@ -341,16 +391,26 @@ export class DocumentEngineCoordinator {
       this.state = tr.after;
       this.refreshLayout(tr.mapping);
       this.pushTrace("paste", `paste (${res.usedCarrier})`, tr.steps, tr.mapping);
+      this.emitTransaction({
+        beforeDoc: beforeState.doc,
+        beforeAnnotations: beforeState.annotations,
+        beforeSelection: beforeState.selection,
+        afterSelection: tr.after.selection,
+        steps: tr.steps,
+        label: `paste (${res.usedCarrier})`,
+        source: "paste",
+      });
     }
     return res;
   }
 
   public undo(): boolean {
-    const beforeDocState = { doc: this.state.doc, annotations: this.state.annotations };
+    const beforeState = this.state;
+    const beforeDocState = { doc: beforeState.doc, annotations: beforeState.annotations };
     const pop = performUndo(
       this.history,
       beforeDocState,
-      this.state.selection,
+      beforeState.selection,
       this.hasReceivedRemoteEdits,
     );
     if (!pop.performed) return false;
@@ -364,12 +424,22 @@ export class DocumentEngineCoordinator {
     };
     this.refreshLayout(pop.mapping);
     this.pushTrace("undo", "selective_undo", pop.appliedSteps, pop.mapping);
+    this.emitTransaction({
+      beforeDoc: beforeState.doc,
+      beforeAnnotations: beforeState.annotations,
+      beforeSelection: beforeState.selection,
+      afterSelection: pop.selection,
+      steps: pop.appliedSteps,
+      label: "selective_undo",
+      source: "undo",
+    });
     return true;
   }
 
   public redo(): boolean {
-    const beforeDocState = { doc: this.state.doc, annotations: this.state.annotations };
-    const pop = performRedo(this.history, beforeDocState, this.state.selection);
+    const beforeState = this.state;
+    const beforeDocState = { doc: beforeState.doc, annotations: beforeState.annotations };
+    const pop = performRedo(this.history, beforeDocState, beforeState.selection);
     if (!pop.performed) return false;
     this.history = pop.history;
     this.collab = recordLocalCollabSteps(this.collab, beforeDocState, pop.appliedSteps);
@@ -381,6 +451,15 @@ export class DocumentEngineCoordinator {
     };
     this.refreshLayout(pop.mapping);
     this.pushTrace("redo", "selective_redo", pop.appliedSteps, pop.mapping);
+    this.emitTransaction({
+      beforeDoc: beforeState.doc,
+      beforeAnnotations: beforeState.annotations,
+      beforeSelection: beforeState.selection,
+      afterSelection: pop.selection,
+      steps: pop.appliedSteps,
+      label: "selective_redo",
+      source: "redo",
+    });
     return true;
   }
 
@@ -393,13 +472,14 @@ export class DocumentEngineCoordinator {
   }
 
   public receiveRemoteCollabSteps(envelopes: readonly WireStepEnvelope[]): void {
+    const beforeState = this.state;
     const hadPeerSteps = envelopes.some(
       (e) => e.version > this.collab.version && e.clientId !== this.collab.clientId,
     );
     const res = receiveAuthoritativeSteps(
       this.collab,
-      { doc: this.state.doc, annotations: this.state.annotations },
-      this.state.selection,
+      { doc: beforeState.doc, annotations: beforeState.annotations },
+      beforeState.selection,
       envelopes,
     );
     this.collab = res.collab;
@@ -426,6 +506,15 @@ export class DocumentEngineCoordinator {
         envelopes.map((e) => e.step),
         res.netMappingFromPreviousLocal,
       );
+      this.emitTransaction({
+        beforeDoc: beforeState.doc,
+        beforeAnnotations: beforeState.annotations,
+        beforeSelection: beforeState.selection,
+        afterSelection: res.selection,
+        steps: envelopes.map((e) => e.step),
+        label: `ot_rebase (v=${res.collab.version})`,
+        source: "remote_ot",
+      });
     }
   }
 

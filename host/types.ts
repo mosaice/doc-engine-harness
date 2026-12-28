@@ -8,13 +8,13 @@ export interface HostTextMeasurer {
   measurePrefixes(text: string, style: ResolvedFontStyle): readonly number[];
 }
 
-export interface BroadcastMessageBus {
+export interface RawBrowserBroadcastBus {
   postMessage(msg: unknown): void;
   subscribe(handler: (msg: unknown) => void): () => void;
   close(): void;
 }
 
-export interface LeaderLeaseProvider {
+export interface AsyncLockLeaseProvider {
   tryAcquire(onAcquired: (release: () => void) => void, onLost?: () => void): () => void;
 }
 

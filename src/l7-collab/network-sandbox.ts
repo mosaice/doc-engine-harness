@@ -473,6 +473,8 @@ export class CollabNetworkSandbox {
         prevServerVersion,
         firstOutcome.version,
         new Mapping(),
+        packet.steps,
+        firstOutcome.newEnvelopes.map((e) => e.step),
       );
       return {
         status: "accepted",
@@ -534,6 +536,8 @@ export class CollabNetworkSandbox {
         prevServerVersion,
         this.server.getVersion(),
         frontier,
+        packet.steps,
+        [],
       );
       return {
         status: "superseded_after_rebase",
@@ -570,6 +574,8 @@ export class CollabNetworkSandbox {
       prevServerVersion,
       retryOutcome.version,
       frontier,
+      packet.steps,
+      retryOutcome.newEnvelopes.map((e) => e.step),
     );
 
     return {
@@ -834,6 +840,8 @@ export class CollabNetworkSandbox {
     prevServerVersion: number,
     newServerVersion: number,
     afterDeliveredFrontier: Mapping,
+    deliveredOriginalSteps: readonly Step[] = [],
+    acceptedSteps: readonly Step[] = [],
   ): void {
     let workingState = this.server.getCanonicalState();
     let frontier = afterDeliveredFrontier;
@@ -874,9 +882,31 @@ export class CollabNetworkSandbox {
           };
         }
       } else if (q.baseVersion > deliveredBaseVersion) {
-        // Packet was staged AFTER `clientId` locally rebased up to `q.baseVersion` (so it already
-        // incorporates `deliveredBaseVersion..q.baseVersion` and the just-delivered packet).
-        // Only rebase across any server envelopes in `(q.baseVersion .. prevServerVersion]`.
+        // Packet was staged AFTER `clientId` locally rebased up to `q.baseVersion` (so it was
+        // authored on top of unconfirmed `deliveredOriginalSteps` as rebased at `q.baseVersion`).
+        // Build `deltaFrontier` = (pktAtQBase)^-1 ∘ (q.baseVersion .. prevServerVersion] ∘ acceptedSteps
+        // so `q` is never double-shifted when the earlier delivered packet was subsumed/rebased!
+        let toQBase = new Mapping();
+        const beforeQ = this.server
+          .getStepsSince(deliveredBaseVersion)
+          .filter((e) => e.version <= q.baseVersion);
+        for (const env of beforeQ) {
+          toQBase = toQBase.appendMap(getStepMap(env.step));
+        }
+        const pktAtQBaseMaps: StepMap[] = [];
+        let pktFrontier = toQBase;
+        for (const ds of deliveredOriginalSteps) {
+          const origMap = getStepMap(ds);
+          const rebasedAtQ = rebaseStep(ds, pktFrontier);
+          if (!rebasedAtQ) {
+            pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert());
+            continue;
+          }
+          const rMap = getStepMap(rebasedAtQ);
+          pktAtQBaseMaps.push(rMap);
+          pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert(), rMap);
+        }
+
         let deltaFrontier = new Mapping();
         if (q.baseVersion < prevServerVersion) {
           const between = this.server
@@ -886,6 +916,22 @@ export class CollabNetworkSandbox {
             deltaFrontier = deltaFrontier.appendMap(getStepMap(env.step));
           }
         }
+        // Only apply rollback/accepted mirror when remote steps intervened (non-empty `between` or `accepted !== pktAtQBase`)
+        if (deltaFrontier.maps.length > 0 || pktAtQBaseMaps.length !== acceptedSteps.length) {
+          const pairedCount = Math.min(pktAtQBaseMaps.length, acceptedSteps.length);
+          for (let m = pktAtQBaseMaps.length - 1; m >= 0; m -= 1) {
+            const rMap = m < pairedCount ? getStepMap(acceptedSteps[m]!) : undefined;
+            deltaFrontier = prependRollbackToFrontier(
+              deltaFrontier,
+              pktAtQBaseMaps[m]!.invert(),
+              rMap,
+            );
+          }
+          for (let m = pairedCount; m < acceptedSteps.length; m += 1) {
+            deltaFrontier = deltaFrontier.appendMap(getStepMap(acceptedSteps[m]!));
+          }
+        }
+
         if (deltaFrontier.maps.length === 0) {
           for (const qs of q.steps) {
             workingState = applyStep(workingState, qs);

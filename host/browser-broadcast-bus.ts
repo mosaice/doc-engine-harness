@@ -1,4 +1,4 @@
-import type { BroadcastMessageBus, LeaderLeaseProvider } from "./types.ts";
+import type { AsyncLockLeaseProvider, RawBrowserBroadcastBus } from "./types.ts";
 
 interface BrowserBroadcastChannelLike {
   postMessage(message: unknown): void;
@@ -11,7 +11,7 @@ interface BrowserBroadcastChannelLike {
  * Browser `BroadcastChannel` wrapper implementing `BroadcastMessageBus`.
  * Falls back gracefully to a no-op bus in headless/SSR environments.
  */
-export function createBrowserBroadcastBus(channelName: string): BroadcastMessageBus {
+export function createBrowserBroadcastBus(channelName: string): RawBrowserBroadcastBus {
   const listeners = new Set<(msg: unknown) => void>();
   let closed = false;
 
@@ -66,7 +66,7 @@ const fallbackLockRegistry = new Map<string, FallbackLockEntry>();
  * or `window` `pagehide`. Provides a deterministic in-process fallback when `navigator.locks`
  * is unavailable (e.g., headless Node tests or older browsers).
  */
-export function createBrowserLeaderLease(lockName: string): LeaderLeaseProvider {
+export function createBrowserLeaderLease(lockName: string): AsyncLockLeaseProvider {
   return {
     tryAcquire(onAcquired: (release: () => void) => void, onLost?: () => void): () => void {
       let disposed = false;

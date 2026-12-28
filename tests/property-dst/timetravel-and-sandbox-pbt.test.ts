@@ -393,4 +393,149 @@ describe("Property-DST: L6 Time-Travel & L7 CollabNetworkSandbox", () => {
       { numRuns: NUM_RUNS },
     );
   });
+
+  it("locks previously failing PBT seeds (1593384104, -1529788699, -455882283, -517933146) at numRuns=100", async () => {
+    const arbEvent = fc.oneof(
+      fc.record({
+        kind: fc.constant("edit" as const),
+        peerIdx: fc.integer({ min: 0, max: 2 }),
+        op: fc.oneof(
+          fc.record({
+            kind: fc.constant("insert" as const),
+            posRatio: fc.double({ min: 0, max: 1, noNaN: true }),
+            textIdx: fc.integer({ min: 0, max: 5 }),
+          }),
+          fc.record({
+            kind: fc.constant("delete" as const),
+            posRatio: fc.double({ min: 0, max: 1, noNaN: true }),
+            len: fc.integer({ min: 1, max: 4 }),
+          }),
+          fc.record({
+            kind: fc.constant("mark" as const),
+            op: fc.constantFrom("add" as const, "remove" as const),
+            markIdx: fc.integer({ min: 0, max: 2 }),
+            fromRatio: fc.double({ min: 0, max: 1, noNaN: true }),
+            len: fc.integer({ min: 1, max: 6 }),
+          }),
+          fc.record({
+            kind: fc.constant("bookmark" as const),
+            idNum: fc.integer({ min: 1, max: 3 }),
+            fromRatio: fc.double({ min: 0, max: 1, noNaN: true }),
+            len: fc.integer({ min: 0, max: 5 }),
+          }),
+        ),
+      }),
+      fc.record({
+        kind: fc.constant("deliver_outbound" as const),
+        queueIdx: fc.integer({ min: 0, max: 5 }),
+      }),
+      fc.record({
+        kind: fc.constant("deliver_inbound" as const),
+        peerIdx: fc.integer({ min: 0, max: 2 }),
+        maxCount: fc.integer({ min: 1, max: 3 }),
+      }),
+      fc.record({
+        kind: fc.constant("toggle_online" as const),
+        peerIdx: fc.integer({ min: 0, max: 2 }),
+        online: fc.boolean(),
+      }),
+    );
+    const texts = ["X", "YZ", "!", "ab", "12", "中"];
+    const marks: readonly ("bold" | "italic" | "underline")[] = ["bold", "italic", "underline"];
+
+    for (const seed of [1593384104, -1529788699, -455882283, -517933146]) {
+      await fc.assert(
+        fc.property(
+          fc.constantFrom(
+            ["client_A", "client_B"] as const,
+            ["client_A", "client_B", "client_C"] as const,
+          ),
+          fc.array(arbEvent, { minLength: 1, maxLength: 20 }),
+          (peerIds, events) => {
+            const initDoc = createDocument([createParagraph([createText("Alpha Beta Gamma")])]);
+            const sandbox = new CollabNetworkSandbox({ doc: initDoc, annotations: [] }, peerIds);
+            for (const ev of events) {
+              if (ev.kind === "edit") {
+                const clientId = peerIds[ev.peerIdx % peerIds.length]!;
+                const peer = sandbox.getPeer(clientId);
+                const maxPos = Math.max(1, contentSize(peer.doc) - 1);
+                if (ev.op.kind === "insert") {
+                  const pos = Math.max(
+                    1,
+                    Math.min(maxPos, 1 + Math.floor(ev.op.posRatio * (maxPos - 1))),
+                  );
+                  sandbox.applyLocalSteps(clientId, [
+                    {
+                      kind: "replace",
+                      from: pos,
+                      to: pos,
+                      slice: new Slice([createText(texts[ev.op.textIdx]!)], 0, 0),
+                    },
+                  ]);
+                } else if (ev.op.kind === "delete") {
+                  if (maxPos <= 1) continue;
+                  const from = Math.max(
+                    1,
+                    Math.min(maxPos - 1, 1 + Math.floor(ev.op.posRatio * (maxPos - 2))),
+                  );
+                  const to = Math.min(maxPos, from + ev.op.len);
+                  if (to > from) {
+                    sandbox.applyLocalSteps(clientId, [
+                      { kind: "replace", from, to, slice: new Slice([], 0, 0) },
+                    ]);
+                  }
+                } else if (ev.op.kind === "mark") {
+                  if (maxPos <= 1) continue;
+                  const from = Math.max(
+                    1,
+                    Math.min(maxPos - 1, 1 + Math.floor(ev.op.fromRatio * (maxPos - 2))),
+                  );
+                  const to = Math.min(maxPos, from + ev.op.len);
+                  if (to > from) {
+                    sandbox.applyLocalSteps(clientId, [
+                      { kind: "mark", op: ev.op.op, from, to, mark: marks[ev.op.markIdx]! },
+                    ]);
+                  }
+                } else {
+                  const start = Math.max(
+                    1,
+                    Math.min(maxPos, 1 + Math.floor(ev.op.fromRatio * Math.max(0, maxPos - 1))),
+                  );
+                  const end = Math.min(maxPos, start + ev.op.len);
+                  sandbox.applyLocalSteps(clientId, [
+                    {
+                      kind: "annotation",
+                      action: "upsert",
+                      entry: {
+                        id: `bm_${ev.op.idNum}`,
+                        kind: "bookmark",
+                        start,
+                        end,
+                        startAssoc: -1,
+                        endAssoc: 1,
+                      },
+                    },
+                  ]);
+                }
+              } else if (ev.kind === "deliver_outbound") {
+                const queue = sandbox.getOutboundQueue();
+                if (queue.length > 0)
+                  sandbox.deliverOutboundPacketToServer(
+                    queue[ev.queueIdx % queue.length]!.packetId,
+                  );
+              } else if (ev.kind === "deliver_inbound") {
+                sandbox.deliverInboundToClient(peerIds[ev.peerIdx % peerIds.length]!, ev.maxCount);
+              } else {
+                sandbox.setClientOnline(peerIds[ev.peerIdx % peerIds.length]!, ev.online);
+              }
+            }
+            for (const clientId of peerIds) sandbox.setClientOnline(clientId, true);
+            const flush = sandbox.flushAllQueuesToQuiescence();
+            expect(flush.convergence.allOnlineConverged).toBe(true);
+          },
+        ),
+        { numRuns: 100, seed },
+      );
+    }
+  });
 });

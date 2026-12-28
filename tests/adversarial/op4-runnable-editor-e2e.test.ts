@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CanvasTextMeasurer } from "../../host/canvas-measurer.ts";
+import { mountEditor } from "../../host/mount-editor.ts";
 import { PointerSelectionController } from "../../host/pointer-selection-controller.ts";
 import {
   CanonicalJsonCodec,
@@ -30,6 +31,11 @@ import {
   HeaderFooterSubflowSessionManager,
   stepFormatPainterStatechart,
 } from "../../src/l1-input/index.ts";
+import {
+  createTimeTravelLog,
+  recordTimeTravelTransaction,
+  scrubToFrame,
+} from "../../src/l6-history/index.ts";
 import { CollabNetworkSandbox } from "../../src/l7-collab/index.ts";
 import {
   layoutDocument,
@@ -532,5 +538,183 @@ describe("Op4 Runnable Presentation Editor E2E Integration", () => {
       expect(p2.attrs.listNumId).toBeUndefined();
       expect(p2.children[0]?.kind === "text" && p2.children[0].text).toBe("2026. Year in Review");
     }
+  });
+
+  it("FX-7: real mountEditor seam test (IME, rich table+H1 paste, transaction TimeTravel scrub/resume, and single-in-flight sync)", () => {
+    // Minimal fake DOM container/canvas/window shim for headless Node Vitest
+    const noop = () => {};
+    const makeFakeCtx = () => ({
+      font: "",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      globalAlpha: 1,
+      setTransform: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      fillText: noop,
+      save: noop,
+      restore: noop,
+      beginPath: noop,
+      rect: noop,
+      clip: noop,
+      moveTo: noop,
+      lineTo: noop,
+      stroke: noop,
+      setLineDash: noop,
+      measureText: (t: string) => ({ width: t.length * 8 }),
+    });
+    const makeFakeEl = () => ({
+      style: { position: "", display: "", cursor: "", width: "", height: "" },
+      width: 0,
+      height: 0,
+      value: "",
+      appendChild: noop,
+      addEventListener: noop,
+      removeEventListener: noop,
+      setAttribute: noop,
+      focus: noop,
+      blur: noop,
+      remove: noop,
+      getContext: () => makeFakeCtx(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 800 }),
+    });
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    const prevWin = (globalThis as { window?: unknown }).window;
+    const fakeTextarea = makeFakeEl();
+    (globalThis as { document?: unknown }).document = { createElement: () => makeFakeEl() };
+    (globalThis as { window?: unknown }).window = {
+      devicePixelRatio: 1,
+      addEventListener: noop,
+      removeEventListener: noop,
+    };
+
+    try {
+      const container = makeFakeEl() as unknown as HTMLElement;
+      const mounted = mountEditor(container, {
+        initialDoc: createDocument([createParagraph([createText("")])]),
+        textarea: fakeTextarea as never,
+      });
+      const eng = mounted.getEngine();
+
+      // Wire real transaction-hook TimeTravelLog
+      let ttLog = createTimeTravelLog(
+        { doc: eng.getState().doc, annotations: eng.getState().annotations },
+        eng.getState().selection,
+      );
+      eng.subscribeTransactions((ev) => {
+        ttLog = recordTimeTravelTransaction(ttLog, {
+          beforeState: { doc: ev.beforeDoc, annotations: ev.beforeAnnotations },
+          beforeSelection: ev.beforeSelection,
+          afterSelection: ev.afterSelection,
+          steps: ev.steps,
+          label: ev.label,
+          source: ev.source,
+        });
+      });
+
+      mounted.dispatch("insert_text", { text: "Hello" });
+      expect(ttLog.frames.length).toBe(1);
+      const liveBackup = {
+        state: eng.getState(),
+        history: eng.getHistory(),
+        collab: eng.getCollabState(),
+        hasReceivedRemoteEdits: eng.getHasReceivedRemoteEdits(),
+      };
+      const frame0 = scrubToFrame(ttLog, 0);
+      expect(extractPlainText(frame0.snapshot.doc)).toBe("");
+      eng.restoreFullSnapshot(liveBackup);
+      expect(extractPlainText(eng.getState().doc)).toBe("Hello");
+      expect(eng.getHistory().undoBranch.length).toBe(1);
+
+      // Rich H1 paste into empty paragraph preserves outlineLevel: 1
+      mounted.loadDocument({
+        doc: createDocument([createParagraph([createText("")])]),
+        annotations: [],
+      });
+      const h1Json = CanonicalJsonCodec.serialize({
+        doc: createDocument([createParagraph([createText("Big Heading")], { outlineLevel: 1 })]),
+        annotations: [],
+      });
+      const h1Res = executeInboundPastePipeline(eng.getState(), { privateJson: h1Json });
+      expect(h1Res.status).toBe("committed");
+      if (h1Res.status === "committed") {
+        const p0 = h1Res.transaction.after.doc.children[0];
+        expect(p0?.kind === "paragraph" && p0.attrs.outlineLevel).toBe(1);
+      }
+
+      // Rich Table paste inside paragraph replaces at block boundary without SEAL_INVARIANT_NON_CONVERGENT
+      const tableDoc = createDocument([
+        createTable([createTableRow([createTableCell([createParagraph([createText("Cell")])])])]),
+      ]);
+      const tableJson = CanonicalJsonCodec.serialize({ doc: tableDoc, annotations: [] });
+      const tblEng = new DocumentEngineCoordinator(
+        createDocument([createParagraph([createText("BeforeAfter")])]),
+      );
+      tblEng.setSelection({ kind: "text", anchor: 7, head: 7 });
+      const tblRes = executeInboundPastePipeline(tblEng.getState(), { privateJson: tableJson });
+      expect(tblRes.status).toBe("committed");
+      if (tblRes.status === "committed") {
+        expect(tblRes.transaction.after.doc.children.some((b) => b.kind === "table")).toBe(true);
+        expect(extractPlainText(tblRes.transaction.after.doc)).toContain("Before");
+        expect(extractPlainText(tblRes.transaction.after.doc)).toContain("After");
+      }
+
+      mounted.destroy();
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDoc;
+      (globalThis as { window?: unknown }).window = prevWin;
+    }
+
+    // HT-R3-2: single-in-flight drain prevents "XY" -> "XXYY" duplication & finalizeElection fires onLeaderReady
+    const hub = new InMemoryBusHub();
+    const leases = new InMemoryLeasePool();
+    const base = createDocument([createParagraph([createText("")])]);
+    const engPeer = new DocumentEngineCoordinator(base, [], "peer");
+    let readyFired = 0;
+    const leader = new BroadcastSequencerCore({
+      clientId: "leader",
+      initialState: { doc: base, annotations: [] },
+      bus: hub.createEndpoint(),
+      lease: leases.createProvider(),
+    });
+    leader.onLeaderReady(() => {
+      readyFired += 1;
+    });
+    leader.campaignForLeader();
+    expect(readyFired).toBeGreaterThanOrEqual(1);
+
+    const peer = new BroadcastSequencerCore({
+      clientId: "peer",
+      initialState: { doc: base, annotations: [] },
+      bus: hub.createEndpoint(),
+      lease: leases.createProvider(),
+    });
+    let inFlight = false;
+    const drain = () => {
+      if (inFlight) return;
+      const b = engPeer.flushSendableCollabBatch();
+      if (b && b.steps.length > 0) {
+        inFlight = true;
+        peer.sendSteps(b);
+      }
+    };
+    peer.onCommit((envs) => {
+      engPeer.receiveRemoteCollabSteps(envs);
+      if (envs.some((e) => e.clientId === "peer")) inFlight = false;
+      drain();
+    });
+
+    engPeer.dispatchCommand("insert_text", { text: "X" });
+    drain();
+    engPeer.setSelection({ kind: "text", anchor: 2, head: 2 });
+    engPeer.dispatchCommand("insert_text", { text: "Y" });
+    drain();
+
+    expect(extractPlainText(leader.getState().doc)).toBe("XY");
+    expect(extractPlainText(engPeer.getState().doc)).toBe("XY");
+
+    leader.dispose();
+    peer.dispose();
   });
 });

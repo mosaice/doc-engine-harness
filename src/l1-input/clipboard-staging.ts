@@ -141,7 +141,13 @@ function tryParsePrivateJson(raw: string): ParsedInboundFragment | null {
       obj.format === "docengine-canonical-json" &&
       obj.doc &&
       typeof obj.doc === "object" &&
-      Array.isArray(obj.doc.children)
+      Array.isArray(obj.doc.children) &&
+      obj.doc.children.every(
+        (b) =>
+          b !== null &&
+          typeof b === "object" &&
+          Array.isArray((b as { children?: unknown }).children),
+      )
     ) {
       const richBlocks = obj.doc.children as BlockNode[];
       const paragraphs = richBlocks.map((b) =>
@@ -550,16 +556,80 @@ export function executeInboundPastePipeline(
 
   const richBlocks = parsed.richBlocks;
   const hasTableInRich = Boolean(richBlocks?.some((b) => b.kind === "table"));
-  const slice =
-    richBlocks && richBlocks.length > 0
-      ? hasTableInRich
-        ? new Slice(richBlocks, 0, 0)
-        : richBlocks.length === 1 && richBlocks[0]!.kind === "paragraph" && !isCrossParagraph
-          ? new Slice(richBlocks[0]!.children, 0, 0)
-          : new Slice(richBlocks, 1, 1)
-      : builtParagraphs.length === 1 && !isCrossParagraph
-        ? new Slice(builtParagraphs[0]!.children, 0, 0)
-        : new Slice(builtParagraphs, 1, 1);
+  let slice: Slice;
+
+  if (hasTableInRich && richBlocks && richBlocks.length > 0 && state.selection.kind !== "cell") {
+    const $from = resolvePos(state.doc, replaceFrom);
+    const $to = resolvePos(state.doc, replaceTo);
+    if ($from.parent.kind === "paragraph" && $to.parent.kind === "paragraph") {
+      const fromParaStart = $from.path[$from.depth]!.contentStartPos - 1;
+      const toParaEnd = $to.path[$to.depth]!.contentStartPos + contentSize($to.parent) + 1;
+      const blocksToInsert: BlockNode[] = [];
+
+      // Preserve unselected inline prefix before $from
+      if ($from.parentOffset > 0) {
+        const prefixInlines: InlineNode[] = [];
+        let cursor = 0;
+        for (const child of $from.parent.children) {
+          if (child.kind === "text") {
+            if (cursor < $from.parentOffset) {
+              const take = Math.min(child.text.length, $from.parentOffset - cursor);
+              prefixInlines.push(createText(child.text.slice(0, take), child.marks));
+            }
+            cursor += child.text.length;
+          } else {
+            if (cursor < $from.parentOffset) prefixInlines.push(child);
+            cursor += 1;
+          }
+        }
+        if (prefixInlines.length > 0) {
+          blocksToInsert.push(createParagraph(prefixInlines, $from.parent.attrs));
+        }
+      }
+
+      blocksToInsert.push(...richBlocks);
+
+      // Preserve unselected inline suffix after $to
+      const toLen = contentSize($to.parent);
+      if ($to.parentOffset < toLen) {
+        const suffixInlines: InlineNode[] = [];
+        let cursor = 0;
+        for (const child of $to.parent.children) {
+          if (child.kind === "text") {
+            const end = cursor + child.text.length;
+            if (end > $to.parentOffset) {
+              const start = Math.max(0, $to.parentOffset - cursor);
+              suffixInlines.push(createText(child.text.slice(start), child.marks));
+            }
+            cursor = end;
+          } else {
+            if (cursor >= $to.parentOffset) suffixInlines.push(child);
+            cursor += 1;
+          }
+        }
+        if (suffixInlines.length > 0) {
+          blocksToInsert.push(createParagraph(suffixInlines, $to.parent.attrs));
+        }
+      }
+
+      replaceFrom = fromParaStart;
+      replaceTo = toParaEnd;
+      slice = new Slice(blocksToInsert, 0, 0);
+    } else {
+      slice = new Slice(richBlocks, 0, 0);
+    }
+  } else {
+    slice =
+      richBlocks && richBlocks.length > 0
+        ? hasTableInRich
+          ? new Slice(richBlocks, 0, 0)
+          : richBlocks.length === 1 && richBlocks[0]!.kind === "paragraph" && !isCrossParagraph
+            ? new Slice(richBlocks[0]!.children, 0, 0)
+            : new Slice(richBlocks, 1, 1)
+        : builtParagraphs.length === 1 && !isCrossParagraph
+          ? new Slice(builtParagraphs[0]!.children, 0, 0)
+          : new Slice(builtParagraphs, 1, 1);
+  }
 
   // Prevent host document annotation spillover: inbound offsets MUST stay within pasted slice [0, slice.size]
   const pastedSpan = slice.size;
@@ -581,15 +651,24 @@ export function executeInboundPastePipeline(
     slice,
   });
 
-  // Propagate reconciled listNumId for the first pasted paragraph only when safe (start/empty host paragraph)
-  const firstParaListNumId = builtParagraphs[0]?.attrs.listNumId;
-  if (firstParaListNumId !== undefined && canApplyFirstParaNumId && targetParaOpenPos >= 0) {
+  // Propagate reconciled first-paragraph attrs (outlineLevel, align, listNumId) when pasting safely
+  const firstRichPara =
+    !hasTableInRich && richBlocks?.[0]?.kind === "paragraph" ? richBlocks[0] : null;
+  const firstParaListNumId = builtParagraphs[0]?.attrs.listNumId ?? firstRichPara?.attrs.listNumId;
+  if (
+    canApplyFirstParaNumId &&
+    targetParaOpenPos >= 0 &&
+    (firstParaListNumId !== undefined ||
+      firstRichPara?.attrs.outlineLevel !== undefined ||
+      firstRichPara?.attrs.align !== undefined)
+  ) {
     steps.push({
       kind: "attr",
       pos: targetParaOpenPos,
       attrs: {
         ...targetParaAttrs,
-        listNumId: firstParaListNumId,
+        ...(firstRichPara ? firstRichPara.attrs : {}),
+        ...(firstParaListNumId !== undefined ? { listNumId: firstParaListNumId } : {}),
       },
     });
   }

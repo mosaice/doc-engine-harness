@@ -414,7 +414,7 @@ export function rebaseStep(
     const fromRes = overMapping.mapResult(step.from, 1);
     const toRes = isPureInsertion ? fromRes : overMapping.mapResult(step.to, -1);
 
-    if (!isPureInsertion && fromRes.deleted && toRes.deleted && step.slice.isEmpty()) {
+    if (!isPureInsertion && step.slice.isEmpty() && fromRes.pos >= toRes.pos) {
       // Deletion already subsumed by concurrent deletion
       return null;
     }
