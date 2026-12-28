@@ -6,6 +6,45 @@ import {
   type ParagraphNode,
 } from "../l0-model/index.ts";
 
+export interface ResolvedFontStyle {
+  readonly fontFamily: string;
+  readonly fontSizePx: number;
+  readonly fontWeight: 400 | 700;
+  readonly fontStyle: "normal" | "italic";
+}
+
+export interface TextMeasurer {
+  readonly measurerId: string;
+  measureWidth(text: string, style: ResolvedFontStyle): number;
+  /** Cumulative advance widths for text.slice(0, k) for k in 0..text.length (length === text.length + 1). */
+  measurePrefixes(text: string, style: ResolvedFontStyle): readonly number[];
+}
+
+export const DEFAULT_EDITOR_FONT_FAMILY =
+  'system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif';
+
+export function resolveFragmentFontSpec(
+  marks: MarkSet,
+  outlineLevel?: number,
+  fontFamily: string = DEFAULT_EDITOR_FONT_FAMILY,
+): ResolvedFontStyle {
+  const fontSizePx = outlineLevel === 1 ? 22 : outlineLevel === 2 ? 18 : 14;
+  const fontWeight: 400 | 700 =
+    outlineLevel === 1 || outlineLevel === 2 || marks.includes("bold") ? 700 : 400;
+  const fontStyle: "normal" | "italic" = marks.includes("italic") ? "italic" : "normal";
+  return { fontFamily, fontSizePx, fontWeight, fontStyle };
+}
+
+export function resolveLineHeightForOutlineLevel(outlineLevel?: number): number {
+  if (outlineLevel === 1) return 32;
+  if (outlineLevel === 2) return 28;
+  return DEFAULT_LINE_HEIGHT;
+}
+
+export function toCssFontString(style: ResolvedFontStyle): string {
+  return `${style.fontStyle} ${style.fontWeight} ${style.fontSizePx}px ${style.fontFamily}`;
+}
+
 export interface InlineFragmentBox {
   readonly kind: ElementKind;
   readonly text: string;
@@ -18,6 +57,7 @@ export interface InlineFragmentBox {
   readonly height: number;
   readonly isDynamicField: boolean;
   readonly bidiLevel?: number;
+  readonly outlineLevel?: number;
 }
 
 export interface LineBox {
@@ -30,6 +70,8 @@ export interface LineBox {
   readonly posTo: number;
   readonly listMarkerText?: string;
   readonly isRepeatedTableHeader?: boolean;
+  readonly outlineLevel?: number;
+  readonly align?: "left" | "center" | "right";
   readonly fragments: readonly InlineFragmentBox[];
 }
 
@@ -172,9 +214,170 @@ export function measureStringWidth(str: string, marks: MarkSet): number {
   return Math.ceil(w);
 }
 
+/**
+ * Deterministic cross-platform fallback `TextMeasurer`.
+ * Preserves exact baseline `charAdvanceWidth` (`15` for `cp > 0x2e7f`, `8.5` otherwise, `* 1.06` bold, `Math.ceil`)
+ * at body size (`14px`) and scales proportionally for heading sizes (`22px` / `18px`).
+ */
+export const DETERMINISTIC_TEXT_MEASURER: TextMeasurer = Object.freeze({
+  measurerId: "deterministic-v1",
+  measureWidth(text: string, style: ResolvedFontStyle): number {
+    const bold = style.fontWeight >= 700;
+    const scale = style.fontSizePx === 14 ? 1 : style.fontSizePx / 14;
+    let w = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      const cp = text.codePointAt(i)!;
+      if (cp > 0xffff) i += 1;
+      w += charAdvanceWidth(cp, bold) * scale;
+    }
+    return Math.ceil(w);
+  },
+  measurePrefixes(text: string, style: ResolvedFontStyle): readonly number[] {
+    const bold = style.fontWeight >= 700;
+    const scale = style.fontSizePx === 14 ? 1 : style.fontSizePx / 14;
+    const prefixes = new Array<number>(text.length + 1);
+    prefixes[0] = 0;
+    let acc = 0;
+    let i = 0;
+    while (i < text.length) {
+      const cp = text.codePointAt(i)!;
+      const step = cp > 0xffff ? 2 : 1;
+      const prevAcc = acc;
+      acc += charAdvanceWidth(cp, bold) * scale;
+      if (step === 2) {
+        prefixes[i + 1] = prevAcc;
+        prefixes[i + 2] = acc;
+      } else {
+        prefixes[i + 1] = acc;
+      }
+      i += step;
+    }
+    return prefixes;
+  },
+});
+
+export function clampUtf16OffsetToCodePointBoundary(text: string, rawOffset: number): number {
+  const clamped = Math.max(0, Math.min(text.length, Math.floor(rawOffset)));
+  if (clamped > 0 && clamped < text.length) {
+    const cur = text.charCodeAt(clamped);
+    const prev = text.charCodeAt(clamped - 1);
+    if (cur >= 0xdc00 && cur <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+      return clamped - 1;
+    }
+  }
+  return clamped;
+}
+
+export function collectCodePointBoundaries(text: string): readonly number[] {
+  const boundaries: number[] = [0];
+  let i = 0;
+  while (i < text.length) {
+    const cp = text.codePointAt(i)!;
+    i += cp > 0xffff ? 2 : 1;
+    boundaries.push(i);
+  }
+  return boundaries;
+}
+
+export interface MeasurableTextFragment {
+  readonly text: string;
+  readonly marks: MarkSet;
+  readonly posFrom: number;
+  readonly posTo: number;
+  readonly x: number;
+  readonly width: number;
+  readonly bidiLevel?: number;
+  readonly outlineLevel?: number;
+}
+
+/**
+ * Computes the visual X coordinate for a UTF-16 offset within a text fragment using
+ * `measurer.measurePrefixes` (mirrored for odd RTL embedding levels and clamping mid-surrogates).
+ */
+export function measureFragmentOffsetX(
+  frag: MeasurableTextFragment,
+  rawUtf16Offset: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
+): number {
+  const isRtl = (frag.bidiLevel ?? 0) % 2 === 1;
+  const offset = clampUtf16OffsetToCodePointBoundary(frag.text, rawUtf16Offset);
+  if (offset <= 0) return isRtl ? frag.x + frag.width : frag.x;
+  if (offset >= frag.text.length) return isRtl ? frag.x : frag.x + frag.width;
+
+  const style = resolveFragmentFontSpec(frag.marks, frag.outlineLevel);
+  const prefixes = measurer.measurePrefixes(frag.text, style);
+  const rawTotal = prefixes[frag.text.length] ?? 0;
+  const rawPrefix = prefixes[offset] ?? 0;
+
+  let dx: number;
+  if (rawTotal <= 0) {
+    dx = (frag.width * offset) / frag.text.length;
+  } else if (
+    measurer === DETERMINISTIC_TEXT_MEASURER &&
+    Math.abs(Math.ceil(rawTotal) - frag.width) <= 1
+  ) {
+    dx = Math.min(frag.width, Math.ceil(rawPrefix));
+  } else if (rawTotal !== frag.width) {
+    dx = (rawPrefix / rawTotal) * frag.width;
+  } else {
+    dx = rawPrefix;
+  }
+
+  return isRtl ? frag.x + frag.width - dx : frag.x + dx;
+}
+
+/**
+ * Binary-searches valid UTF-16 code-point boundaries using `measurer.measurePrefixes` midpoints
+ * `(p_a + p_b) / 2` (mirrored from `frag.x + frag.width` when `(frag.bidiLevel ?? 0) % 2 === 1`).
+ */
+export function hitTestTextFragment(
+  frag: MeasurableTextFragment,
+  clickX: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
+): { readonly pos: number; readonly affinity: "backward" | "forward" } {
+  const boundaries = collectCodePointBoundaries(frag.text);
+  const numClusters = boundaries.length - 1;
+  if (numClusters <= 0) {
+    return { pos: frag.posFrom, affinity: "forward" };
+  }
+
+  const isRtl = (frag.bidiLevel ?? 0) % 2 === 1;
+  const style = resolveFragmentFontSpec(frag.marks, frag.outlineLevel);
+  const prefixes = measurer.measurePrefixes(frag.text, style);
+  const rawTotal = prefixes[frag.text.length] ?? 0;
+  const scale = rawTotal > 0 ? frag.width / rawTotal : 1;
+  const localX = isRtl ? frag.x + frag.width - clickX : clickX - frag.x;
+
+  const scaledPrefix = (boundaryIdx: number): number => {
+    const utf16Off = boundaries[boundaryIdx]!;
+    return (prefixes[utf16Off] ?? 0) * scale;
+  };
+
+  let lo = 0;
+  let hi = numClusters - 1;
+  let chosenBoundary = numClusters;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const midX = (scaledPrefix(mid) + scaledPrefix(mid + 1)) / 2;
+    if (localX <= midX) {
+      chosenBoundary = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  if (chosenBoundary >= numClusters) {
+    return { pos: frag.posTo, affinity: "backward" };
+  }
+  return { pos: frag.posFrom + boundaries[chosenBoundary]!, affinity: "forward" };
+}
+
 export interface BreakParagraphOptions {
   readonly lineHeight?: number;
   readonly skipRel?: number;
+  readonly measurer?: TextMeasurer;
 }
 
 /**
@@ -188,8 +391,12 @@ export function breakParagraphIntoLines(
   totalPagesStr: string,
   options?: BreakParagraphOptions,
 ): readonly RawMeasuredLine[] {
-  const lineHeight = options?.lineHeight ?? DEFAULT_LINE_HEIGHT;
+  const outlineLevel = para.attrs.outlineLevel;
+  const lineHeight = options?.lineHeight ?? resolveLineHeightForOutlineLevel(outlineLevel);
   const skipRel = options?.skipRel ?? 0;
+  const measurer = options?.measurer ?? DETERMINISTIC_TEXT_MEASURER;
+  const isDefaultBodyDeterministic =
+    measurer === DETERMINISTIC_TEXT_MEASURER && outlineLevel !== 1 && outlineLevel !== 2;
 
   if (para.children.length === 0) {
     return skipRel === 0 ? [{ relFrom: 0, relTo: 0, height: lineHeight, fragments: [] }] : [];
@@ -240,7 +447,8 @@ export function breakParagraphIntoLines(
             : child.kind === "inline_image"
               ? "[IMG]"
               : `[${String(child.attrs.latex ?? "MATH")}]`;
-      const atomWidth = Math.max(18, measureStringWidth(label, child.marks) + 8);
+      const style = resolveFragmentFontSpec(child.marks, outlineLevel);
+      const atomWidth = Math.max(18, measurer.measureWidth(label, style) + 8);
       if (lineX + atomWidth > maxWidth && currentFrags.length > 0) {
         flushLine(relCursor);
       }
@@ -266,48 +474,103 @@ export function breakParagraphIntoLines(
     }
 
     const startInChild = Math.max(0, skipRel - relCursor);
-    let segStart = startInChild;
-    let segWidth = 0;
-    let i = startInChild;
 
-    while (i < text.length) {
-      const cp = text.codePointAt(i)!;
-      const step = cp > 0xffff ? 2 : 1;
-      const cw = charAdvanceWidth(cp, child.marks.includes("bold"));
+    if (isDefaultBodyDeterministic) {
+      let segStart = startInChild;
+      let segWidth = 0;
+      let i = startInChild;
 
-      if (lineX + segWidth + cw > maxWidth && (currentFrags.length > 0 || i > segStart)) {
-        if (i > segStart) {
-          currentFrags.push({
-            kind: "text",
-            text: text.slice(segStart, i),
-            marks: child.marks,
-            relFrom: relCursor + segStart,
-            relTo: relCursor + i,
-            width: Math.ceil(segWidth),
-            isDynamicField: false,
-          });
+      while (i < text.length) {
+        const cp = text.codePointAt(i)!;
+        const step = cp > 0xffff ? 2 : 1;
+        const cw = charAdvanceWidth(cp, child.marks.includes("bold"));
+
+        if (lineX + segWidth + cw > maxWidth && (currentFrags.length > 0 || i > segStart)) {
+          if (i > segStart) {
+            currentFrags.push({
+              kind: "text",
+              text: text.slice(segStart, i),
+              marks: child.marks,
+              relFrom: relCursor + segStart,
+              relTo: relCursor + i,
+              width: Math.ceil(segWidth),
+              isDynamicField: false,
+            });
+          }
+          flushLine(relCursor + i);
+          segStart = i;
+          segWidth = 0;
         }
-        flushLine(relCursor + i);
-        segStart = i;
-        segWidth = 0;
+
+        segWidth += cw;
+        i += step;
       }
 
-      segWidth += cw;
-      i += step;
-    }
+      if (segStart < text.length) {
+        const w = Math.ceil(segWidth);
+        currentFrags.push({
+          kind: "text",
+          text: text.slice(segStart),
+          marks: child.marks,
+          relFrom: relCursor + segStart,
+          relTo: childEnd,
+          width: w,
+          isDynamicField: false,
+        });
+        lineX += w;
+      }
+    } else {
+      const style = resolveFragmentFontSpec(child.marks, outlineLevel);
+      let segStart = startInChild;
 
-    if (segStart < text.length) {
-      const w = Math.ceil(segWidth);
-      currentFrags.push({
-        kind: "text",
-        text: text.slice(segStart),
-        marks: child.marks,
-        relFrom: relCursor + segStart,
-        relTo: childEnd,
-        width: w,
-        isDynamicField: false,
-      });
-      lineX += w;
+      while (segStart < text.length) {
+        const remaining = text.slice(segStart);
+        const prefixes = measurer.measurePrefixes(remaining, style);
+        const boundaries = collectCodePointBoundaries(remaining);
+        let fitEndRel = 0;
+        let overflowed = false;
+
+        for (let bi = 1; bi < boundaries.length; bi += 1) {
+          const candRelEnd = boundaries[bi]!;
+          const candWidth = prefixes[candRelEnd] ?? 0;
+          if (lineX + candWidth > maxWidth && (currentFrags.length > 0 || fitEndRel > 0)) {
+            overflowed = true;
+            break;
+          }
+          fitEndRel = candRelEnd;
+        }
+
+        if (overflowed) {
+          if (fitEndRel > 0) {
+            const sub = remaining.slice(0, fitEndRel);
+            const w = measurer.measureWidth(sub, style);
+            currentFrags.push({
+              kind: "text",
+              text: sub,
+              marks: child.marks,
+              relFrom: relCursor + segStart,
+              relTo: relCursor + segStart + fitEndRel,
+              width: w,
+              isDynamicField: false,
+            });
+          }
+          flushLine(relCursor + segStart + fitEndRel);
+          segStart += fitEndRel;
+        } else {
+          const w = measurer.measureWidth(remaining, style);
+          currentFrags.push({
+            kind: "text",
+            text: remaining,
+            marks: child.marks,
+            relFrom: relCursor + segStart,
+            relTo: childEnd,
+            width: w,
+            isDynamicField: false,
+          });
+          lineX += w;
+          segStart = text.length;
+        }
+      }
     }
 
     relCursor = childEnd;
@@ -323,6 +586,7 @@ export function breakParagraphIntoLines(
 export interface HitTestLinesOptions {
   readonly skipRepeatedTableHeaders?: boolean;
   readonly hitTestLineFragments?: (line: LineBox, clickX: number) => HitTestResult | null;
+  readonly measurer?: TextMeasurer;
 }
 
 /**
@@ -338,6 +602,7 @@ export function hitTestLines(
   options?: HitTestLinesOptions,
 ): HitTestResult {
   const skipRepeated = options?.skipRepeatedTableHeaders ?? false;
+  const measurer = options?.measurer ?? DETERMINISTIC_TEXT_MEASURER;
   let bestLine: LineBox | null = null;
   let bestDistY = Number.POSITIVE_INFINITY;
   let bestDistX = Number.POSITIVE_INFINITY;
@@ -389,20 +654,8 @@ export function hitTestLines(
           : { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
       }
 
-      let accX = frag.x;
-      const bold = frag.marks.includes("bold");
-      let i = 0;
-      while (i < frag.text.length) {
-        const cp = frag.text.codePointAt(i)!;
-        const step = cp > 0xffff ? 2 : 1;
-        const gw = charAdvanceWidth(cp, bold);
-        if (pageLocalX <= accX + gw / 2) {
-          return { pos: frag.posFrom + i, affinity: "forward", hitDynamicField: false };
-        }
-        accX += gw;
-        i += step;
-      }
-      return { pos: frag.posTo, affinity: "backward", hitDynamicField: false };
+      const hit = hitTestTextFragment(frag, pageLocalX, measurer);
+      return { pos: hit.pos, affinity: hit.affinity, hitDynamicField: false };
     }
   }
 

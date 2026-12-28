@@ -11,11 +11,13 @@ import {
 } from "../l0-model/index.ts";
 import {
   breakParagraphIntoLines,
+  DETERMINISTIC_TEXT_MEASURER,
   type HitTestResult,
   hitTestLines,
   type InlineFragmentBox,
   type LineBox,
   type PageBox,
+  type TextMeasurer,
 } from "./primitives.ts";
 import { paginateTableGrid, resolveTableGrid } from "./table-grid.ts";
 
@@ -271,6 +273,7 @@ function layoutSingleBand(
   bandHeight: number,
   displayPageNumber: number,
   totalPages: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): HeaderFooterBandLayout {
   const displayPageStr = String(displayPageNumber);
   const totalPagesStr = String(Math.max(1, totalPages));
@@ -286,6 +289,7 @@ function layoutSingleBand(
       const innerStart = openPos + 1;
       const rawLines = breakParagraphIntoLines(block, bandWidth, displayPageStr, totalPagesStr, {
         lineHeight: BAND_LINE_HEIGHT,
+        measurer,
       });
       for (const rl of rawLines) {
         if (cursorY + rl.height > bandBottom && lines.length > 0) {
@@ -332,6 +336,7 @@ function layoutSingleBand(
         totalPagesStr,
         incomingToken: null,
         pageHasPriorContent: false,
+        measurer,
       });
       if (cursorY + measured.consumedHeight > bandBottom && lines.length > 0) {
         overflowed = true;
@@ -374,6 +379,7 @@ export function layoutPageHeaderFooterBands(
   resolvedHeader: ResolvedHeaderFooterSubflow,
   resolvedFooter: ResolvedHeaderFooterSubflow,
   totalPages: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): PageHeaderFooterLayout {
   const bandX = pageBox.marginLeft;
   const bandWidth = Math.max(80, pageBox.pageWidth - pageBox.marginLeft - pageBox.marginRight);
@@ -397,6 +403,7 @@ export function layoutPageHeaderFooterBands(
     headerHeight,
     pageBox.displayPageNumber,
     totalPages,
+    measurer,
   );
 
   const footer = layoutSingleBand(
@@ -407,6 +414,7 @@ export function layoutPageHeaderFooterBands(
     footerHeight,
     pageBox.displayPageNumber,
     totalPages,
+    measurer,
   );
 
   return {
@@ -427,9 +435,10 @@ export function hitTestHeaderFooterPoint(
   bandLayout: HeaderFooterBandLayout,
   pageLocalX: number,
   pageLocalY: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): HitTestResult {
   const maxPos = contentSize(bandLayout.subflowDoc);
-  return hitTestLines(bandLayout.lines, maxPos, pageLocalX, pageLocalY);
+  return hitTestLines(bandLayout.lines, maxPos, pageLocalX, pageLocalY, { measurer });
 }
 
 /**

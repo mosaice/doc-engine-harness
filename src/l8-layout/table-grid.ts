@@ -8,6 +8,7 @@ import {
 import {
   breakParagraphIntoLines,
   DEFAULT_LINE_HEIGHT,
+  DETERMINISTIC_TEXT_MEASURER,
   type InlineFragmentBox,
   type LineBox,
   type RealizedTableCellBox,
@@ -15,6 +16,7 @@ import {
   TABLE_ROW_PADDING_V,
   type TableCellBorderState,
   type TableGridBreakToken,
+  type TextMeasurer,
 } from "./primitives.ts";
 
 export type {
@@ -62,6 +64,7 @@ export interface PaginateTableGridOptions {
   readonly incomingToken: TableGridBreakToken | null;
   readonly pageHasPriorContent?: boolean;
   readonly splitCellBorderClosure?: SplitCellBorderClosurePolicy;
+  readonly measurer?: TextMeasurer;
 }
 
 export interface PaginateTableGridResult {
@@ -462,6 +465,7 @@ function measureCellBands(
   displayPageStr: string,
   totalPagesStr: string,
   consumedTokenWatermark = 0,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): MeasuredGridCell {
   const bands: MeasuredCellBand[] = [];
   let blockOpenCursor = resolvedCell.cellOpenPos + 1;
@@ -482,7 +486,7 @@ function measureCellBands(
         contentMaxWidth,
         displayPageStr,
         totalPagesStr,
-        { skipRel },
+        { skipRel, measurer },
       );
       for (let li = 0; li < rawLines.length; li += 1) {
         const rl = rawLines[li]!;
@@ -524,7 +528,13 @@ function measureCellBands(
       // Recursive nested table inside table_cell
       const nestedWidth = Math.max(40, resolvedCell.width - 8);
       const nestedGrid = resolveTableGrid(block, blockOpenCursor, nestedWidth);
-      const nestedMeasured = measureAllGridCells(nestedGrid, displayPageStr, totalPagesStr);
+      const nestedMeasured = measureAllGridCells(
+        nestedGrid,
+        displayPageStr,
+        totalPagesStr,
+        {},
+        measurer,
+      );
       const nestedRowHeights = solveRowHeights(nestedGrid.numRows, nestedMeasured);
 
       // Compute cumulative Y for each nested row
@@ -601,6 +611,7 @@ function measureAllGridCells(
   displayPageStr: string,
   totalPagesStr: string,
   tokenWatermarks: Readonly<Record<string, number>> = {},
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): readonly MeasuredGridCell[] {
   return grid.cells.map((c) =>
     measureCellBands(
@@ -609,6 +620,7 @@ function measureAllGridCells(
       displayPageStr,
       totalPagesStr,
       tokenWatermarks[c.cell.id] ?? 0,
+      measurer,
     ),
   );
 }
@@ -787,11 +799,13 @@ export function paginateTableGrid(
     ? incomingToken.cellTokenOffsets
     : {};
 
+  const measurer = options.measurer ?? DETERMINISTIC_TEXT_MEASURER;
   const remMeasuredCells = measureAllGridCells(
     grid,
     displayPageStr,
     totalPagesStr,
     incomingTokenOffsets,
+    measurer,
   );
   const remRowHeights = solveRowHeights(grid.numRows, remMeasuredCells, startRow);
 
@@ -801,7 +815,13 @@ export function paginateTableGrid(
 
   // 1. Continuation page repeated header group (skipped if header >= page budget to guarantee forward progress)
   if (incomingToken !== null && grid.headerRowCount > 0 && startRow >= grid.headerRowCount) {
-    const headerMeasuredCells = measureAllGridCells(grid, displayPageStr, totalPagesStr);
+    const headerMeasuredCells = measureAllGridCells(
+      grid,
+      displayPageStr,
+      totalPagesStr,
+      {},
+      measurer,
+    );
     const fullRowHeights = solveRowHeights(grid.numRows, headerMeasuredCells);
     let headerHeight = 0;
     for (let r = 0; r < grid.headerRowCount; r += 1) {

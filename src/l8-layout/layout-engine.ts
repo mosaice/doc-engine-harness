@@ -5,6 +5,7 @@ import {
   isBodySectionBoundaryCarrier,
   nodeSize,
   type ParagraphNode,
+  resolvePos,
   type SectionProps,
   type TableNode,
 } from "../l0-model/index.ts";
@@ -22,16 +23,18 @@ import {
   breakParagraphIntoLines,
   type CollapsedCarrierAnchor,
   DEFAULT_LINE_HEIGHT,
+  DETERMINISTIC_TEXT_MEASURER,
   type HitTestResult,
   hitTestLines,
   type InlineFragmentBox,
   type LineBox,
-  measureStringWidth,
+  measureFragmentOffsetX,
   type PageBox,
   type RawMeasuredFragment,
   type RawMeasuredLine,
   type RealizedFloatingBox,
   type RealizedTableCellBox,
+  type TextMeasurer,
 } from "./primitives.ts";
 import { paginateTableGrid, resolveTableGrid, serializeTableGridBreakKey } from "./table-grid.ts";
 
@@ -63,6 +66,7 @@ export interface LayoutDiagnostics {
 
 export interface LayoutSnapshot {
   readonly doc: DocumentNode;
+  readonly measurerId: string;
   readonly pages: readonly PageBox[];
   /**
    * Per-page token offset delta applied transparently to `===`-reused `PageBox` instances
@@ -80,6 +84,9 @@ export function resolveEffectivePageTokenDelta(layout: LayoutSnapshot, pageIndex
 }
 
 interface CachedParagraphLines {
+  readonly measurerId: string;
+  readonly outlineLevel: number | undefined;
+  readonly align: "left" | "center" | "right" | undefined;
   readonly maxWidth: number;
   readonly displayPageStr: string;
   readonly totalPagesStr: string;
@@ -134,6 +141,7 @@ function toBidiVisualFragments(
       isDynamicField: f.isDynamicField,
       y: f.y,
       height: f.height,
+      ...(f.outlineLevel !== undefined ? { outlineLevel: f.outlineLevel } : {}),
     };
   });
 }
@@ -262,6 +270,7 @@ function runSinglePaginationPass(
   canEarlyExitReuseSuffix: boolean,
   prevParagraphCache: ReadonlyMap<ParagraphNode, CachedParagraphLines>,
   warmFloats: readonly RealizedFloatingBox[],
+  measurer: TextMeasurer,
 ): {
   pages: PageBox[];
   pageTokenDeltas: number[];
@@ -308,6 +317,7 @@ function runSinglePaginationPass(
     if (
       canEarlyExitReuseSuffix &&
       prevSnapshot &&
+      prevSnapshot.measurerId === measurer.measurerId &&
       !resumeToken?.tableGridToken &&
       sectionPropsSignature(doc.attrs.sectionProps) ===
         sectionPropsSignature(prevSnapshot.doc.attrs.sectionProps)
@@ -474,10 +484,15 @@ function runSinglePaginationPass(
           : bodyWidth;
 
         // Tier-1 Acceleration: O(1) Paragraph Line Cache lookup by `block ===` reference
+        const outlineLevel = block.attrs.outlineLevel;
+        const align = block.attrs.align;
         const cached = prevParagraphCache.get(block);
         let rawLines: readonly RawMeasuredLine[];
         if (
           cached &&
+          cached.measurerId === measurer.measurerId &&
+          cached.outlineLevel === outlineLevel &&
+          cached.align === align &&
           cached.maxWidth === effectiveWidth &&
           cached.displayPageStr === displayPageStr &&
           cached.totalPagesStr === totalPagesStr
@@ -485,9 +500,14 @@ function runSinglePaginationPass(
           rawLines = cached.lines;
           paragraphCacheHits += 1;
         } else {
-          rawLines = breakParagraphIntoLines(block, effectiveWidth, displayPageStr, totalPagesStr);
+          rawLines = breakParagraphIntoLines(block, effectiveWidth, displayPageStr, totalPagesStr, {
+            measurer,
+          });
         }
         nextParagraphCache.set(block, {
+          measurerId: measurer.measurerId,
+          outlineLevel,
+          align,
           maxWidth: effectiveWidth,
           displayPageStr,
           totalPagesStr,
@@ -513,6 +533,7 @@ function runSinglePaginationPass(
           }
 
           const listOffset = l === 0 && meta.listLabel ? 24 : 0;
+          const availLineWidth = Math.max(0, effectiveWidth - listOffset);
           let frags: readonly InlineFragmentBox[];
           if (rawLineNeedsBidi(rl.fragments)) {
             const rawBidiFrags: BidiRawFragment[] = rl.fragments.map((rf) => ({
@@ -525,12 +546,14 @@ function runSinglePaginationPass(
               isDynamicField: rf.isDynamicField,
               y: cursorY,
               height: rl.height,
+              ...(outlineLevel !== undefined ? { outlineLevel } : {}),
             }));
             const visualFrags = layoutLineVisualFragments(
               rawBidiFrags,
               bodyX + listOffset,
-              Math.max(0, effectiveWidth - listOffset),
+              availLineWidth,
               "auto",
+              measurer,
             );
             frags = visualFrags.map((vf) => ({
               kind: vf.kind,
@@ -544,6 +567,7 @@ function runSinglePaginationPass(
               height: rl.height,
               isDynamicField: vf.isDynamicField,
               bidiLevel: vf.bidiLevel,
+              ...(outlineLevel !== undefined ? { outlineLevel } : {}),
             }));
           } else {
             let fx = bodyX + listOffset;
@@ -559,21 +583,50 @@ function runSinglePaginationPass(
                 width: rf.width,
                 height: rl.height,
                 isDynamicField: rf.isDynamicField,
+                ...(outlineLevel !== undefined ? { outlineLevel } : {}),
               };
               fx += rf.width;
               return box;
             });
           }
 
+          let lineX = bodyX;
+          if (align === "center" || align === "right" || align === "left") {
+            if (frags.length > 0) {
+              let minX = Number.POSITIVE_INFINITY;
+              let maxX = Number.NEGATIVE_INFINITY;
+              for (const f of frags) {
+                if (f.x < minX) minX = f.x;
+                if (f.x + f.width > maxX) maxX = f.x + f.width;
+              }
+              const contentW = Math.max(0, maxX - minX);
+              const slack = Math.max(0, availLineWidth - contentW);
+              const alignOffset = align === "center" ? slack / 2 : align === "right" ? slack : 0;
+              const targetLeft = bodyX + listOffset + alignOffset;
+              const shift = targetLeft - minX;
+              if (shift !== 0) {
+                frags = frags.map((f) => ({ ...f, x: f.x + shift }));
+              }
+              if (align === "center" || align === "right") {
+                lineX = bodyX + alignOffset;
+              }
+            } else if (align === "center" || align === "right") {
+              lineX =
+                bodyX + listOffset + (align === "center" ? availLineWidth / 2 : availLineWidth);
+            }
+          }
+
           pageLines.push({
             blockId: block.id,
-            x: bodyX,
+            x: lineX,
             y: cursorY,
             width: effectiveWidth,
             height: rl.height,
             posFrom: innerStart + rl.relFrom,
             posTo: innerStart + rl.relTo,
             ...(l === 0 && meta.listLabel ? { listMarkerText: meta.listLabel } : {}),
+            ...(outlineLevel !== undefined ? { outlineLevel } : {}),
+            ...(align !== undefined ? { align } : {}),
             fragments: frags,
           });
           cursorY += rl.height;
@@ -608,6 +661,7 @@ function runSinglePaginationPass(
         totalPagesStr,
         incomingToken: incomingTableToken,
         pageHasPriorContent: pageLines.length > 0,
+        measurer,
       });
 
       pageLines.push(...tableSlice.lines);
@@ -731,13 +785,16 @@ export function layoutDocument(
   doc: DocumentNode,
   prevCompleteSnapshot: LayoutSnapshot | null = null,
   lastMapping: Mapping | null = null,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): LayoutSnapshot {
-  if (prevCompleteSnapshot && prevCompleteSnapshot.doc === doc) {
+  const sameMeasurer =
+    prevCompleteSnapshot !== null && prevCompleteSnapshot.measurerId === measurer.measurerId;
+  if (sameMeasurer && prevCompleteSnapshot.doc === doc) {
     return prevCompleteSnapshot;
   }
 
   const schedule = buildBlockSectionSchedule(doc);
-  const prevCache = prevCompleteSnapshot?._paragraphLineCache ?? new Map();
+  const prevCache = sameMeasurer ? prevCompleteSnapshot._paragraphLineCache : new Map();
 
   // Tier-2 Acceleration: Floating obstacle intersection warm-start (Case #11)!
   // Only invalidate floating obstacles whose anchor block intersects `touchedRangeInOldDoc()`.
@@ -745,7 +802,7 @@ export function layoutDocument(
   let invalidatedFloatingObstacles = 0;
   let reusedFloatingObstacles = 0;
 
-  if (prevCompleteSnapshot && lastMapping) {
+  if (sameMeasurer && lastMapping) {
     const dirtyOld = lastMapping.touchedRangeInOldDoc();
     if (dirtyOld) {
       const kept: RealizedFloatingBox[] = [];
@@ -775,7 +832,7 @@ export function layoutDocument(
   }
 
   const hasNumPages = docContainsNumPagesField(doc);
-  let totalPagesEstimate = prevCompleteSnapshot?.pages.length ?? 1;
+  let totalPagesEstimate = sameMeasurer ? prevCompleteSnapshot.pages.length : 1;
   let pass = 0;
   let oscillationClamped = false;
   let lastResult = runSinglePaginationPass(
@@ -783,10 +840,11 @@ export function layoutDocument(
     schedule,
     totalPagesEstimate,
     hasNumPages,
-    prevCompleteSnapshot,
-    true,
+    sameMeasurer ? prevCompleteSnapshot : null,
+    sameMeasurer,
     prevCache,
     warmFloats,
+    measurer,
   );
   pass = 1;
 
@@ -806,12 +864,14 @@ export function layoutDocument(
       false,
       lastResult.nextParagraphCache,
       warmFloats,
+      measurer,
     );
     pass += 1;
   }
 
   return {
     doc,
+    measurerId: measurer.measurerId,
     pages: lastResult.pages,
     pageTokenDeltas: lastResult.pageTokenDeltas,
     diagnostics: {
@@ -829,6 +889,23 @@ export function layoutDocument(
   };
 }
 
+function makeBidiLineHitTester(
+  measurer: TextMeasurer,
+): (line: LineBox, clickX: number) => HitTestResult | null {
+  return (line, clickX) => {
+    if (!line.fragments.some((f) => (f.bidiLevel ?? 0) > 0)) {
+      return null;
+    }
+    return hitTestBidiFragments(
+      toBidiVisualFragments(line.fragments),
+      line.posFrom,
+      line.x,
+      clickX,
+      measurer,
+    );
+  };
+}
+
 /**
  * Geometry-first pointer hit-testing (`hitTestPagePoint`, Case #09 & Domain 06 R5).
  * Checks physical bounding boxes `PageBox -> LineBox -> InlineFragmentBox`:
@@ -841,6 +918,7 @@ export function hitTestPagePoint(
   pageIndex: number,
   pageLocalX: number,
   pageLocalY: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): HitTestResult {
   const maxPos = contentSize(layout.doc);
   const clampedIdx = Math.max(0, Math.min(layout.pages.length - 1, pageIndex));
@@ -852,17 +930,8 @@ export function hitTestPagePoint(
   const pageDelta = resolveEffectivePageTokenDelta(layout, clampedIdx);
   const hit = hitTestLines(page.lines, Math.max(0, maxPos - pageDelta), pageLocalX, pageLocalY, {
     skipRepeatedTableHeaders: true,
-    hitTestLineFragments: (line, clickX) => {
-      if (!line.fragments.some((f) => (f.bidiLevel ?? 0) > 0)) {
-        return null;
-      }
-      return hitTestBidiFragments(
-        toBidiVisualFragments(line.fragments),
-        line.posFrom,
-        line.x,
-        clickX,
-      );
-    },
+    measurer,
+    hitTestLineFragments: makeBidiLineHitTester(measurer),
   });
   return pageDelta === 0 ? hit : { ...hit, pos: hit.pos + pageDelta };
 }
@@ -883,6 +952,7 @@ export function queryCaretGeometry(
   layout: LayoutSnapshot,
   pos: number,
   affinity: "backward" | "forward" = "forward",
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
 ): PageLocalCaretRect {
   for (const page of layout.pages) {
     const pageDelta = resolveEffectivePageTokenDelta(layout, page.pageIndex);
@@ -943,6 +1013,7 @@ export function queryCaretGeometry(
             baseDir,
             localPos,
             affinity,
+            measurer,
           ),
           y: line.y,
           height: line.height,
@@ -971,11 +1042,9 @@ export function queryCaretGeometry(
             };
           }
           if (frag.kind === "text") {
-            const sub = frag.text.slice(0, localPos - frag.posFrom);
-            const dx = measureStringWidth(sub, frag.marks);
             return {
               pageIndex: page.pageIndex,
-              x: frag.x + dx,
+              x: measureFragmentOffsetX(frag, localPos - frag.posFrom, measurer),
               y: frag.y,
               height: frag.height,
               isProjectedCollapsedCarrier: false,
@@ -1002,5 +1071,349 @@ export function queryCaretGeometry(
     y: firstPage?.marginTop ?? 56,
     height: DEFAULT_LINE_HEIGHT,
     isProjectedCollapsedCarrier: false,
+  };
+}
+
+export interface LayoutVisualLineEntry {
+  readonly pageIndex: number;
+  readonly pageDelta: number;
+  readonly line: LineBox;
+  readonly docPosFrom: number;
+  readonly docPosTo: number;
+}
+
+/**
+ * Shared visual-line iterator ordered canonically by `(pageIndex, y, x)` across paragraphs,
+ * table cells, and page boundaries (skipping repeated table headers).
+ */
+export function forEachLayoutVisualLine(
+  layout: LayoutSnapshot,
+  visitor: (entry: LayoutVisualLineEntry) => void,
+): void {
+  for (const page of layout.pages) {
+    const pageDelta = resolveEffectivePageTokenDelta(layout, page.pageIndex);
+    const ordered = page.lines
+      .filter((line) => !line.isRepeatedTableHeader)
+      .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
+    for (const line of ordered) {
+      visitor({
+        pageIndex: page.pageIndex,
+        pageDelta,
+        line,
+        docPosFrom: line.posFrom + pageDelta,
+        docPosTo: line.posTo + pageDelta,
+      });
+    }
+  }
+}
+
+export interface PageSelectionRect {
+  readonly pageIndex: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Computes exact per-fragment `[x0, x1]` selection rectangles in page-local coordinates.
+ * Supports mixed LTR/RTL discontiguous visual rects on the same line, table cells,
+ * multi-page ranges, and empty selected paragraphs (`6px` indicator width).
+ */
+export function querySelectionRects(
+  layout: LayoutSnapshot,
+  fromPos: number,
+  toPos: number,
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
+): readonly PageSelectionRect[] {
+  const selFrom = Math.min(fromPos, toPos);
+  const selTo = Math.max(fromPos, toPos);
+  if (selFrom === selTo) return [];
+
+  const rects: PageSelectionRect[] = [];
+  const pushRect = (pageIndex: number, x: number, y: number, width: number, height: number) => {
+    if (width <= 0 || height <= 0) return;
+    const prev = rects[rects.length - 1];
+    if (
+      prev &&
+      prev.pageIndex === pageIndex &&
+      Math.abs(prev.y - y) <= 0.5 &&
+      Math.abs(prev.height - height) <= 0.5 &&
+      Math.abs(prev.x + prev.width - x) <= 0.5
+    ) {
+      rects[rects.length - 1] = {
+        pageIndex,
+        x: prev.x,
+        y: prev.y,
+        width: prev.width + width,
+        height: prev.height,
+      };
+      return;
+    }
+    rects.push({ pageIndex, x, y, width, height });
+  };
+
+  forEachLayoutVisualLine(layout, ({ pageIndex, pageDelta, line, docPosFrom }) => {
+    if (line.fragments.length === 0) {
+      if (docPosFrom >= selFrom && docPosFrom < selTo) {
+        pushRect(pageIndex, line.x, line.y, 6, line.height);
+      }
+      return;
+    }
+
+    const lineRects: Array<{
+      readonly x: number;
+      readonly width: number;
+      readonly y: number;
+      readonly height: number;
+    }> = [];
+    for (const frag of line.fragments) {
+      const fragFrom = frag.posFrom + pageDelta;
+      const fragTo = frag.posTo + pageDelta;
+      const ovFrom = Math.max(selFrom, fragFrom);
+      const ovTo = Math.min(selTo, fragTo);
+      if (ovTo <= ovFrom) continue;
+
+      let xA: number;
+      let xB: number;
+      if (frag.kind === "text" && frag.text.length > 0) {
+        xA = measureFragmentOffsetX(frag, ovFrom - fragFrom, measurer);
+        xB = measureFragmentOffsetX(frag, ovTo - fragFrom, measurer);
+      } else {
+        xA = frag.x;
+        xB = frag.x + frag.width;
+      }
+      const left = Math.min(xA, xB);
+      const right = Math.max(xA, xB);
+      if (right > left) {
+        lineRects.push({ x: left, width: right - left, y: frag.y, height: frag.height });
+      }
+    }
+
+    lineRects.sort((a, b) => a.x - b.x);
+    for (const r of lineRects) {
+      pushRect(pageIndex, r.x, r.y, r.width, r.height);
+    }
+  });
+
+  return rects;
+}
+
+export interface VerticalCaretStepResult {
+  readonly pos: number;
+  readonly affinity: "backward" | "forward";
+  readonly retainedGoalX: number;
+}
+
+/**
+ * Navigates the caret one visual line up or down across paragraphs, table cells (in page-space X),
+ * and page boundaries while preserving sticky `retainedGoalX`.
+ */
+export function stepVerticalCaret(
+  layout: LayoutSnapshot,
+  pos: number,
+  direction: "up" | "down",
+  goalColumnX: number | null,
+  affinity: "backward" | "forward" = "forward",
+  measurer: TextMeasurer = DETERMINISTIC_TEXT_MEASURER,
+): VerticalCaretStepResult {
+  const entries: LayoutVisualLineEntry[] = [];
+  forEachLayoutVisualLine(layout, (entry) => {
+    entries.push(entry);
+  });
+
+  const curGeom = queryCaretGeometry(layout, pos, affinity, measurer);
+  const targetX = goalColumnX ?? curGeom.x;
+  if (entries.length === 0) {
+    return { pos, affinity, retainedGoalX: targetX };
+  }
+
+  // Group visual lines into horizontal visual bands `(pageIndex, yBand)` so table cells on the
+  // same visual row share a band while vertical stepping moves cleanly between bands.
+  const bands: LayoutVisualLineEntry[][] = [];
+  for (const entry of entries) {
+    const prevBand = bands[bands.length - 1];
+    const prevSample = prevBand?.[0];
+    if (
+      prevBand &&
+      prevSample &&
+      prevSample.pageIndex === entry.pageIndex &&
+      Math.abs(prevSample.line.y - entry.line.y) <= 1
+    ) {
+      prevBand.push(entry);
+    } else {
+      bands.push([entry]);
+    }
+  }
+
+  let curBandIdx = -1;
+  for (let bi = 0; bi < bands.length; bi += 1) {
+    const band = bands[bi]!;
+    if (
+      band.some(
+        (e) =>
+          e.pageIndex === curGeom.pageIndex &&
+          Math.abs(e.line.y - curGeom.y) <= 1 &&
+          pos >= e.docPosFrom &&
+          pos <= e.docPosTo,
+      )
+    ) {
+      curBandIdx = bi;
+      break;
+    }
+  }
+  if (curBandIdx === -1) {
+    for (let bi = 0; bi < bands.length; bi += 1) {
+      const band = bands[bi]!;
+      if (
+        band.some((e) => e.pageIndex === curGeom.pageIndex && Math.abs(e.line.y - curGeom.y) <= 1)
+      ) {
+        curBandIdx = bi;
+        break;
+      }
+    }
+  }
+  if (curBandIdx === -1) {
+    curBandIdx = 0;
+  }
+
+  const nextBandIdx = direction === "down" ? curBandIdx + 1 : curBandIdx - 1;
+  if (nextBandIdx < 0 || nextBandIdx >= bands.length) {
+    return { pos, affinity, retainedGoalX: targetX };
+  }
+
+  const targetBand = bands[nextBandIdx]!;
+  let chosen = targetBand[0]!;
+  let bestDistX = Number.POSITIVE_INFINITY;
+  for (const cand of targetBand) {
+    const distX =
+      targetX < cand.line.x
+        ? cand.line.x - targetX
+        : targetX > cand.line.x + cand.line.width
+          ? targetX - (cand.line.x + cand.line.width)
+          : 0;
+    if (distX < bestDistX) {
+      bestDistX = distX;
+      chosen = cand;
+    }
+  }
+
+  const maxPos = contentSize(layout.doc);
+  const hit = hitTestLines(
+    [chosen.line],
+    Math.max(0, maxPos - chosen.pageDelta),
+    targetX,
+    chosen.line.y + chosen.line.height / 2,
+    {
+      measurer,
+      hitTestLineFragments: makeBidiLineHitTester(measurer),
+    },
+  );
+
+  return {
+    pos: hit.pos + chosen.pageDelta,
+    affinity: hit.affinity,
+    retainedGoalX: targetX,
+  };
+}
+
+type TextUnitCharClass = "cjk" | "word" | "space" | "punct";
+
+function classifyUnitCodePoint(cp: number): TextUnitCharClass {
+  if (
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0x20000 && cp <= 0x2fa1f) ||
+    (cp >= 0x3040 && cp <= 0x30ff) ||
+    (cp >= 0xac00 && cp <= 0xd7af)
+  ) {
+    return "cjk";
+  }
+  const ch = String.fromCodePoint(cp);
+  if (/\s/u.test(ch)) return "space";
+  if (/[\p{L}\p{N}_]/u.test(ch)) return "word";
+  return "punct";
+}
+
+/**
+ * Unicode-aware word and paragraph range resolver for double-click (`"word"`) and triple-click
+ * (`"paragraph"`): distinguishes CJK characters, Latin/digit identifiers, punctuation runs,
+ * whitespace runs, and inline atoms.
+ */
+export function resolveTextUnitRange(
+  doc: DocumentNode,
+  pos: number,
+  unit: "word" | "paragraph",
+): { readonly from: number; readonly to: number } {
+  const maxPos = contentSize(doc);
+  const clamped = Math.max(0, Math.min(maxPos, Math.floor(pos)));
+  const $pos = resolvePos(doc, clamped);
+
+  let para: ParagraphNode | null = null;
+  let paraContentStart = 0;
+
+  for (let d = $pos.depth; d >= 0; d -= 1) {
+    const frame = $pos.path[d]!;
+    if (frame.node.kind === "paragraph") {
+      para = frame.node;
+      paraContentStart = frame.contentStartPos;
+      break;
+    }
+  }
+
+  if (!para) {
+    return { from: clamped, to: clamped };
+  }
+
+  const paraContentEnd = paraContentStart + contentSize(para);
+  if (unit === "paragraph") {
+    return { from: paraContentStart, to: paraContentEnd };
+  }
+
+  interface UnitSpan {
+    readonly from: number;
+    readonly to: number;
+    readonly cls: TextUnitCharClass | "atom";
+  }
+  const spans: UnitSpan[] = [];
+  let relCursor = 0;
+
+  for (const child of para.children) {
+    if (child.kind !== "text") {
+      spans.push({ from: relCursor, to: relCursor + 1, cls: "atom" });
+      relCursor += 1;
+      continue;
+    }
+    const text = child.text;
+    let i = 0;
+    while (i < text.length) {
+      const cp = text.codePointAt(i)!;
+      const step = cp > 0xffff ? 2 : 1;
+      const cls = classifyUnitCodePoint(cp);
+      const prev = spans[spans.length - 1];
+      if (cls !== "cjk" && prev && prev.cls === cls && prev.to === relCursor + i) {
+        spans[spans.length - 1] = { from: prev.from, to: relCursor + i + step, cls };
+      } else {
+        spans.push({ from: relCursor + i, to: relCursor + i + step, cls });
+      }
+      i += step;
+    }
+    relCursor += text.length;
+  }
+
+  if (spans.length === 0) {
+    return { from: paraContentStart, to: paraContentStart };
+  }
+
+  const relPos = Math.max(0, Math.min(relCursor, clamped - paraContentStart));
+  let matched = spans.find((s) => relPos >= s.from && relPos < s.to);
+  if (!matched) {
+    matched = spans[spans.length - 1]!;
+  }
+
+  return {
+    from: paraContentStart + matched.from,
+    to: paraContentStart + matched.to,
   };
 }
