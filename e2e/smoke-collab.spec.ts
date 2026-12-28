@@ -30,7 +30,13 @@ test.describe("@smoke Multi-Tab Live OT Collaboration", () => {
             pageA.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus() ?? null),
             pageB.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus() ?? null),
           ]);
-          return Boolean(a?.leaderId && b?.leaderId && a.leaderId === b.leaderId);
+          return Boolean(
+            a?.leaderId &&
+              b?.leaderId &&
+              a.leaderId === b.leaderId &&
+              a.mode === "LIVE" &&
+              b.mode === "LIVE",
+          );
         },
         {
           timeout: 5_000,

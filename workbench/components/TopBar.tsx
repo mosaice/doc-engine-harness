@@ -31,15 +31,15 @@ export function TopBar(props: TopBarProps) {
 
   const syncRole = props.syncStatus.isLeader ? "Leader" : "Follower";
   const syncLabel = props.syncStatus.active
-    ? `Multi-Tab Sync: LIVE (${syncRole} · Term #${props.syncStatus.term} · v${props.syncStatus.version})`
+    ? `LIVE · ${syncRole} T${props.syncStatus.term} v${props.syncStatus.version}`
     : "Standalone";
 
   const actionBtnClass =
-    "rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 active:bg-slate-100 transition-colors cursor-pointer";
+    "whitespace-nowrap rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 active:bg-slate-100 transition-colors cursor-pointer";
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 shadow-2xs">
-      <div className="flex flex-wrap items-center gap-2">
+    <header className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-1.5 shadow-2xs">
+      <div className="flex flex-nowrap items-center gap-1.5">
         <span className="mr-1 text-sm font-bold tracking-tight text-slate-900">DocEngine</span>
 
         {/* Prominent Segmented Mode Switch */}

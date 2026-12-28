@@ -69,6 +69,13 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
       notify();
       return fpMode;
     },
+    getSelectedFloat: () => null,
+    clearSelectedFloat: () => {},
+    getRenderSeq: () => 0,
+    getMountedCanvasDiagnostics: () => [],
+    enqueueRemoteSyncPacket: (applyFn) => {
+      applyFn();
+    },
     dispatch: (commandId, params) => {
       const res = engine.dispatchCommand(commandId, params);
       notify();

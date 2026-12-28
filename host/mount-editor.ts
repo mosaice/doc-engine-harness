@@ -1962,8 +1962,17 @@ export function mountEditor(
     }
   };
 
-  const onStageDoubleClick = (): void => {
-    pointerController.handleDoubleClick();
+  const onStageDoubleClick = (e: MouseEvent): void => {
+    const shouldHandle = pointerController.handleDoubleClick();
+    if (shouldHandle) {
+      pointerController.handleMouseDown({
+        x: e.clientX,
+        y: e.clientY,
+        detail: 2,
+        shiftKey: e.shiftKey,
+        button: e.button,
+      });
+    }
   };
 
   const onStageScroll = (): void => {
@@ -2552,6 +2561,16 @@ export function mountEditor(
         const active = subflowManager.getActiveSession();
         if (active && active.kind === zone) {
           return extractDocumentPlainTextFlat(active.state.doc);
+        }
+        if (zone === "header" || zone === "footer") {
+          const slotKey = zone === "header" ? "header:default" : "footer:default";
+          const catalog = subflowManager.getCatalog();
+          for (let i = 0; i < catalog.sections.length; i += 1) {
+            const slotDoc = catalog.sections[i]?.slots?.[slotKey];
+            if (slotDoc) {
+              return extractDocumentPlainTextFlat(slotDoc);
+            }
+          }
         }
         return "";
       }

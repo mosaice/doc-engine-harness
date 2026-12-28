@@ -27,7 +27,13 @@ test.describe("@deep Multi-Tab Failover, Codec Roundtrips, IME & HTML Paste", ()
             pageA.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus() ?? null),
             pageB.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus() ?? null),
           ]);
-          return Boolean(a?.leaderId && b?.leaderId && a.leaderId === b.leaderId);
+          return Boolean(
+            a?.leaderId &&
+              b?.leaderId &&
+              a.leaderId === b.leaderId &&
+              a.mode === "LIVE" &&
+              b.mode === "LIVE",
+          );
         },
         { timeout: 5_000 },
       )

@@ -110,6 +110,12 @@ export class PointerSelectionController {
     this.gestureSeq += 1;
     this.activeGestureId = this.gestureSeq;
 
+    // Fresh primary single click starts a new gesture train, clearing any prior zone-switch suppression.
+    if (detail === 1 && this.suppressClickTrain) {
+      this.suppressClickTrain = false;
+      this.zoneSwitchedGestureId = null;
+    }
+
     // 1) Cross-Zone Protection (Red-Team Bug #2.3A): classify zone FIRST!
     if (targetZone !== activeZone) {
       this.isDragging = false;

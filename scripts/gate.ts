@@ -124,6 +124,38 @@ function runDvSemanticSelfCheck(rootDir: string): string {
   }
 }
 
+function hasPlaywrightChromium(): boolean {
+  const probe = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "import('node:fs').then(async (fs) => { const { chromium } = await import('@playwright/test'); process.exit(fs.existsSync(chromium.executablePath()) ? 0 : 1); }).catch(() => process.exit(1));",
+    ],
+    { stdio: "ignore" },
+  );
+  return probe.status === 0;
+}
+
+function runPlaywrightGate(tier: "full" | "deep", unverified: string[]): void {
+  if (process.env.SKIP_E2E === "1") {
+    const msg = "UNVERIFIED (SKIP_E2E=1)";
+    console.warn(`WARN [playwright-e2e]: ${msg}`);
+    unverified.push(`playwright-e2e: ${msg}`);
+    return;
+  }
+  if (!hasPlaywrightChromium()) {
+    const msg = "UNVERIFIED (Playwright Chromium binary not installed)";
+    console.warn(`WARN [playwright-e2e]: ${msg}`);
+    unverified.push(`playwright-e2e: ${msg}`);
+    return;
+  }
+  if (tier === "full") {
+    runStep("playwright-smoke", "pnpm", ["exec", "playwright", "test", "--grep", "@smoke"]);
+  } else {
+    runStep("playwright-e2e", "pnpm", ["exec", "playwright", "test"]);
+  }
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const forceIdx = args.indexOf("--force");
@@ -164,6 +196,7 @@ function main(): void {
     ".dependency-cruiser.cjs",
   ]);
   runStep("arch-ast-guard", "node", ["scripts/arch-ast-guard.ts"]);
+  runStep("check-no-lore", "node", ["scripts/check-no-lore.ts"]);
 
   if (tier === "fast") {
     console.log("\nGATE PASSED (tier=fast)");
@@ -182,12 +215,14 @@ function main(): void {
   );
 
   if (tier === "full") {
+    runPlaywrightGate("full", unverified);
     console.log("\nGATE PASSED (tier=full)");
     return;
   }
 
-  // L2: Deep guardrail mutation self-tests, Stryker code mutation, & dv semantic fork scan
+  // L2: Deep guardrail mutation self-tests, Stryker code mutation, Playwright E2E, & dv semantic fork scan
   runStep("guardrail-self-tests", "pnpm", ["exec", "vitest", "run", "tests/architecture"]);
+  runPlaywrightGate("deep", unverified);
 
   if (process.env.SKIP_STRYKER === "1") {
     unverified.push("stryker-mutation: UNVERIFIED (SKIP_STRYKER=1)");

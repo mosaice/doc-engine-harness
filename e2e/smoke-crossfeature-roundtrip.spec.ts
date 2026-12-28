@@ -8,27 +8,32 @@ async function findVisibleCaretPosInViewport(
   endPos: number,
 ): Promise<number | null> {
   return page.evaluate(
-    ({ from, to }) => {
+    ({ from, to, stageId }) => {
       const h = window.__DOC_ENGINE_HARNESS__;
       if (!h) return null;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
+      const stageEl = document.querySelector(`[data-testid="${stageId}"]`);
+      const bounds = stageEl?.getBoundingClientRect() ?? {
+        left: 0,
+        top: 0,
+        right: window.innerWidth,
+        bottom: window.innerHeight,
+      };
       for (let pos = from; pos <= to; pos += 1) {
         const rect = h.getCaretScreenRect("body", pos);
         if (
           rect &&
           rect.height > 4 &&
-          rect.left >= 0 &&
-          rect.left <= vw - 4 &&
-          rect.top >= 40 &&
-          rect.top <= vh - 40
+          rect.left >= bounds.left + 2 &&
+          rect.left <= bounds.right - 4 &&
+          rect.top >= bounds.top + 8 &&
+          rect.top + rect.height <= bounds.bottom - 8
         ) {
           return pos;
         }
       }
       return null;
     },
-    { from: startPos, to: endPos },
+    { from: startPos, to: endPos, stageId: TEST_IDS.editorStage },
   );
 }
 

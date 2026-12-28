@@ -11,7 +11,8 @@ import type {
 export const MAX_REPORT_BYTES = 30 * 1024;
 export const DIAGNOSTICS_ROOT_REL = "test-results/agent-diagnostics";
 
-export interface MountedCanvasWithPixels extends MountedCanvasDiagnostic {
+export interface MountedCanvasWithPixels
+  extends Omit<MountedCanvasDiagnostic, "lineBoxInkRatio" | "marginBgRatio"> {
   readonly lineBoxInkRatio?: number | null;
   readonly marginBgRatio?: number | null;
 }

@@ -1,5 +1,6 @@
 import {
   type AnnotationTable,
+  type AnyDocNode,
   createDocument,
   createParagraph,
   type DocumentNode,
@@ -16,6 +17,7 @@ import {
   type KernelDocState,
   Mapping,
   rebaseStep,
+  Slice,
   type Step,
 } from "../../l5-step/index.ts";
 import {
@@ -145,6 +147,63 @@ export interface BroadcastSequencerOptions {
     version: number,
     receiveResult?: CollabReceiveResult,
   ) => void;
+}
+
+interface WireSlicePayload {
+  readonly content: unknown;
+  readonly openStart: unknown;
+  readonly openEnd: unknown;
+}
+
+function readWireSlicePayload(value: object): WireSlicePayload | null {
+  if (!("content" in value) || !("openStart" in value) || !("openEnd" in value)) return null;
+  return {
+    content: value.content,
+    openStart: value.openStart,
+    openEnd: value.openEnd,
+  };
+}
+
+function reviveWireSlice(raw: unknown): Slice | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const payload = readWireSlicePayload(raw);
+  if (!payload) return null;
+  if (!Array.isArray(payload.content)) return null;
+  if (typeof payload.openStart !== "number" || typeof payload.openEnd !== "number") return null;
+  if (!Number.isInteger(payload.openStart) || !Number.isInteger(payload.openEnd)) return null;
+  const content: AnyDocNode[] = [];
+  for (const item of payload.content) {
+    if (typeof item !== "object" || item === null) return null;
+    content.push(item as AnyDocNode);
+  }
+  return new Slice(content, payload.openStart, payload.openEnd);
+}
+
+/**
+ * `BroadcastChannel` structured-clones wire messages, which strips the `Slice` class prototype from
+ * `replace` steps. Rebuild a real `Slice` instance from the plain payload before applying the step.
+ */
+function rehydrateWireStep(step: Step): Step {
+  if (step.kind === "replace" && !(step.slice instanceof Slice)) {
+    const revived = reviveWireSlice(step.slice);
+    if (revived) return { ...step, slice: revived };
+  }
+  return step;
+}
+
+function rehydrateWireEnvelopes(
+  envelopes: readonly WireStepEnvelope[],
+): readonly WireStepEnvelope[] {
+  let changed = false;
+  const out = envelopes.map((env) => {
+    const nextStep = rehydrateWireStep(env.step);
+    if (nextStep !== env.step) {
+      changed = true;
+      return { ...env, step: nextStep };
+    }
+    return env;
+  });
+  return changed ? out : envelopes;
 }
 
 interface PendingProposalRecord {
@@ -1013,7 +1072,10 @@ export class BroadcastSequencerCore implements CollabTransport {
       this.activeLeaderId = msg.leaderId;
       if (msg.leaderId !== this.clientId) {
         if (this.isLeader) this.stepDown();
-        if (this.nodeMode === "LIVE") {
+        if (this.nodeMode === "SYNCING") {
+          // Our earlier JOIN_REQ may have arrived while the leader was still ELECTING.
+          this.requestJoin();
+        } else if (this.nodeMode === "LIVE") {
           // Re-propose any unconfirmed local steps under the new term
           this.reproposeUnconfirmedSteps();
         }
@@ -1026,7 +1088,7 @@ export class BroadcastSequencerCore implements CollabTransport {
 
     if (msg.kind === "PROPOSE") {
       if (this.isLeader && this.nodeMode === "LIVE") {
-        this.handleLeaderProposal(msg);
+        this.handleLeaderProposal({ ...msg, steps: msg.steps.map(rehydrateWireStep) });
       }
       return;
     }
@@ -1056,14 +1118,18 @@ export class BroadcastSequencerCore implements CollabTransport {
       if (msg.targetClientId !== this.clientId) return;
       if (msg.term > this.maxSeenTerm) this.maxSeenTerm = msg.term;
       this.activeLeaderId = msg.leaderId;
+      // Ignore duplicate/stale SNAPSHOT when already LIVE and caught up (prevents wiping unconfirmed local edits).
+      if (this.nodeMode === "LIVE" && msg.committedVersion <= this.collab.version) {
+        return;
+      }
       const hydrated = CanonicalJsonCodec.deserialize(msg.canonicalJson);
+      this.nodeMode = "LIVE";
       this.syncReplicaToSnapshot(hydrated, msg.committedVersion);
 
       const buffered = this.syncBuffer
         .filter((e) => e.version > msg.committedVersion)
         .sort((a, b) => a.version - b.version);
       this.syncBuffer = [];
-      this.nodeMode = "LIVE";
 
       // Deduplicate buffered envelopes by version and replay sequentially
       const deduped: WireStepEnvelope[] = [];
@@ -1084,17 +1150,18 @@ export class BroadcastSequencerCore implements CollabTransport {
       if (msg.term > this.maxSeenTerm) {
         this.maxSeenTerm = msg.term;
       }
+      const hydratedEnvelopes = rehydrateWireEnvelopes(msg.envelopes);
       if (this.nodeMode === "SYNCING") {
-        this.syncBuffer.push(...msg.envelopes);
+        this.syncBuffer.push(...hydratedEnvelopes);
         return;
       }
-      this.applyIncomingCommit(msg.envelopes);
+      this.applyIncomingCommit(hydratedEnvelopes);
       return;
     }
 
     if (msg.kind === "SUBFLOW_PROPOSE") {
       if (this.isLeader && this.nodeMode === "LIVE") {
-        this.handleLeaderSubflowProposal(msg);
+        this.handleLeaderSubflowProposal({ ...msg, steps: msg.steps.map(rehydrateWireStep) });
       }
       return;
     }
@@ -1106,7 +1173,11 @@ export class BroadcastSequencerCore implements CollabTransport {
       if (this.nodeMode === "SYNCING") {
         return;
       }
-      this.applyIncomingSubflowCommit(msg.sectionIndex ?? 0, msg.zoneId, msg.envelopes);
+      this.applyIncomingSubflowCommit(
+        msg.sectionIndex ?? 0,
+        msg.zoneId,
+        rehydrateWireEnvelopes(msg.envelopes),
+      );
     }
   }
 

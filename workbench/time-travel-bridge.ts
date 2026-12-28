@@ -43,6 +43,7 @@ export class LocalTimeTravelFallback implements TimeTravelController {
     this.log = createTimeTravelLog({ doc: st.doc, annotations: st.annotations }, st.selection);
     this.unsubTx = editor.getEngine().subscribeTransactions((ev) => {
       if (this.isScrubbingReadOnly()) return;
+      if (this.editor.getTimeTravel().getFrames().length > 0) return;
       this.log = recordTimeTravelTransaction(this.log, {
         beforeState: { doc: ev.beforeDoc, annotations: ev.beforeAnnotations },
         beforeSelection: ev.beforeSelection,
@@ -168,7 +169,7 @@ export function resolveActiveTimeTravel(
 export function resolveLatestPipelineTrace(editor: MountedDocumentEditor): PipelineTraceSnapshot {
   const hostTraces = editor.getPipelineTrace();
   if (hostTraces.length > 0) {
-    return hostTraces[hostTraces.length - 1]!;
+    return hostTraces[0]!;
   }
 
   const engine = editor.getEngine();

@@ -118,6 +118,7 @@ export function App() {
         bumpTick();
       },
     });
+    syncController.start();
 
     const unsubEditor = mounted.subscribe(bumpTick);
     setEditor(mounted);

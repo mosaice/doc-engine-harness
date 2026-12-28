@@ -166,12 +166,8 @@ export function EditorViewport(props: EditorViewportProps) {
         </span>
       </div>
 
-      {/* Scrollable Paged Canvas Stage */}
-      <div
-        ref={props.mountContainerRef}
-        data-testid={TEST_IDS.editorStage}
-        className="doc-scroll relative flex-1 overflow-auto p-6"
-      />
+      {/* Scrollable Paged Canvas Stage (scroll container owned by mountEditor) */}
+      <div ref={props.mountContainerRef} className="relative min-h-0 flex-1 overflow-hidden" />
     </section>
   );
 }

@@ -38,17 +38,24 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
     const dragEndpoints = await page.evaluate(() => {
       const h = window.__DOC_ENGINE_HARNESS__;
       if (!h) return null;
-      const vh = window.innerHeight;
+      const stage = document.querySelector(`[data-testid="${"editor-stage"}"]`);
+      const bounds = stage?.getBoundingClientRect() ?? {
+        left: 0,
+        top: 80,
+        right: window.innerWidth,
+        bottom: window.innerHeight,
+      };
+      const stageH = bounds.bottom - bounds.top;
       let startRect: { left: number; top: number; height: number; pos: number } | null = null;
       let endRect: { left: number; top: number; height: number; pos: number } | null = null;
 
       for (let pos = 1; pos < 1200; pos += 3) {
         const r = h.getCaretScreenRect("body", pos);
         if (!r || r.height <= 4) continue;
-        if (!startRect && r.top >= 80 && r.top <= vh * 0.42) {
+        if (!startRect && r.top >= bounds.top + 8 && r.top <= bounds.top + stageH * 0.42) {
           startRect = r;
         }
-        if (startRect && r.top >= vh * 0.58 && r.top <= vh - 60) {
+        if (startRect && r.top >= bounds.top + stageH * 0.58 && r.top + r.height <= bounds.bottom - 8) {
           endRect = r;
           break;
         }
