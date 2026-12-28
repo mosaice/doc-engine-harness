@@ -36,9 +36,54 @@ import {
   UI_COPY,
 } from "./i18n.ts";
 import { DRAFT_STORAGE_KEY, LiveSyncController } from "./live-sync.ts";
-import { buildTemplatePreset, type TemplateId } from "./templates.ts";
+import { buildTemplatePreset, TEMPLATE_PRESETS, type TemplateId } from "./templates.ts";
 import { resolveActiveTimeTravel, resolveLatestPipelineTrace } from "./time-travel-bridge.ts";
 import { getCaretPageIndex } from "./toolbar-defs.ts";
+
+type DocSource =
+  { readonly kind: "template"; readonly id: TemplateId } | { readonly kind: "custom" };
+
+const DOC_SOURCE_STORAGE_KEY = "docengine.docSource";
+
+function isTemplateId(value: unknown): value is TemplateId {
+  return typeof value === "string" && TEMPLATE_PRESETS.some((p) => p.id === value);
+}
+
+function readStoredDocSource(): DocSource {
+  try {
+    const hasDraft = Boolean(localStorage.getItem(DRAFT_STORAGE_KEY));
+    if (!hasDraft) return { kind: "template", id: "report" };
+    const raw = localStorage.getItem(DOC_SOURCE_STORAGE_KEY);
+    if (!raw) return { kind: "template", id: "report" };
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      const rec = parsed as { kind?: unknown; id?: unknown };
+      if (rec.kind === "custom") return { kind: "custom" };
+      if (rec.kind === "template" && isTemplateId(rec.id)) {
+        return { kind: "template", id: rec.id };
+      }
+    }
+  } catch {
+    // Ignore storage or JSON parse errors.
+  }
+  return { kind: "template", id: "report" };
+}
+
+function storeDocSource(source: DocSource): void {
+  try {
+    localStorage.setItem(DOC_SOURCE_STORAGE_KEY, JSON.stringify(source));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function clearStoredDocSource(): void {
+  try {
+    localStorage.removeItem(DOC_SOURCE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function downloadTextFile(filename: string, content: string, mimeType: string): void {
   const blob = new Blob([content], { type: mimeType });
@@ -77,7 +122,13 @@ export function App() {
   modeRef.current = mode;
 
   const [archSubView, setArchSubView] = useState<ArchSubView>("xray");
-  const [selectedTemplate, setSelectedTemplate] = useState<TemplateId>("report");
+  const docSourceRef = useRef<DocSource | null>(null);
+  if (docSourceRef.current === null) {
+    docSourceRef.current = readStoredDocSource();
+  }
+  const [selectedTemplate, setSelectedTemplate] = useState<TemplateId>(() =>
+    docSourceRef.current?.kind === "template" ? docSourceRef.current.id : "report",
+  );
   const [hideWhitespace, setHideWhitespace] = useState(false);
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
   const [inlineAnnotationKind, setInlineAnnotationKind] = useState<"comment" | "bookmark" | null>(
@@ -244,20 +295,32 @@ export function App() {
     [bumpTick, editor],
   );
 
+  const resetStageScroll = useCallback(() => {
+    editor?.scrollToPage(0);
+    const stage = mountContainerRef.current?.querySelector<HTMLElement>(
+      `[data-testid="${TEST_IDS.editorStage}"]`,
+    );
+    if (stage) {
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+    }
+  }, [editor]);
+
   const loadTemplate = useCallback(
     (id: TemplateId, nextLocale?: Locale) => {
       if (!editor) return;
       const targetLocale = nextLocale ?? localeRef.current;
       const preset = buildTemplatePreset(id, targetLocale);
+      setInlineAnnotationKind(null);
+      setInlineAnnotationText("");
+      docSourceRef.current = { kind: "template", id };
+      storeDocSource(docSourceRef.current);
       setSelectedTemplate(id);
       editor.loadDocument(
         { doc: preset.doc, annotations: preset.annotations, subflows: preset.subflows },
         0,
       );
-      if (mountContainerRef.current) {
-        mountContainerRef.current.scrollTop = 0;
-        mountContainerRef.current.scrollLeft = 0;
-      }
+      resetStageScroll();
       syncController.restartIfActive();
       syncController.persistDraftIfAllowed();
       bumpTick();
@@ -267,7 +330,7 @@ export function App() {
         }),
       );
     },
-    [bumpTick, editor, showToast, syncController],
+    [bumpTick, editor, resetStageScroll, showToast, syncController],
   );
 
   const handleChangeLocale = useCallback(
@@ -275,12 +338,24 @@ export function App() {
       if (nextLocale === localeRef.current) return;
       localeRef.current = nextLocale;
       setLocale(nextLocale);
-      if (editor) {
-        editor.setLocale(nextLocale);
-        loadTemplate(selectedTemplate, nextLocale);
+      storeLocale(nextLocale);
+      if (!editor) return;
+      editor.setLocale(nextLocale);
+      const attrs = editor.getEngine().getState().doc.attrs;
+      const st = syncController.getStatus();
+      const syncingWithPeersOrVersioned =
+        st.active && ((!st.isLeader && st.leaderId !== null) || st.version > 0);
+      const currentSource = docSourceRef.current;
+      if (currentSource?.kind === "template" && !attrs.readOnly && !syncingWithPeersOrVersioned) {
+        const hadTrackRevisions = Boolean(attrs.trackRevisions);
+        loadTemplate(currentSource.id, nextLocale);
+        if (hadTrackRevisions) {
+          editor.setDocumentFlags({ trackRevisions: true });
+        }
       }
+      bumpTick();
     },
-    [editor, loadTemplate, selectedTemplate],
+    [bumpTick, editor, loadTemplate, syncController],
   );
 
   const handleOpenDocJsonFile = useCallback(
@@ -289,7 +364,12 @@ export function App() {
       try {
         const raw = await file.text();
         const bundle = CanonicalJsonCodec.deserialize(raw);
+        setInlineAnnotationKind(null);
+        setInlineAnnotationText("");
+        docSourceRef.current = { kind: "custom" };
+        storeDocSource(docSourceRef.current);
         editor.loadDocument(bundle, 0);
+        resetStageScroll();
         syncController.restartIfActive();
         syncController.persistDraftIfAllowed();
         bumpTick();
@@ -302,7 +382,7 @@ export function App() {
         );
       }
     },
-    [bumpTick, copy.toasts, editor, showToast, syncController],
+    [bumpTick, copy.toasts, editor, resetStageScroll, showToast, syncController],
   );
 
   const handleSaveDocJson = useCallback(() => {
@@ -323,7 +403,12 @@ export function App() {
       try {
         const raw = await file.text();
         const bundle = MarkdownCodec.deserialize(raw);
+        setInlineAnnotationKind(null);
+        setInlineAnnotationText("");
+        docSourceRef.current = { kind: "custom" };
+        storeDocSource(docSourceRef.current);
         editor.loadDocument(bundle, 0);
+        resetStageScroll();
         syncController.restartIfActive();
         syncController.persistDraftIfAllowed();
         bumpTick();
@@ -336,7 +421,7 @@ export function App() {
         );
       }
     },
-    [bumpTick, copy.toasts, editor, showToast, syncController],
+    [bumpTick, copy.toasts, editor, resetStageScroll, showToast, syncController],
   );
 
   const handleExportMd = useCallback(() => {
@@ -349,6 +434,7 @@ export function App() {
 
   const handleClearDraft = useCallback(() => {
     syncController.clearDraft();
+    clearStoredDocSource();
     showToast(copy.toasts.draftCleared);
   }, [copy.toasts.draftCleared, showToast, syncController]);
 

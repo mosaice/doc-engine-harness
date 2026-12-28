@@ -100,6 +100,18 @@ function findParagraphRange(
   return { start: 1, end: 2 };
 }
 
+function makePagedHeader(prefix: string, zh: boolean): DocumentNode {
+  return createDocument([
+    createParagraph([
+      createText(prefix),
+      createAtom("page_number"),
+      createText(zh ? " / " : " of "),
+      createAtom("num_pages"),
+      createText(zh ? " 页" : ""),
+    ]),
+  ]);
+}
+
 function makeBlankTemplate(): EditorTemplatePreset {
   return {
     id: "blank",
@@ -114,37 +126,23 @@ function makeBlankTemplate(): EditorTemplatePreset {
 function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
   const zh = locale === "zh";
 
-  const headerSec0 = createDocument([
-    createParagraph([
-      createText(zh ? "DocEngine 项目总览  |  第 " : "DocEngine Project Overview  |  Page "),
-      createAtom("page_number"),
-      createText(zh ? " / " : " of "),
-      createAtom("num_pages"),
-      createText(zh ? " 页" : ""),
-    ]),
-  ]);
+  const headerSec0 = makePagedHeader(
+    zh ? "DocEngine 项目总览  |  第 " : "DocEngine Project Overview  |  Page ",
+    zh,
+  );
   const footerSec0 = createDocument([
     createParagraph([
       createText(
         zh
-          ? "第 1 节 — 纵向文档（自动分页、跨页表头重复与实时编辑）"
-          : "Section 1 — Portrait Overview (Auto-Paginated with Repeating Table Headers)",
+          ? "DocEngine 实时示例 — 页脚由第 1 节沿用（linkToPrevious）"
+          : "DocEngine Live Specimen — Footer inherited from Section 1 (linkToPrevious)",
       ),
     ]),
   ]);
-  const headerSec1 = createDocument([
-    createParagraph([
-      createText(
-        zh
-          ? "横向附录 · 工程质量与验证门禁  |  第 "
-          : "Landscape Appendix · Quality Gates  |  Page ",
-      ),
-      createAtom("page_number"),
-      createText(" / "),
-      createAtom("num_pages"),
-      createText(zh ? " 页" : ""),
-    ]),
-  ]);
+  const headerSec1 = makePagedHeader(
+    zh ? "横向附录 · 工程质量与验证门禁  |  第 " : "Landscape Appendix · Quality Gates  |  Page ",
+    zh,
+  );
 
   const layerHeaderRow = createTableRow(
     [
@@ -210,13 +208,17 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
           },
         ),
         createTableCell([createParagraph([createText(modPath)])], { widthPct: 28 }),
-        createTableCell([createParagraph([createText(`${layer}：${desc}`)])], { widthPct: 50 }),
+        createTableCell([createParagraph([createText(`${layer}${zh ? "：" : ": "}${desc}`)])], {
+          widthPct: 50,
+        }),
       ]);
     }
     if (idx === 1) {
       return createTableRow([
         createTableCell([createParagraph([createText(modPath)])], { widthPct: 28 }),
-        createTableCell([createParagraph([createText(`${layer}：${desc}`)])], { widthPct: 50 }),
+        createTableCell([createParagraph([createText(`${layer}${zh ? "：" : ": "}${desc}`)])], {
+          widthPct: 50,
+        }),
       ]);
     }
     return createTableRow([
@@ -349,7 +351,7 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
         createText(
           zh
             ? "本节采用横向纸张（842×595pt）与独立页眉子流，汇总仓库真实可复现的验证命令与门槛。跳过 Playwright、Stryker 或 dv 克隆扫描时，gate.ts 会返回非零 UNVERIFIED 而不会伪造通过。"
-            : "This section uses landscape orientation (842×595pt) with an independent header subflow, listing the exact verification commands and thresholds from this repository. Skipping Playwright, Stryker, or dv clone scan makes gate.ts exit non-zero as UNVERIFIED.",
+            : "Landscape section (842×595pt) with its own header subflow listing exact verification commands. Skipping Playwright, Stryker, or dv exits non-zero as UNVERIFIED.",
         ),
       ]),
       createTable([verifyHeaderRow, ...verifyDataRows]),
@@ -357,7 +359,7 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
         createText(
           zh
             ? "交互导览：切换到「架构透视 → 实时透视」可查看每次击键的 L4 准入与 L5 原子步骤；切换到「双画布协同演练」可乱序投递同步包并演练「仅撤销 Peer A」的选择性撤销；在编辑器中点击右上角「帮助」可随时查阅快捷键与诊断包路径。"
-            : "Interactive tour: open Architecture Lab → Live X-Ray to inspect L4 admission and L5 atomic steps on every keystroke; switch to Dual-Canvas OT Lab to deliver packets out of order and test selective undo for Peer A only; click Help in the top-right anytime for shortcuts and diagnostic bundle paths.",
+            : "Open Architecture Lab → Live X-Ray for L4/L5 steps, Dual-Canvas OT Lab for out-of-order sync and selective undo, or Help for shortcuts.",
         ),
       ]),
     ],
@@ -398,17 +400,10 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
 
 function makeEditorialFloatTemplate(locale: Locale): EditorTemplatePreset {
   const zh = locale === "zh";
-  const header = createDocument([
-    createParagraph([
-      createText(
-        zh ? "DocEngine 排版设计与浮图环绕  ·  第 " : "DocEngine Layout & Float Wrap  ·  Page ",
-      ),
-      createAtom("page_number"),
-      createText(zh ? " / " : " of "),
-      createAtom("num_pages"),
-      createText(zh ? " 页" : ""),
-    ]),
-  ]);
+  const header = makePagedHeader(
+    zh ? "DocEngine 排版设计与浮图环绕  ·  第 " : "DocEngine Layout & Float Wrap  ·  Page ",
+    zh,
+  );
 
   const commentTarget = zh
     ? "正文会自动绕开右侧浮动排斥区域并重新计算断行。"
@@ -775,17 +770,10 @@ function makeStressTemplate(locale: Locale): EditorTemplatePreset {
 function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
   const zh = locale === "zh";
 
-  const header = createDocument([
-    createParagraph([
-      createText(
-        zh ? "DocEngine 全量元素示例  |  第 " : "DocEngine All-Elements Showcase  |  Page ",
-      ),
-      createAtom("page_number"),
-      createText(zh ? " / " : " of "),
-      createAtom("num_pages"),
-      createText(zh ? " 页" : ""),
-    ]),
-  ]);
+  const header = makePagedHeader(
+    zh ? "DocEngine 全量元素示例  |  第 " : "DocEngine All-Elements Showcase  |  Page ",
+    zh,
+  );
   const footer = createDocument([
     createParagraph([
       createText(
@@ -859,7 +847,7 @@ function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
       createAtom("page_number"),
       createText(" / "),
       createAtom("num_pages"),
-      createText("。"),
+      createText(zh ? "。" : "."),
     ]),
     createParagraph([createText(zh ? "对齐与列表" : "Alignment & Lists", ["bold"])], {
       outlineLevel: 2,
@@ -896,8 +884,8 @@ function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
       [
         createText(
           zh
-            ? "右侧的浮动图框可直接选中并拖动；正文会根据排斥矩形自动调整每行宽度，按 Ctrl/⌘+Z 可撤销。"
-            : "Select and drag the floating box on the right; body lines reflow deterministically and undo cleanly with Ctrl/⌘+Z.",
+            ? "右侧的浮动图框可直接选中并拖动；正文会根据排斥矩形自动缩短每行宽度并绕开图框区域。这里保留足够的多行说明文字，确保图框底部完整落在本段排斥范围内，不会与下方的「结构化表格」标题或表头发生重叠。按 Ctrl/⌘+Z 可一步撤销拖动。"
+            : "Select and drag the floating box on the right; body lines shrink around its exclusion band and reflow deterministically. These extra wrap lines keep the float completely inside this paragraph so it clears cleanly above the Structured Table heading and header cells below. Press Ctrl/⌘+Z to undo any drag.",
         ),
       ],
       {
@@ -905,8 +893,8 @@ function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
           {
             id: "all_elements_float_1",
             width: 156,
-            height: 92,
-            offsetY: 8,
+            height: 64,
+            offsetY: 0,
           },
         ],
       },

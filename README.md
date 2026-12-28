@@ -25,7 +25,7 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 | --- | --- | --- |
 | 1 | 在中间白纸区域直接打字：支持中文输入法、鼠标拖选、Shift 扩选、`Ctrl/⌘+A` 全选、`Ctrl/⌘+Z` 撤销。 | Click the white page and type; supports CJK IME, mouse drag selection, Shift extend, `Ctrl/⌘+A`, `Ctrl/⌘+Z`. |
 | 2 | 试试顶部工具栏：加粗 / 标题 1 / 插入表格 / 环绕图框；双击页面顶部或底部空白边缘编辑页眉页脚。每个按钮悬停都有中文解释。 | Try the toolbar: Bold / Heading 1 / Insert Table / Floating Wrap Box; double-click the top or bottom page margin for headers and footers. Hover every button for an explanation. |
-| 3 | 把「模板」切到「167 浮图压力文档（约 88 页）」滚动长文档；再打开一个标签页体验多标签实时协同；点「架构透视」看九层内核实时运行。 | Switch Template to “167-Float Stress Corpus” and scroll; open a second tab for live sync; click “Architecture Lab” to watch the 9-layer engine live. |
+| 3 | 把「模板」切到「88 页 167 浮图性能压测」滚动长文档；再打开一个标签页体验多标签实时协同；点「架构透视」看九层内核实时运行。 | Switch Template to “88-Page 167-Float Benchmark” and scroll; open a second tab for live sync; click “Architecture Lab” to watch the 9-layer engine live. |
 
 ### 界面入口导览 / UI entry guide
 
@@ -45,7 +45,7 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 | `环绕图框` | 在页面正文旁插入可拖拽的浮动图形框，正文自动环绕排版；可拖动并一键撤销 | 选中段落 → 点「环绕图框」→ 在白纸上拖动它 |
 | `插入分节符` / `切换横/竖版` | 把文档分成多个「节」，每节可拥有独立的纸张方向与页眉页脚 | 点「插入分节符」另起一节，再点「切换横/竖版」 |
 | `当前页码 {PAGE}` / `总页数 {NUMPAGES}` | 插入自动更新的页码/总页数字段；整体字段，退格需按两次以防误删 | 进入「编辑页眉」后插入，看每页页眉同步更新 |
-| `隐藏空白页边` | 压缩非末页多余的空白页边距（页眉、页脚也会暂时收起），只影响显示不改正文 | 打开「167 浮图压力文档」后开关对比 |
+| `隐藏空白页边` | 压缩非末页多余的空白页边距（页眉、页脚也会暂时收起），只影响显示不改正文 | 打开「88 页 167 浮图性能压测」后开关对比 |
 | `只读模式` | 整篇文档禁止编辑，适合演示或评审；再点一次恢复 | 开启后在正文打字，会看到只读提示 |
 | `结构保护`（修订守卫） | 拦截分节、表格行增删等结构性改动，正文仍可改 | 开启后点「插入表格」或「删除当前行」看中文拒绝原因 |
 | `添加批注` / `添加书签` | 给选中文字加批注或书签；右上角「批注」显示计数，面板可点击跳回原文 | 选中文字 → 添加批注 → 在右侧面板点卡片跳回 |
@@ -65,7 +65,7 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 
 ### 操作指引（逐步点击路径）/ Walkthrough
 
-1. 中文：冷启动 → 状态栏可见新手提示（可点 `知道了` 关闭）→ 悬停任意工具栏按钮可看到浮层提示 → 点右上角 `帮助` 查看能力对照表 → 按 `Esc` 或 `关闭` 收起。
+1. 中文：冷启动 → 状态栏可见新手提示（可点 `知道了` 关闭）→ 悬停任意工具栏按钮可看到浮层提示 → 点右上角 `帮助` 查看快捷键与验证命令 → 按 `Esc` 或 `关闭` 收起。
 2. 英文：点击右上角 `EN` → 顶部栏、工具栏分组/按钮、悬停提示、`帮助` 弹层、`架构透视` 面板全部切换为英文（`document.documentElement.lang = "en"`，并写入 `localStorage`）→ 点击 `中文` 切回中文。
 3. 架构透视：点顶部 `架构透视` → 右侧展示「实时透视检查器 / 分页复用热力图（===）/ 事务窄腰检查器（L4 → L5）/ 历史快照回溯（只读）」，顶部子视图切到「双画布协同演练」查看「在途同步包队列 / 重排记录（OT）」。
 

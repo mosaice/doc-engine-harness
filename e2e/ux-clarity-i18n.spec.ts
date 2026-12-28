@@ -1072,4 +1072,79 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     await expect(list).toContainText("Sample comment");
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
   });
+
+  test("Op 7.1 regressions: inline bar closes, read-only persists on locale switch, scroll resets, template select persists on reload, and page counts match @deep", async ({
+    page,
+    harness,
+  }) => {
+    await page.goto("/");
+    await harness.waitForHarnessReady();
+
+    // 5a) EN report renders exactly 3 pages (no orphan Page 4)
+    const enReportSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, enReportSeq);
+    const enReportPages = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getPageCount() ?? 0,
+    );
+    expect(enReportPages).toBe(3);
+
+    // 3) Scroll down to Page 3 of report -> switch locale/template -> editor-stage.scrollTop === 0
+    await harness.scrollToPage(page, 2);
+    const scrolledTop = await page.evaluate(
+      (stageId) => document.querySelector(`[data-testid="${stageId}"]`)?.scrollTop ?? 0,
+      TEST_IDS.editorStage,
+    );
+    expect(scrolledTop).toBeGreaterThan(200);
+    const zhReportSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangZh).click();
+    await harness.waitForRenderBump(page, zhReportSeq);
+    const resetTop = await page.evaluate(
+      (stageId) => document.querySelector(`[data-testid="${stageId}"]`)?.scrollTop ?? -1,
+      TEST_IDS.editorStage,
+    );
+    expect(resetTop).toBe(0);
+
+    // 1) Open inline annotation bar -> switch locale EN -> bar closes cleanly
+    await harness.probeClickAndVerify(page, "body", 2);
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.press(`${mod}+a`);
+    await harness.waitForIdle();
+    await page.getByTestId(toolbarBtnTestId("add_comment")).click();
+    await expect(page.getByTestId(TEST_IDS.inlineAnnotationBar)).toBeVisible();
+    const closeBarSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, closeBarSeq);
+    await expect(page.getByTestId(TEST_IDS.inlineAnnotationBar)).toHaveCount(0);
+
+    // 2) Read-Only mode ON -> switch locale ZH -> Read-Only stays ON, UI switches without unlocking
+    const roBtn = page.getByTestId(toolbarBtnTestId("read_only"));
+    await roBtn.click();
+    await expect(roBtn).toHaveAttribute("aria-pressed", "true");
+    const roLangSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangZh).click();
+    await harness.waitForRenderBump(page, roLangSeq);
+    await expect(roBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId(TEST_IDS.btnHelpGuide)).toHaveText("帮助");
+    await roBtn.click();
+    await expect(roBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 5b) all_elements renders 1 page in both ZH and EN
+    const allZhSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.templateSelect).selectOption("all_elements");
+    await harness.waitForRenderBump(page, allZhSeq);
+    expect(await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getPageCount() ?? 0)).toBe(1);
+
+    const allEnSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, allEnSeq);
+    expect(await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getPageCount() ?? 0)).toBe(1);
+
+    // 4) Reload page after selecting all_elements -> <select> restores "all_elements"
+    await page.reload();
+    await harness.waitForHarnessReady();
+    await expect(page.getByTestId(TEST_IDS.templateSelect)).toHaveValue("all_elements");
+
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
 });
