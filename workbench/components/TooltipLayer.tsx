@@ -64,6 +64,7 @@ export function TooltipLayer() {
 
     const showNow = (el: HTMLElement, text: string): void => {
       clearTimer();
+      if (!el.isConnected) return;
       if (activeEl !== el) {
         restoreNativeTitle();
         activeEl = el;
@@ -95,6 +96,7 @@ export function TooltipLayer() {
         showTimer = setTimeout(() => {
           showTimer = null;
           pendingEl = null;
+          if (!el.isConnected) return;
           showNow(el, text);
         }, TIP_DELAY_MS);
       }
@@ -124,6 +126,7 @@ export function TooltipLayer() {
     document.addEventListener("scroll", hide, true);
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
+    window.addEventListener("blur", hide);
 
     return () => {
       clearTimer();
@@ -135,6 +138,7 @@ export function TooltipLayer() {
       document.removeEventListener("scroll", hide, true);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
+      window.removeEventListener("blur", hide);
     };
   }, []);
 

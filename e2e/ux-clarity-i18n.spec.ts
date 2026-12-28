@@ -890,4 +890,76 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
       await context.close();
     }
   });
+
+  test("document flag toggles, time-travel return-to-live edits, and subflow annotation guards @deep", async ({
+    page,
+    harness,
+  }) => {
+    await page.goto("/");
+    await harness.waitForHarnessReady();
+
+    // 1a) revision_guard ON -> type "A" -> 0 pageerrors, text lands, renderSeq advances
+    const revBtn = page.getByTestId(toolbarBtnTestId("revision_guard"));
+    await revBtn.click();
+    await expect(revBtn).toHaveAttribute("aria-pressed", "true");
+    const seqBeforeA = await harness.getRenderSeq();
+    await harness.probeClickAndVerify(page, "body", 2, { typeChar: "A" });
+    await harness.waitForRenderBump(page, seqBeforeA);
+    const textAfterA = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(textAfterA).toContain("A");
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+    await revBtn.click();
+    await expect(revBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 1b) read_only ON -> OFF -> type "B" -> 0 pageerrors, text lands, renderSeq advances
+    const roBtn = page.getByTestId(toolbarBtnTestId("read_only"));
+    await roBtn.click();
+    await expect(roBtn).toHaveAttribute("aria-pressed", "true");
+    await roBtn.click();
+    await expect(roBtn).toHaveAttribute("aria-pressed", "false");
+    const seqBeforeB = await harness.getRenderSeq();
+    await harness.probeClickAndVerify(page, "body", 2, { typeChar: "B" });
+    await harness.waitForRenderBump(page, seqBeforeB);
+    const textAfterB = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(textAfterB).toContain("B");
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+
+    // 1c) Scrub Time-Travel back 1 step -> Return to Live -> type "C" -> 0 pageerrors, text lands
+    await page.getByTestId(TEST_IDS.modeSwitchArchLab).click();
+    await page.getByTestId(TEST_IDS.archViewXray).click();
+    await expect(page.getByTestId(TEST_IDS.timeTravelPrev)).toBeVisible();
+    await page.getByTestId(TEST_IDS.timeTravelPrev).click();
+    await expect(page.getByTestId(TEST_IDS.timeTravelReturnLive)).toBeVisible();
+    await page.getByTestId(TEST_IDS.timeTravelReturnLive).click();
+    await expect(page.getByTestId(TEST_IDS.timeTravelReadOnlyBanner)).toHaveCount(0);
+    const seqBeforeC = await harness.getRenderSeq();
+    await harness.probeClickAndVerify(page, "body", 2, { typeChar: "C" });
+    await harness.waitForRenderBump(page, seqBeforeC);
+    const textAfterC = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(textAfterC).toContain("C");
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+
+    // 3) Header subflow with expanded selection disables add_comment and add_bookmark
+    await page.getByTestId(toolbarBtnTestId("edit_header")).click();
+    await expect(page.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.press(`${mod}+a`);
+    await harness.waitForIdle();
+    const addCommentBtn = page.getByTestId(toolbarBtnTestId("add_comment"));
+    const addBookmarkBtn = page.getByTestId(toolbarBtnTestId("add_bookmark"));
+    await expect(addCommentBtn).toHaveAttribute("aria-disabled", "true");
+    await expect(addBookmarkBtn).toHaveAttribute("aria-disabled", "true");
+    const commentTip = (await addCommentBtn.getAttribute("title")) ?? "";
+    const bookmarkTip = (await addBookmarkBtn.getAttribute("title")) ?? "";
+    expect(commentTip).toContain("页眉");
+    expect(bookmarkTip).toContain("页眉");
+    await page.getByTestId(TEST_IDS.btnExitSubflow).click();
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
 });

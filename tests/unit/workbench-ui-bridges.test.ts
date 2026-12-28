@@ -106,6 +106,12 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
       subflowManager.loadHostState(bundle.doc, bundle.subflows);
       notify();
     },
+    setDocumentFlags: (flags) => {
+      const next = engine.setDocumentFlags(flags);
+      subflowManager.setHostDocument(next.doc);
+      notify();
+      return next;
+    },
     setSelection: (candidate) => {
       engine.setSelection(candidate);
       notify();

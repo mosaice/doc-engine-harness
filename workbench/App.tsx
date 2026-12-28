@@ -345,6 +345,11 @@ export function App() {
 
   const handleConfirmInlineAnnotation = useCallback(() => {
     if (!editor || !inlineAnnotationKind) return;
+    if (editor.getSubflowManager().getActiveSession()) {
+      setInlineAnnotationKind(null);
+      setInlineAnnotationText("");
+      return;
+    }
     const trimmed = inlineAnnotationText.trim();
     if (trimmed.length > 0) {
       const res = editor.dispatch("add_annotation", {
@@ -401,6 +406,13 @@ export function App() {
   const engineState = editor?.getEngine().getState();
   const annotations = engineState?.annotations ?? [];
   const activeSubflow = editor?.getSubflowManager().getActiveSession() ?? null;
+  const inSubflow = activeSubflow !== null;
+  useEffect(() => {
+    if (inSubflow) {
+      setInlineAnnotationKind(null);
+      setInlineAnnotationText("");
+    }
+  }, [inSubflow]);
   const commandSnapshot = activeSubflow
     ? (editor?.getSubflowManager().evaluateSubflowCommandStates() ?? null)
     : (editor?.getEngine().getCommandStates() ?? null);
@@ -540,6 +552,7 @@ export function App() {
               editor.render();
             },
             onOpenAnnotationBar: (kind) => {
+              if (editor.getSubflowManager().getActiveSession()) return;
               setInlineAnnotationKind(kind);
               setInlineAnnotationText("");
             },

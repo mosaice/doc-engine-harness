@@ -183,6 +183,10 @@ export interface MountedDocumentEditor {
   undo(): boolean;
   redo(): boolean;
   loadDocument(bundle: CanonicalDocBundle, syncedCollabVersion?: number): void;
+  setDocumentFlags(flags: {
+    readonly readOnly?: boolean;
+    readonly trackRevisions?: boolean;
+  }): EngineStateSnapshot;
   setSelection(candidate: SelectionCandidate): void;
   setDebugOverlays(overlays: Partial<DebugOverlayOptions>): void;
   getDebugOverlays(): DebugOverlayOptions;
@@ -2900,6 +2904,53 @@ export function mountEditor(
       render();
       notifySubscribers();
       options.onChange?.();
+    },
+    setDocumentFlags: (flags: {
+      readonly readOnly?: boolean;
+      readonly trackRevisions?: boolean;
+    }): EngineStateSnapshot => {
+      const nextState = engine.setDocumentFlags(flags);
+      subflowManager.setHostDocument(nextState.doc);
+      const patchDocAttrs = (doc: DocumentNode): DocumentNode => ({
+        ...doc,
+        attrs: {
+          ...doc.attrs,
+          ...(flags.readOnly !== undefined ? { readOnly: flags.readOnly } : {}),
+          ...(flags.trackRevisions !== undefined ? { trackRevisions: flags.trackRevisions } : {}),
+        },
+      });
+      timeTravelLog = {
+        ...timeTravelLog,
+        baseline: {
+          ...timeTravelLog.baseline,
+          doc: patchDocAttrs(timeTravelLog.baseline.doc),
+        },
+        cursorState: {
+          ...timeTravelLog.cursorState,
+          doc: isTimeTravelScrubbing ? patchDocAttrs(timeTravelLog.cursorState.doc) : nextState.doc,
+        },
+      };
+      if (!isTimeTravelScrubbing) {
+        liveSnapshot = {
+          state: nextState,
+          history: engine.getHistory(),
+          collab: engine.getCollabState(),
+          hasReceivedRemoteEdits: engine.getHasReceivedRemoteEdits(),
+        };
+      } else {
+        liveSnapshot = {
+          ...liveSnapshot,
+          state: {
+            ...liveSnapshot.state,
+            revision: nextState.revision,
+            doc: patchDocAttrs(liveSnapshot.state.doc),
+          },
+        };
+      }
+      render();
+      notifySubscribers();
+      options.onChange?.();
+      return nextState;
     },
     setSelection: (candidate: SelectionCandidate) => {
       pointerController.resetGoalColumnX();

@@ -568,6 +568,17 @@ export function resolveToolbarButtonState(
 
   const activeSubflow = ctx.editor.getSubflowManager().getActiveSession();
   if (activeSubflow) {
+    if (item.kind === "add_comment" || item.kind === "add_bookmark") {
+      return {
+        active: false,
+        disabled: true,
+        title: formatCopy(toolbarCopy.titleUnavailable, {
+          label,
+          reason: toolbarCopy.annotationInSubflowReason,
+        }),
+        label,
+      };
+    }
     const subflowDenial =
       item.commandId === "insert_section_break"
         ? "SECTION_BREAK_IN_SUBFLOW_FORBIDDEN"
@@ -664,16 +675,12 @@ export function executeToolbarAction(
       return;
     case "revision_guard": {
       const cur = Boolean(editor.getEngine().getState().doc.attrs.trackRevisions);
-      editor.getEngine().setDocumentFlags({ trackRevisions: !cur });
-      editor.getSubflowManager().setHostDocument(editor.getEngine().getState().doc);
-      editor.render();
+      editor.setDocumentFlags({ trackRevisions: !cur });
       return;
     }
     case "read_only": {
       const cur = Boolean(editor.getEngine().getState().doc.attrs.readOnly);
-      editor.getEngine().setDocumentFlags({ readOnly: !cur });
-      editor.getSubflowManager().setHostDocument(editor.getEngine().getState().doc);
-      editor.render();
+      editor.setDocumentFlags({ readOnly: !cur });
       return;
     }
     case "add_comment":

@@ -63,6 +63,7 @@ const ZH = {
     titleUnavailable: "{label}：暂不可用 —— {reason}",
     titleTimeTravel:
       "{label}：当前处于「历史快照回溯」只读预览，暂时无法编辑；请点右上角「回到实时」后再操作",
+    annotationInSubflowReason: "页眉或页脚中暂不支持添加批注或书签，请先退出回到正文后再操作",
     openLabLabel: "架构透视",
     openLabTip:
       "跳到架构透视：查看九层内核实时运行、分页复用热力图、历史回溯与双画布协同演练（验收演示入口）",
@@ -465,6 +466,8 @@ const EN: UiCopy = {
     titleUnavailable: "{label} — Unavailable: {reason}",
     titleTimeTravel:
       "{label} — Unavailable during Time-Travel Read-Only Preview. Click “Return to Live” to edit again",
+    annotationInSubflowReason:
+      "Comments and bookmarks are unavailable inside headers or footers; return to the body text first",
     openLabLabel: "Architecture Lab",
     openLabTip:
       "Jump to Architecture Lab: watch the 9-layer engine live, page reuse heatmap, time travel and dual-canvas OT rehearsal (acceptance demo entry)",

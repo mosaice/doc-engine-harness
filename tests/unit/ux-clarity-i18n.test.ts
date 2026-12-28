@@ -574,4 +574,34 @@ describe("subflow forbidden commands and collapsed add_comment guard", () => {
     expect(expanded.disabled).toBe(false);
     expect(expanded.denialCode).toBeUndefined();
   });
+
+  it("disables add_comment and add_bookmark inside an active subflow even with expanded selection", () => {
+    const doc = createDocument([createParagraph([createText("Header title")])]);
+    const editor = {
+      getFormatPainterMode: () => "inactive",
+      getActiveZone: () => "header",
+      getSubflowManager: () => ({
+        getActiveSession: () => ({
+          kind: "header",
+          state: { doc, selection: { head: 1, anchor: 8, kind: "text" } },
+        }),
+      }),
+      getEngine: () => ({
+        getState: () => ({ doc, selection: { head: 1, anchor: 8, kind: "text" } }),
+        getLayout: () => ({ pages: [{}] }),
+      }),
+    } as unknown as MountedDocumentEditor;
+    const ctx = makeActionContext(editor, { locale: "zh" });
+    const snapshot = makeSnapshot();
+
+    const commentZh = resolveToolbarButtonState(itemByKey("add_comment"), snapshot, ctx, "zh");
+    expect(commentZh.disabled).toBe(true);
+    expect(commentZh.active).toBe(false);
+    expect(commentZh.title).toContain("页眉");
+
+    const bookmarkEn = resolveToolbarButtonState(itemByKey("add_bookmark"), snapshot, ctx, "en");
+    expect(bookmarkEn.disabled).toBe(true);
+    expect(bookmarkEn.active).toBe(false);
+    expect(bookmarkEn.title.toLowerCase()).toContain("header");
+  });
 });

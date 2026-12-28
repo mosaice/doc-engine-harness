@@ -64,8 +64,16 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
     const elB = mountBRef.current;
     if (!elA || !elB) return;
 
-    const peerA = mountEditor(elA, { clientId: "peer_A", locale: localeRef.current });
-    const peerB = mountEditor(elB, { clientId: "peer_B", locale: localeRef.current });
+    const peerA = mountEditor(elA, {
+      clientId: "peer_A",
+      locale: localeRef.current,
+      isSecondaryPeer: true,
+    });
+    const peerB = mountEditor(elB, {
+      clientId: "peer_B",
+      locale: localeRef.current,
+      isSecondaryPeer: true,
+    });
     peersRef.current = { peerA, peerB };
     bridge.attachEditors(peerA, peerB);
     bridge.loadConflictPreset("concurrent_format_and_insert");
