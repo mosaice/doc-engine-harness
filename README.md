@@ -12,7 +12,7 @@ Built on a **9-layer runtime pipeline × compile-time acyclic hourglass DAG** wi
 
 Run `pnpm dev` to launch the full paged document editor directly in your browser:
 
-- **Virtualized Multi-Page HiDPI Canvas Pool**: Renders 100+ page documents using a bounded pool of HiDPI (`dpr=2`) `<canvas>` elements (`<= 10` mounted canvases in DOM, each within hardware texture limits) instead of allocating one canvas per page or a single giant backing buffer.
+- **Virtualized Multi-Page HiDPI Canvas Pool**: Renders long multi-page documents (the `stress_167_floats` corpus paginates to **88 pages** under the real-browser proportional `CanvasTextMeasurer`, and **109 pages** under the deterministic Node benchmark measurer) using a bounded pool of HiDPI (`dpr=2`) `<canvas>` elements (`<= 10` mounted canvases in DOM, clamped to `3..10`, each within hardware texture limits) instead of allocating one canvas per page or a single giant backing buffer.
 - **2D Cross-Page Tables with `rowSpan`/`colSpan` & Repeated Headers**: Pure-function `BreakToken` pagination splits multi-page tables across page boundaries while projecting read-only repeating header slices onto continuation pages.
 - **Multi-Section Portrait / Landscape Layouts**: Section boundaries (`preserve-left` paragraph split) carry independent page dimensions, orientation, and margins; empty section-boundary carriers collapse out of line height and list numbering.
 - **Isolated Header / Footer Subflows**: Double-click any page's top or bottom margin band to enter an isolated header/footer editing session with `linkToPrevious` inheritance and live `{PAGE}` / `{NUMPAGES}` convergence.
@@ -28,7 +28,7 @@ Switch the top-bar toggle to **Architecture Lab** to inspect the engine internal
 
 1. **Docked X-Ray Inspector (`arch-view-xray`)**:
    - **L4 / L5 Narrow-Waist Inspector**: Inspect every sealed transaction's `L4` admission & 3-stage `sealTransaction` summary alongside its algebraic `L5` steps (`ReplaceStep`, `AttrStep`, `MarkStep`, `AnnotationStep`).
-   - **109-Page `PageBox ===` Early-Exit Convergence Heatmap**: Load the `stress_167_floats` corpus and type on Page 1 to watch Page 1 reflow while suffix pages short-circuit with `===` reference reuse; click any heatmap cell to jump straight to that page.
+   - **`PageBox ===` Early-Exit Convergence Heatmap**: Load the `stress_167_floats` corpus (88 pages real-browser proportional measurement / 109 pages under the Node deterministic benchmark) and type on Page 1 to watch Page 1 reflow while suffix pages short-circuit with `===` reference reuse; click any heatmap cell to jump straight to that page.
    - **Canvas Layout Overlays**: Toggle 5 live geometric overlays (`showPageReuseBadges`, `showLineBoxes`, `showFloatObstacles`, `showDynamicAtoms`, `showSubflowRegions`) directly on the paged canvas.
    - **Read-Only L6 Step Time-Travel**: Scrub backward and forward through the inverse-step delta log with zero full-tree cloning; edits are blocked while scrubbing and resume seamlessly when returning to live.
 2. **Side-by-Side Dual-Canvas OT Flight-Queue Lab (`arch-view-dual-ot`)**:
@@ -190,13 +190,21 @@ pnpm dev
 ### Anti-Fake-Green Playwright 3-Way Invariants
 
 End-to-end tests in `e2e/` never mock the canvas or rely on arbitrary sleeps (`waitForTimeout` is statically banned by `scripts/check-no-lore.ts`). Instead, they enforce:
-1. **Virtualization & Pixel Sanity**: Bounded mounted `<canvas>` count (`<= 10`), hardware-safe canvas height (`<= 16384` at `dpr=2`), and real 2D pixel luminance checks (dark text ink inside non-empty `LineBox` regions + clean paper background in margin regions).
+1. **Virtualization & Composited Pixel Sanity**: Bounded mounted `<canvas>` count (`<= 10`), hardware-safe canvas height (`<= 16384` at `dpr=2`), exact real-browser page count for `stress_167_floats` (`88`), DOM stacking/occlusion checks (`document.elementsFromPoint` over page centers must hit the visible `<canvas>`, never an opaque `page-frame-*` backdrop), and **composited screenshot** verification: Playwright captures a real `page.screenshot({ clip })` PNG of the page region, decodes it in Node (`node:zlib`, `e2e/png-probe.ts`) and asserts real dark text-ink pixels exist in the composited output (a blank white page fails).
 2. **3-Way Triangle Invariant**: Query layout caret screen coordinates (`getCaretScreenRect`) → dispatch physical `page.mouse.click` → verify hidden `<textarea>` retains focus, `CanonicalSelection` lands at the exact token position, and physical `page.keyboard.type` mutates the document at that exact position.
 3. **Closed-Loop Agent Self-Repair Diagnostics**: On any Playwright test failure, `e2e/fixtures.ts` and `e2e/harness-diagnostic-reporter.ts` automatically capture:
    - `test-results/agent-diagnostics/<test-slug>/failure-tab-0.png` (and `failure-tab-N.png` for multi-tab tests), and
    - `test-results/agent-diagnostics/<test-slug>/report.json` — strictly bounded to **`<= 30 KB`** (`30,720` bytes) with `viewportAndMode`, `mountedCanvases`, `coordinateProbe`, `visibleLayoutSlice` (max 5 visible pages), `recentTransactions` (last 8), `collabStatus`, and `consoleAndPageErrors`.
 
-An AI agent reads `report.json` + `failure-tab-0.png` directly to diagnose coordinate mismatches, focus drops, blank-canvas regressions, or OT divergence without drowning its context window in megabyte DOM dumps.
+An AI agent reads `report.json` + `failure-tab-0.png` directly to diagnose coordinate mismatches, focus drops, blank-canvas regressions, or OT divergence without drowning its context window in megabyte DOM dumps. The `<= 30 KB` bound is measured on the **actual on-disk pretty-printed file**, not a compact preview.
+
+### Mutation Testing Scope (Stryker)
+
+`stryker.config.json` intentionally mutates a bounded set of 6 kernel files (`src/l5-step/step-map.ts`, `src/l4-arbitration/admission.ts`, `src/l4-arbitration/seal.ts`, `src/l4-arbitration/marker-settlement.ts`, `src/l2-selection/encoding.ts`, `src/l1-input/format-painter.ts`) — the narrow algebraic waist and admission/seal core — with thresholds `high 85 / low 80 / break 80`. Host/workbench/adapters are excluded from mutation to keep `gate:deep` wall-clock bounded; they are covered by unit, property/DST and real-browser Playwright suites instead. Extend the `mutate` array only if the deep gate timing budget is re-validated.
+
+### Gate Honesty
+
+`scripts/gate.ts` never reports `GATE PASSED` while anything is unverified: skipped Playwright (`SKIP_E2E=1`), skipped Stryker (`SKIP_STRYKER=1`), or a missing optional `dv`/`scip-typescript` binary make the gate print the unverified list and exit non-zero.
 
 ---
 

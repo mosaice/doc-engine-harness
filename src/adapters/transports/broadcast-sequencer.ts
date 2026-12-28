@@ -155,6 +155,101 @@ interface WireSlicePayload {
   readonly openEnd: unknown;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * Structural validator for a structured-cloned document node coming off `BroadcastChannel`.
+ * Containers carry `attrs` + recursive `children`; inline nodes carry `marks` plus either
+ * `text` (text node) or `attrs` (inline atom). Rejects prototypes/class instances and malformed
+ * payloads instead of trusting a blind cast at the transport boundary.
+ */
+function isDocNodeShape(value: unknown, depth = 0): value is AnyDocNode {
+  if (!isRecord(value) || depth > 64) return false;
+  if (typeof value.kind !== "string" || typeof value.id !== "string") return false;
+  if ("children" in value) {
+    if (!isRecord(value.attrs) || !Array.isArray(value.children)) return false;
+    return value.children.every((child) => isDocNodeShape(child, depth + 1));
+  }
+  if (!Array.isArray(value.marks)) return false;
+  if (value.marks.some((mark) => typeof mark !== "string")) return false;
+  if (typeof value.text === "string") return true;
+  return isRecord(value.attrs);
+}
+
+function isWireStepEnvelopeShape(value: unknown): value is WireStepEnvelope {
+  if (!isRecord(value)) return false;
+  if (!isFiniteNumber(value.version) || typeof value.clientId !== "string") return false;
+  return isRecord(value.step) && typeof value.step.kind === "string";
+}
+
+function isWireEnvelopeArray(value: unknown): value is readonly WireStepEnvelope[] {
+  return Array.isArray(value) && value.every(isWireStepEnvelopeShape);
+}
+
+function isStepArray(value: unknown): value is readonly Step[] {
+  return Array.isArray(value) && value.every((s) => isRecord(s) && typeof s.kind === "string");
+}
+
+/**
+ * Runtime discriminator check for messages received from a structured-clone bus.
+ * Rejects anything that is not a well-formed `BroadcastWireMessage` variant.
+ */
+export function isBroadcastWireMessage(value: unknown): value is BroadcastWireMessage {
+  if (!isRecord(value) || typeof value.kind !== "string" || !isFiniteNumber(value.term)) {
+    return false;
+  }
+  switch (value.kind) {
+    case "LEADER_CLAIM":
+      return typeof value.leaderId === "string" && isFiniteNumber(value.knownVersion);
+    case "PEER_STATE":
+      return (
+        typeof value.peerId === "string" &&
+        isFiniteNumber(value.committedVersion) &&
+        typeof value.canonicalJson === "string"
+      );
+    case "LEADER_READY":
+      return typeof value.leaderId === "string" && isFiniteNumber(value.committedVersion);
+    case "PROPOSE":
+      return (
+        typeof value.clientId === "string" &&
+        typeof value.reqId === "string" &&
+        isFiniteNumber(value.baseVersion) &&
+        isStepArray(value.steps)
+      );
+    case "COMMIT":
+      return isWireEnvelopeArray(value.envelopes);
+    case "JOIN_REQ":
+      return typeof value.clientId === "string";
+    case "SNAPSHOT":
+      return (
+        typeof value.leaderId === "string" &&
+        typeof value.targetClientId === "string" &&
+        isFiniteNumber(value.committedVersion) &&
+        typeof value.canonicalJson === "string"
+      );
+    case "GAP_REQ":
+      return typeof value.clientId === "string" && isFiniteNumber(value.fromVersion);
+    case "SUBFLOW_PROPOSE":
+      return (
+        typeof value.clientId === "string" &&
+        typeof value.reqId === "string" &&
+        typeof value.zoneId === "string" &&
+        isFiniteNumber(value.baseVersion) &&
+        isStepArray(value.steps)
+      );
+    case "SUBFLOW_COMMIT":
+      return typeof value.zoneId === "string" && isWireEnvelopeArray(value.envelopes);
+    default:
+      return false;
+  }
+}
+
 function readWireSlicePayload(value: object): WireSlicePayload | null {
   if (!("content" in value) || !("openStart" in value) || !("openEnd" in value)) return null;
   return {
@@ -165,7 +260,7 @@ function readWireSlicePayload(value: object): WireSlicePayload | null {
 }
 
 function reviveWireSlice(raw: unknown): Slice | null {
-  if (typeof raw !== "object" || raw === null) return null;
+  if (!isRecord(raw)) return null;
   const payload = readWireSlicePayload(raw);
   if (!payload) return null;
   if (!Array.isArray(payload.content)) return null;
@@ -173,8 +268,8 @@ function reviveWireSlice(raw: unknown): Slice | null {
   if (!Number.isInteger(payload.openStart) || !Number.isInteger(payload.openEnd)) return null;
   const content: AnyDocNode[] = [];
   for (const item of payload.content) {
-    if (typeof item !== "object" || item === null) return null;
-    content.push(item as AnyDocNode);
+    if (!isDocNodeShape(item)) return null;
+    content.push(item);
   }
   return new Slice(content, payload.openStart, payload.openEnd);
 }

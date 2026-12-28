@@ -18,7 +18,7 @@ import { DETERMINISTIC_TEXT_MEASURER } from "../../src/l8-layout/index.ts";
 import { DualCanvasOtLabBridge } from "../../workbench/ot-lab-bridge.ts";
 import { buildTemplatePreset, TEMPLATE_PRESETS } from "../../workbench/templates.ts";
 import {
-  LocalTimeTravelFallback,
+  resolveActiveTimeTravel,
   resolveLatestPipelineTrace,
 } from "../../workbench/time-travel-bridge.ts";
 import {
@@ -43,6 +43,16 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
   const subflowManager = new HeaderFooterSubflowSessionManager(initialDoc, { sections: [{}] });
   let fpMode: FormatPainterMode = "inactive";
   let overlays: DebugOverlayOptions = { ...DEFAULT_DEBUG_OVERLAY_OPTIONS };
+  const timeTravelStub = {
+    getFrames: () => [],
+    getCurrentFrameIndex: () => 0,
+    isScrubbingReadOnly: () => false,
+    getBufferedRemotePacketCount: () => 0,
+    scrubTo: () => {},
+    stepPrev: () => {},
+    stepNext: () => {},
+    returnToLive: () => {},
+  };
   const listeners = new Set<() => void>();
   const notify = (): void => {
     for (const l of listeners) l();
@@ -106,16 +116,7 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
     },
     getDebugOverlays: () => overlays,
     getPipelineTrace: () => [],
-    getTimeTravel: () => ({
-      getFrames: () => [],
-      getCurrentFrameIndex: () => 0,
-      isScrubbingReadOnly: () => false,
-      getBufferedRemotePacketCount: () => 0,
-      scrubTo: () => {},
-      stepPrev: () => {},
-      stepNext: () => {},
-      returnToLive: () => {},
-    }),
+    getTimeTravel: () => timeTravelStub,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -253,33 +254,16 @@ describe("Workbench UI Bridges & Data-Driven Modules", () => {
     ).toBe("Painter (Locked)");
   });
 
-  it("LocalTimeTravelFallback scrubs to historical frames and restores live state cleanly", () => {
+  it("resolveActiveTimeTravel delegates to the host time-travel controller and trace resolves from live layout", () => {
     const editor = createHeadlessMountedEditor("tt_test");
-    let ticks = 0;
-    const tt = new LocalTimeTravelFallback(editor, () => {
-      ticks += 1;
-    });
+    const hostTt = editor.getTimeTravel();
+    expect(resolveActiveTimeTravel(editor)).toBe(hostTt);
 
-    const baseline = extractPlainText(editor.getEngine().getState().doc);
     editor.setSelection({ kind: "text", anchor: 1, head: 1 });
     editor.dispatch("insert_text", { text: "Hello " });
-    const afterEdit = extractPlainText(editor.getEngine().getState().doc);
-    expect(afterEdit).toContain("Hello ");
-
-    expect(tt.getFrames()).toHaveLength(2);
-    expect(tt.isScrubbingReadOnly()).toBe(false);
-
-    tt.stepPrev();
-    expect(tt.isScrubbingReadOnly()).toBe(true);
-    expect(extractPlainText(editor.getEngine().getState().doc)).toBe(baseline);
-
-    tt.returnToLive();
-    expect(tt.isScrubbingReadOnly()).toBe(false);
-    expect(extractPlainText(editor.getEngine().getState().doc)).toBe(afterEdit);
-    expect(ticks).toBeGreaterThan(0);
+    expect(extractPlainText(editor.getEngine().getState().doc)).toContain("Hello ");
 
     const trace = resolveLatestPipelineTrace(editor);
     expect(trace.pageTraces.length).toBeGreaterThanOrEqual(1);
-    tt.dispose();
   });
 });

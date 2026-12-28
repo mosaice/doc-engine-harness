@@ -156,6 +156,17 @@ function runPlaywrightGate(tier: "full" | "deep", unverified: string[]): void {
   }
 }
 
+/**
+ * Unverified checks (skipped Playwright, missing optional binaries, skipped Stryker) are NOT passes.
+ * The gate must fail loudly instead of printing GATE PASSED with exit code 0.
+ */
+function failIfUnverifiedOrExit(unverified: readonly string[], tier: Tier): void {
+  if (unverified.length === 0) return;
+  console.error(`\nGATE FAILED (tier=${tier}): ${unverified.length} check(s) were not verified:`);
+  for (const u of unverified) console.error(`  - ${u}`);
+  process.exit(1);
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const forceIdx = args.indexOf("--force");
@@ -183,6 +194,7 @@ function main(): void {
     "workbench",
     "host",
     "spec",
+    "e2e",
   ]);
   runStep("typecheck", "pnpm", ["exec", "tsc", "--noEmit"]);
   runStep("depcruise-dag", "pnpm", [
@@ -216,6 +228,7 @@ function main(): void {
 
   if (tier === "full") {
     runPlaywrightGate("full", unverified);
+    failIfUnverifiedOrExit(unverified, "full");
     console.log("\nGATE PASSED (tier=full)");
     return;
   }
@@ -241,6 +254,8 @@ function main(): void {
   } else {
     console.log("  All checks verified and passed.");
   }
+  failIfUnverifiedOrExit(unverified, "deep");
+  console.log("\nGATE PASSED (tier=deep)");
 }
 
 main();

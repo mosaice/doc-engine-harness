@@ -9,6 +9,7 @@ import { CanonicalJsonCodec } from "../src/adapters/codecs/index.ts";
 import {
   BroadcastSequencerCore,
   type BroadcastWireMessage,
+  isBroadcastWireMessage,
   type BroadcastMessageBus as SequencerBus,
   type LeaderLeaseProvider as SequencerLease,
 } from "../src/adapters/transports/index.ts";
@@ -104,7 +105,10 @@ function createSequencerBusAdapter(channelName: string): {
       },
       subscribe(listener: (msg: BroadcastWireMessage) => void): () => void {
         return raw.subscribe((incoming) => {
-          listener(incoming as BroadcastWireMessage);
+          // Structured-clone boundary: never trust the wire payload shape blindly.
+          if (isBroadcastWireMessage(incoming)) {
+            listener(incoming);
+          }
         });
       },
     },
@@ -316,9 +320,13 @@ export class LiveSyncController {
     this.unsubCommit = this.sequencer.onCommit((envelopes) => {
       const containsOwnAck = envelopes.some((e) => e.clientId === this.clientId);
       if (envelopes.length > 0) {
-        engine.receiveRemoteCollabSteps(envelopes);
-        editor.getSubflowManager().setHostDocument(engine.getState().doc);
-        editor.render();
+        // Route remote OT through the host queue: applied immediately when live, but buffered
+        // while read-only time-travel scrubbing so historical preview is never mutated and the
+        // remote steps replay on Return-to-Live (no divergence / data loss).
+        editor.enqueueRemoteSyncPacket(() => {
+          engine.receiveRemoteCollabSteps(envelopes);
+          editor.getSubflowManager().setHostDocument(engine.getState().doc);
+        });
       }
       if (containsOwnAck) {
         this.batchInFlight = false;
@@ -343,34 +351,37 @@ export class LiveSyncController {
           this.emit();
           return;
         }
-        const prevCatalog = subflowMgr.getCatalog();
-        const nextSections = prevCatalog.sections.slice();
-        while (nextSections.length <= sectionIndex) {
-          nextSections.push({});
-        }
-        const target = nextSections[sectionIndex] ?? {};
-        nextSections[sectionIndex] = {
-          ...target,
-          slots: {
-            ...target.slots,
-            [zoneId]: doc,
-          },
-        };
-        const nextCatalog: HeaderFooterCatalog = {
-          ...(prevCatalog.oddAndEvenPages !== undefined
-            ? { oddAndEvenPages: prevCatalog.oddAndEvenPages }
-            : {}),
-          sections: nextSections,
-        };
-        subflowMgr.loadHostState(engine.getState().doc, nextCatalog);
-        editor.render();
+        editor.enqueueRemoteSyncPacket(() => {
+          const prevCatalog = subflowMgr.getCatalog();
+          const nextSections = prevCatalog.sections.slice();
+          while (nextSections.length <= sectionIndex) {
+            nextSections.push({});
+          }
+          const target = nextSections[sectionIndex] ?? {};
+          nextSections[sectionIndex] = {
+            ...target,
+            slots: {
+              ...target.slots,
+              [zoneId]: doc,
+            },
+          };
+          const nextCatalog: HeaderFooterCatalog = {
+            ...(prevCatalog.oddAndEvenPages !== undefined
+              ? { oddAndEvenPages: prevCatalog.oddAndEvenPages }
+              : {}),
+            sections: nextSections,
+          };
+          subflowMgr.loadHostState(engine.getState().doc, nextCatalog);
+        });
         this.emit();
       },
     );
 
     this.unsubSnap = this.sequencer.onSnapshot((bundle, version) => {
       this.batchInFlight = false;
-      editor.loadDocument(bundle, version);
+      editor.enqueueRemoteSyncPacket(() => {
+        editor.loadDocument(bundle, version);
+      });
       this.onSnapshotApplied();
       this.onNotify(`Synced live document snapshot (v${version})`);
       this.drainLocalBatches();

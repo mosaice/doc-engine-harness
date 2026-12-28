@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TEST_IDS } from "../host/test-ids.ts";
+import { TEST_IDS, toolbarBtnTestId } from "../host/test-ids.ts";
 import { expect, test } from "./fixtures.ts";
 
 test.describe("@deep Multi-Tab Failover, Codec Roundtrips, IME & HTML Paste", () => {
@@ -43,35 +43,39 @@ test.describe("@deep Multi-Tab Failover, Codec Roundtrips, IME & HTML Paste", ()
     const rectA = await pageA.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 1) ?? null,
     );
-    if (rectA) {
-      await pageA.mouse.click(rectA.left + 1, rectA.top + rectA.height / 2);
-      await pageA.keyboard.type("AlphaEdit ");
-    }
+    expect(rectA, "Tab A must expose a body caret rect").not.toBeNull();
+    await pageA.mouse.click(rectA!.left + 1, rectA!.top + rectA!.height / 2);
+    await pageA.keyboard.type("AlphaEdit ");
     const rectB = await pageB.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 1) ?? null,
     );
-    if (rectB) {
-      await pageB.mouse.click(rectB.left + 1, rectB.top + rectB.height / 2);
-      await pageB.keyboard.type("BetaEdit ");
-    }
+    expect(rectB, "Tab B must expose a body caret rect").not.toBeNull();
+    await pageB.mouse.click(rectB!.left + 1, rectB!.top + rectB!.height / 2);
+    await pageB.keyboard.type("BetaEdit ");
 
     // Header subflow edit on Tab A
     const hdrA = await pageA.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getHeaderFooterBandScreenRect(0, "header") ?? null,
     );
-    if (hdrA) {
-      await pageA.mouse.dblclick(hdrA.left + hdrA.width / 2, hdrA.top + hdrA.height / 2);
-      await expect(pageA.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
-      await pageA.keyboard.type("FailoverHeader");
-      await pageA.getByTestId(TEST_IDS.btnExitSubflow).click();
-    }
+    expect(hdrA, "Tab A must expose a header band screen rect").not.toBeNull();
+    await pageA.mouse.dblclick(hdrA!.left + hdrA!.width / 2, hdrA!.top + hdrA!.height / 2);
+    await expect(pageA.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
+    await pageA.keyboard.type("FailoverHeader");
+    await pageA.getByTestId(TEST_IDS.btnExitSubflow).click();
 
-    // Select text and add comment annotation on Tab A
+    // Select text and add comment annotation on Tab A via the real toolbar button
     await pageA.keyboard.press("ControlOrMeta+a");
-    if (await pageA.getByTestId(TEST_IDS.inlineAnnotationBar).isVisible()) {
-      await pageA.getByTestId(TEST_IDS.inlineAnnotationInput).fill("CollabNote");
-      await pageA.getByTestId(TEST_IDS.inlineAnnotationConfirm).click();
-    }
+    const addCommentA = pageA.getByTestId(toolbarBtnTestId("add_comment"));
+    await expect(addCommentA).toBeEnabled();
+    await addCommentA.click();
+    await expect(pageA.getByTestId(TEST_IDS.inlineAnnotationBar)).toBeVisible();
+    await pageA.getByTestId(TEST_IDS.inlineAnnotationInput).fill("CollabNote");
+    const collabAnnSeq = await harness.getRenderSeq(pageA);
+    await pageA.getByTestId(TEST_IDS.inlineAnnotationConfirm).click();
+    await harness.waitForRenderBump(pageA, collabAnnSeq);
+    await expect(pageA.locator('[data-testid^="annotation-card-"]').first()).toContainText(
+      "CollabNote",
+    );
 
     // Late-joining Tab C receives full SNAPSHOT (body + header)
     const pageC = await context.newPage();
@@ -134,10 +138,9 @@ test.describe("@deep Multi-Tab Failover, Codec Roundtrips, IME & HTML Paste", ()
     const s1Rect = await survivor1.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 1) ?? null,
     );
-    if (s1Rect) {
-      await survivor1.mouse.click(s1Rect.left + 1, s1Rect.top + s1Rect.height / 2);
-      await survivor1.keyboard.type("PostFailover ");
-    }
+    expect(s1Rect, "Survivor tab must expose a body caret rect").not.toBeNull();
+    await survivor1.mouse.click(s1Rect!.left + 1, s1Rect!.top + s1Rect!.height / 2);
+    await survivor1.keyboard.type("PostFailover ");
 
     await expect
       .poll(
@@ -161,6 +164,143 @@ test.describe("@deep Multi-Tab Failover, Codec Roundtrips, IME & HTML Paste", ()
     expect(persistedBody).toContain("PostFailover");
 
     await survivor2.close();
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
+
+  test("remote OT edit during read-only time travel buffers in the host and converges after Return-to-Live @deep", async ({
+    context,
+    page: pageA,
+    harness,
+  }) => {
+    await pageA.goto("/");
+    await harness.waitForHarnessReady(pageA);
+    const blankSeq = await harness.getRenderSeq(pageA);
+    await pageA.getByTestId(TEST_IDS.btnNewBlank).click();
+    await harness.waitForRenderBump(pageA, blankSeq);
+
+    const pageB = await context.newPage();
+    await pageB.goto("/");
+    await harness.waitForHarnessReady(pageB);
+
+    await expect
+      .poll(
+        async () => {
+          const [a, b] = await Promise.all([
+            pageA.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus() ?? null),
+            pageB.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus() ?? null),
+          ]);
+          return Boolean(
+            a?.leaderId &&
+              b?.leaderId &&
+              a.leaderId === b.leaderId &&
+              a.mode === "LIVE" &&
+              b.mode === "LIVE",
+          );
+        },
+        {
+          timeout: 5_000,
+          message: "Waiting for Tab A and Tab B to share a BroadcastChannel leader",
+        },
+      )
+      .toBe(true);
+
+    // Tab A types a local edit and converges to Tab B
+    const caretA = await pageA.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 1) ?? null,
+    );
+    expect(caretA, "Tab A must expose a body caret rect").not.toBeNull();
+    await pageA.mouse.click(caretA!.left + 1, caretA!.top + caretA!.height / 2);
+    await pageA.keyboard.type("LOCALBASE ");
+    await expect
+      .poll(
+        () => pageB.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+        { timeout: 4_000, message: "Tab B must receive Tab A's LOCALBASE edit" },
+      )
+      .toContain("LOCALBASE");
+
+    // Tab A enters read-only time-travel scrubbing (Architecture Lab -> X-Ray -> Prev)
+    await pageA.getByTestId(TEST_IDS.modeSwitchArchLab).click();
+    await expect(pageA.getByTestId(TEST_IDS.xrayPanel)).toBeVisible();
+    const ttFrames = await pageA.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getTimeTravelInfo?.().frameCount ?? 0,
+    );
+    expect(
+      ttFrames,
+      "Time travel must record at least baseline + local edit frames",
+    ).toBeGreaterThanOrEqual(2);
+    await pageA.getByTestId(TEST_IDS.timeTravelPrev).click();
+    await expect(pageA.getByTestId(TEST_IDS.timeTravelReadOnlyBanner)).toBeVisible();
+    expect(
+      await pageA.evaluate(
+        () => window.__DOC_ENGINE_HARNESS__?.getTimeTravelInfo?.().isScrubbingReadOnly ?? false,
+      ),
+    ).toBe(true);
+
+    // Tab B edits while Tab A is read-only scrubbing
+    const caretB = await pageB.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 1) ?? null,
+    );
+    expect(caretB, "Tab B must expose a body caret rect").not.toBeNull();
+    await pageB.mouse.click(caretB!.left + 1, caretB!.top + caretB!.height / 2);
+    await pageB.keyboard.type("REMOTEEDIT ");
+    await expect
+      .poll(
+        () => pageB.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+        { timeout: 4_000, message: "Tab B must apply its own REMOTEEDIT locally" },
+      )
+      .toContain("REMOTEEDIT");
+
+    // Tab A MUST buffer the remote OT packet instead of mutating the historical preview
+    await expect
+      .poll(
+        () =>
+          pageA.evaluate(
+            () =>
+              window.__DOC_ENGINE_HARNESS__?.getTimeTravelInfo?.().bufferedRemotePacketCount ?? 0,
+          ),
+        {
+          timeout: 5_000,
+          message: "Remote OT packet must be buffered while Tab A scrubs read-only",
+        },
+      )
+      .toBeGreaterThan(0);
+
+    const aDuringScrub = await pageA.evaluate(() => ({
+      text: window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+      tt: window.__DOC_ENGINE_HARNESS__?.getTimeTravelInfo?.() ?? null,
+    }));
+    expect(aDuringScrub.text).not.toContain("REMOTEEDIT");
+    expect(aDuringScrub.tt?.isScrubbingReadOnly).toBe(true);
+    expect(aDuringScrub.tt?.bufferedRemotePacketCount ?? 0).toBeGreaterThan(0);
+
+    // Return to live -> buffered remote packets replay cleanly and both tabs converge
+    await pageA.getByTestId(TEST_IDS.timeTravelReturnLive).click();
+    await expect(pageA.getByTestId(TEST_IDS.timeTravelReadOnlyBanner)).not.toBeVisible();
+
+    await expect
+      .poll(
+        async () => {
+          const [textA, textB, ttA] = await Promise.all([
+            pageA.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+            pageB.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+            pageA.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getTimeTravelInfo?.() ?? null),
+          ]);
+          return {
+            converged:
+              textA === textB && textA.includes("LOCALBASE") && textA.includes("REMOTEEDIT"),
+            buffered: ttA?.bufferedRemotePacketCount ?? -1,
+            scrubbing: ttA?.isScrubbingReadOnly ?? true,
+          };
+        },
+        {
+          timeout: 6_000,
+          message:
+            "After Return-to-Live, Tab A must replay buffered remote OT and converge with Tab B",
+        },
+      )
+      .toEqual({ converged: true, buffered: 0, scrubbing: false });
+
+    await pageB.close();
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
   });
 

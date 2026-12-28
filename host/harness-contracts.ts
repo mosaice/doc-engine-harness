@@ -183,6 +183,19 @@ export interface CaretScreenRect {
   readonly pos: number;
 }
 
+export interface TimeTravelDiagnostic {
+  readonly frameCount: number;
+  readonly currentFrameIndex: number;
+  readonly isScrubbingReadOnly: boolean;
+  readonly bufferedRemotePacketCount: number;
+}
+
+export interface TableCellCaretProbe {
+  readonly pageIndex: number;
+  readonly pos: number;
+  readonly rect: CaretScreenRect;
+}
+
 export interface VisiblePageLayoutDump {
   readonly pageIndex: number;
   readonly status: PageReuseStatus;
@@ -233,6 +246,9 @@ export interface DocEngineHarnessGlobal {
     readonly floatId: string;
   } | null;
   getMountedCanvasDiagnostics(): readonly MountedCanvasDiagnostic[];
+  getDebugOverlays?(): DebugOverlayOptions;
+  getTimeTravelInfo?(): TimeTravelDiagnostic;
+  getTableCellCaretProbe?(): TableCellCaretProbe | null;
   getVisibleLayoutSlice(): readonly VisiblePageLayoutDump[];
   getRecentTransactions(): readonly PipelineTraceSnapshot[];
   getCollabStatus(): {

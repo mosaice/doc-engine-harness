@@ -18,11 +18,7 @@ import { type AppMode, type ArchSubView, TopBar } from "./components/TopBar.tsx"
 import { XRayDrawer } from "./components/XRayDrawer.tsx";
 import { DRAFT_STORAGE_KEY, LiveSyncController } from "./live-sync.ts";
 import { buildTemplatePreset, type TemplateId } from "./templates.ts";
-import {
-  LocalTimeTravelFallback,
-  resolveActiveTimeTravel,
-  resolveLatestPipelineTrace,
-} from "./time-travel-bridge.ts";
+import { resolveActiveTimeTravel, resolveLatestPipelineTrace } from "./time-travel-bridge.ts";
 import { getCaretPageIndex } from "./toolbar-defs.ts";
 
 function downloadTextFile(filename: string, content: string, mimeType: string): void {
@@ -46,7 +42,6 @@ export function App() {
   const syncController = syncControllerRef.current;
 
   const [editor, setEditor] = useState<MountedDocumentEditor | null>(null);
-  const ttFallbackRef = useRef<LocalTimeTravelFallback | null>(null);
   const [renderTick, setRenderTick] = useState(0);
   const bumpTick = useCallback(() => setRenderTick((t) => t + 1), []);
 
@@ -106,15 +101,10 @@ export function App() {
       },
     });
 
-    const fallbackTt = new LocalTimeTravelFallback(mounted, bumpTick);
-    ttFallbackRef.current = fallbackTt;
-
     syncController.bindEditor(mounted, {
-      isTimeTravelReadOnly: () =>
-        resolveActiveTimeTravel(mounted, fallbackTt).isScrubbingReadOnly(),
+      isTimeTravelReadOnly: () => resolveActiveTimeTravel(mounted).isScrubbingReadOnly(),
       onNotify: showToast,
       onSnapshotApplied: () => {
-        fallbackTt.resetFromEditor();
         bumpTick();
       },
     });
@@ -125,8 +115,6 @@ export function App() {
 
     return () => {
       unsubEditor();
-      fallbackTt.dispose();
-      ttFallbackRef.current = null;
       syncController.dispose();
       mounted.destroy();
       setEditor(null);
@@ -175,6 +163,7 @@ export function App() {
           getHeaderFooterBandScreenRect: () => null,
           getFloatObstacleScreenRect: () => null,
           getMountedCanvasDiagnostics: () => [],
+          getDebugOverlays: () => ({ ...editor.getDebugOverlays() }),
           getVisibleLayoutSlice: () => [],
           getRecentTransactions: () => editor.getPipelineTrace(),
           getCollabStatus: () => {
@@ -216,7 +205,6 @@ export function App() {
         mountContainerRef.current.scrollTop = 0;
         mountContainerRef.current.scrollLeft = 0;
       }
-      ttFallbackRef.current?.resetFromEditor();
       syncController.restartIfActive();
       syncController.persistDraftIfAllowed();
       bumpTick();
@@ -232,7 +220,6 @@ export function App() {
         const raw = await file.text();
         const bundle = CanonicalJsonCodec.deserialize(raw);
         editor.loadDocument(bundle, 0);
-        ttFallbackRef.current?.resetFromEditor();
         syncController.restartIfActive();
         syncController.persistDraftIfAllowed();
         bumpTick();
@@ -263,7 +250,6 @@ export function App() {
         const raw = await file.text();
         const bundle = MarkdownCodec.deserialize(raw);
         editor.loadDocument(bundle, 0);
-        ttFallbackRef.current?.resetFromEditor();
         syncController.restartIfActive();
         syncController.persistDraftIfAllowed();
         bumpTick();
@@ -345,8 +331,7 @@ export function App() {
 
   // Derive live view state directly from engine (zero duplicated shadow state)
   void renderTick;
-  const activeTimeTravel =
-    editor && ttFallbackRef.current ? resolveActiveTimeTravel(editor, ttFallbackRef.current) : null;
+  const activeTimeTravel = editor ? resolveActiveTimeTravel(editor) : null;
   const isTimeTravelReadOnly = activeTimeTravel?.isScrubbingReadOnly() ?? false;
   const activeZone = editor?.getActiveZone() ?? "body";
   const engineState = editor?.getEngine().getState();

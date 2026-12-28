@@ -113,6 +113,16 @@ class FakeElement {
     this.children.push(child);
     return child;
   }
+  public insertBefore(child: FakeElement, reference: FakeElement | null): FakeElement {
+    child.parent = this;
+    const refIdx = reference ? this.children.indexOf(reference) : -1;
+    if (refIdx === -1) {
+      this.children.push(child);
+    } else {
+      this.children.splice(refIdx, 0, child);
+    }
+    return child;
+  }
   public remove(): void {
     if (!this.parent) return;
     const idx = this.parent.children.indexOf(this);
@@ -399,5 +409,73 @@ describe("mountEditor virtualized pool, time-travel lock & harness global", () =
     expect(
       (fakeWin as unknown as { __DOC_ENGINE_HARNESS__?: unknown }).__DOC_ENGINE_HARNESS__,
     ).toBeUndefined();
+  });
+
+  it("paints page frames behind canvas layers, clamps pool size, and exposes overlay/time-travel diagnostics", () => {
+    const fakeDoc = {
+      createElement: (tag: string) => new FakeElement(tag),
+    };
+    const fakeWin = {
+      devicePixelRatio: 1,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as unknown as { document: unknown }).document = fakeDoc;
+    (globalThis as unknown as { window: unknown }).window = fakeWin;
+
+    const root = new FakeElement("div");
+    const editor = mountEditor(root as unknown as HTMLElement, {
+      initialDoc: createDocument([createParagraph([createText("Alpha")])], {
+        sectionProps: DEFAULT_SECTION_PROPS,
+      }),
+      canvasPoolSize: 999,
+    });
+
+    // Pool size is clamped to sane bounds on both ends
+    expect(editor.getMountedCanvasDiagnostics().length).toBe(10);
+    const lowerRoot = new FakeElement("div");
+    const lowerEditor = mountEditor(lowerRoot as unknown as HTMLElement, {
+      isSecondaryPeer: true,
+      canvasPoolSize: 1,
+    });
+    expect(lowerEditor.getMountedCanvasDiagnostics().length).toBe(3);
+    lowerEditor.destroy();
+
+    // DOM painting order: every page frame precedes every canvas AND has a lower z-index,
+    // so opaque page frames can never cover the visible canvas layers.
+    const stage = root.children[0];
+    const pageStackEl = stage?.children[0];
+    expect(pageStackEl?.getAttribute("data-testid")).toBe("page-stack");
+    const children = pageStackEl?.children ?? [];
+    const firstCanvasIdx = children.findIndex((c) => c.tagName === "canvas");
+    const frameIdxs: number[] = [];
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (!child) continue;
+      if (child.getAttribute("data-testid")?.startsWith("page-frame-")) frameIdxs.push(i);
+    }
+    expect(frameIdxs.length).toBeGreaterThan(0);
+    expect(firstCanvasIdx).toBeGreaterThan(0);
+    expect(Math.max(...frameIdxs)).toBeLessThan(firstCanvasIdx);
+    for (const idx of frameIdxs) {
+      expect(children[idx]?.style.zIndex).toBe("0");
+    }
+    for (const child of children) {
+      if (child.tagName !== "canvas") continue;
+      expect(child.style.zIndex).toBe("1");
+      expect(child.style.pointerEvents).toBe("auto");
+    }
+
+    // Harness diagnostics expose live overlay flags & time-travel buffering state
+    editor.setDebugOverlays({ showLineBoxes: true });
+    const harness = (
+      fakeWin as unknown as { __DOC_ENGINE_HARNESS__?: typeof window.__DOC_ENGINE_HARNESS__ }
+    ).__DOC_ENGINE_HARNESS__;
+    expect(harness?.getDebugOverlays?.().showLineBoxes).toBe(true);
+    expect(harness?.getDebugOverlays?.().showFloatObstacles).toBe(false);
+    expect(harness?.getTimeTravelInfo?.().isScrubbingReadOnly).toBe(false);
+    expect(harness?.getTimeTravelInfo?.().bufferedRemotePacketCount).toBe(0);
+
+    editor.destroy();
   });
 });

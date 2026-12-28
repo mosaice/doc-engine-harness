@@ -187,8 +187,16 @@ function compactProbe(
   };
 }
 
+/**
+ * On-disk serialization (pretty-printed, exactly what `writeDiagnosticBundle` writes).
+ * The `<= MAX_REPORT_BYTES` bound is measured against THIS string, not a compact JSON preview.
+ */
+export function serializeDiagnosticReport(report: BoundedDiagnosticReport): string {
+  return `${JSON.stringify(report, null, 2)}\n`;
+}
+
 function byteLengthOf(report: BoundedDiagnosticReport): number {
-  return Buffer.byteLength(JSON.stringify(report), "utf8");
+  return Buffer.byteLength(serializeDiagnosticReport(report), "utf8");
 }
 
 /**
@@ -283,6 +291,29 @@ export function buildBoundedDiagnosticReport(
     }
   }
 
+  // Last-resort bound: drop optional bulk fields and trim strings until the serialized file fits.
+  report = {
+    ...report,
+    truncated: true,
+    mountedCanvases: [],
+    coordinateProbe: null,
+    visibleLayoutSlice: [],
+    recentTransactions: [],
+    collabStatus: null,
+    consoleAndPageErrors: [],
+    screenshots: [],
+  };
+  let trim = 400;
+  while (byteLengthOf(report) > maxBytes && trim >= 8) {
+    report = {
+      ...report,
+      testTitle: truncateStr(report.testTitle, 120),
+      file: truncateStr(report.file, 120),
+      errorMessage: truncateStr(report.errorMessage, trim),
+      errorStackSnippet: truncateStr(report.errorStackSnippet, trim),
+    };
+    trim = Math.floor(trim / 2);
+  }
   return report;
 }
 
@@ -294,7 +325,7 @@ export function writeDiagnosticBundle(
   const dir = path.join(rootDir, DIAGNOSTICS_ROOT_REL, slug);
   fs.mkdirSync(dir, { recursive: true });
   const reportPath = path.join(dir, "report.json");
-  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  fs.writeFileSync(reportPath, serializeDiagnosticReport(report), "utf8");
   return reportPath;
 }
 

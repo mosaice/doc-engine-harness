@@ -284,7 +284,7 @@ function makeEditorialFloatTemplate(): EditorTemplatePreset {
 function makeStressTemplate(): EditorTemplatePreset {
   return {
     id: "stress_167_floats",
-    label: "100-Page / 167-Float <1ms Reflow Stress Test",
+    label: "167-Float Stress Corpus (~88–109 Pages Reflow Test)",
     doc: build65Page167FloatCorpus(),
     annotations: [],
     subflows: { sections: [{}] },
@@ -312,5 +312,5 @@ export const TEMPLATE_PRESETS: ReadonlyArray<{ readonly id: TemplateId; readonly
     { id: "report", label: "Paged Report: Cross-Page Merged Grid & Subflows" },
     { id: "bidi_annotations", label: "BiDi Mixed Script, Floating Wrap & Annotations" },
     { id: "editorial_float", label: "Editorial Float: Callout Wrap & Dynamic Header" },
-    { id: "stress_167_floats", label: "100-Page / 167-Float <1ms Reflow Stress Test" },
+    { id: "stress_167_floats", label: "167-Float Stress Corpus (~88–109 Pages Reflow Test)" },
   ];

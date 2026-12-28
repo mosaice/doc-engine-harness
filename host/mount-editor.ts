@@ -89,6 +89,7 @@ import {
   type PageTraceEntry,
   type PipelineTraceSnapshot,
   type SealStageSummary,
+  type TableCellCaretProbe,
   type TimeTravelController,
   type TimeTravelFrameInfo,
   type VisiblePageLayoutDump,
@@ -193,6 +194,8 @@ export interface MountedDocumentEditor {
 }
 
 const DEFAULT_CARET_BLINK_MS = 530;
+const MIN_CANVAS_POOL_SIZE = 3;
+const MAX_CANVAS_POOL_SIZE = 10;
 const AUTO_SCROLL_EDGE_PX = 40;
 const AUTO_SCROLL_STEP_PX = 18;
 const VIEWPORT_SCROLL_PAD_PX = 28;
@@ -835,7 +838,10 @@ export function mountEditor(
 ): MountedDocumentEditor {
   const fontFamily = options.fontFamily ?? DEFAULT_EDITOR_FONT_FAMILY;
   const caretBlinkMs = options.caretBlinkMs ?? DEFAULT_CARET_BLINK_MS;
-  const poolSize = Math.max(3, options.canvasPoolSize ?? DEFAULT_CANVAS_POOL_SIZE);
+  const requestedPoolSize = options.canvasPoolSize ?? DEFAULT_CANVAS_POOL_SIZE;
+  const poolSize = Number.isFinite(requestedPoolSize)
+    ? Math.min(MAX_CANVAS_POOL_SIZE, Math.max(MIN_CANVAS_POOL_SIZE, Math.floor(requestedPoolSize)))
+    : DEFAULT_CANVAS_POOL_SIZE;
 
   let caretVisible = true;
   let caretBlinkTimer: ReturnType<typeof setInterval> | null = null;
@@ -1058,7 +1064,11 @@ export function mountEditor(
     c.style.left = "0";
     c.style.display = "none";
     c.style.cursor = "text";
-    c.style.pointerEvents = "none";
+    // Canvas layers paint ABOVE the opaque page-frame background divs (z-index 1 vs 0) and stay
+    // hit-testable so `document.elementsFromPoint` reports the visible canvas, not a covering frame.
+    // Stage pointer handlers read clientX/clientY off bubbled events, so bubbling from canvas is safe.
+    c.style.pointerEvents = "auto";
+    c.style.zIndex = "1";
     pageStack.appendChild(c);
     canvasPool.push({
       slotIndex: i,
@@ -1084,7 +1094,10 @@ export function mountEditor(
       frame.style.boxShadow = "0 1px 4px rgba(15, 23, 42, 0.08)";
       frame.style.boxSizing = "border-box";
       frame.style.pointerEvents = "none";
-      pageStack.appendChild(frame);
+      // Page frames are pure paper backdrops: they MUST paint behind every canvas layer.
+      // Insert before the first canvas (DOM order) AND pin z-index 0 < canvas z-index 1.
+      frame.style.zIndex = "0";
+      pageStack.insertBefore(frame, canvasPool[0]?.canvas ?? null);
       pageFrames.push(frame);
     }
     while (pageFrames.length > needed) {
@@ -2584,6 +2597,47 @@ export function mountEditor(
     });
   };
 
+  const computeCaretScreenRect = (targetZone: SurfaceZone, pos: number): CaretScreenRect | null => {
+    const pt = getCaretVisualPoint(targetZone, pos);
+    if (!pt) return null;
+    const stackRect = pageStack.getBoundingClientRect();
+    const logicalW = Math.max(1, engine.getPlacements().totalCanvasWidth);
+    const scale = stackRect.width > 0 ? stackRect.width / logicalW : 1;
+    return {
+      left: stackRect.left + pt.x * scale,
+      top: stackRect.top + pt.y * scale,
+      width: Math.max(1, 2 * scale),
+      height: 18 * scale,
+      zone: targetZone,
+      pos,
+    };
+  };
+
+  const findTableCellCaretProbe = (): TableCellCaretProbe | null => {
+    const layout = engine.getLayout();
+    for (let pageIdx = 0; pageIdx < layout.pages.length; pageIdx += 1) {
+      const page = layout.pages[pageIdx];
+      if (!page?.tableCells || page.tableCells.length === 0) continue;
+      for (const cell of page.tableCells) {
+        if (cell.isRepeatedTableHeader) continue;
+        for (const line of page.lines) {
+          if (line.listMarkerText || line.isRepeatedTableHeader) continue;
+          if (line.width <= 0) continue;
+          const sampleX = line.x + Math.min(12, line.width / 2);
+          const sampleY = line.y + line.height / 2;
+          if (sampleX < cell.x || sampleX > cell.x + cell.width) continue;
+          if (sampleY < cell.y || sampleY > cell.y + cell.height) continue;
+          for (const pos of [line.posFrom, line.posFrom + 1, line.posTo - 1]) {
+            if (pos < 0) continue;
+            const rect = computeCaretScreenRect("body", pos);
+            if (rect) return { pageIndex: pageIdx, pos, rect };
+          }
+        }
+      }
+    }
+    return null;
+  };
+
   const harnessGlobal: DocEngineHarnessGlobal = {
     isIdle: () => isIdle,
     getRenderSeq: () => renderSeq,
@@ -2623,20 +2677,16 @@ export function mountEditor(
     getPageCount: () => engine.getLayout().pages.length,
     getCaretScreenRect: (zone: string, pos: number): CaretScreenRect | null => {
       const targetZone: SurfaceZone = zone === "header" || zone === "footer" ? zone : "body";
-      const pt = getCaretVisualPoint(targetZone, pos);
-      if (!pt) return null;
-      const stackRect = pageStack.getBoundingClientRect();
-      const logicalW = Math.max(1, engine.getPlacements().totalCanvasWidth);
-      const scale = stackRect.width > 0 ? stackRect.width / logicalW : 1;
-      return {
-        left: stackRect.left + pt.x * scale,
-        top: stackRect.top + pt.y * scale,
-        width: Math.max(1, 2 * scale),
-        height: 18 * scale,
-        zone: targetZone,
-        pos,
-      };
+      return computeCaretScreenRect(targetZone, pos);
     },
+    getDebugOverlays: () => ({ ...debugOverlays }),
+    getTimeTravelInfo: () => ({
+      frameCount: timeTravelController.getFrames().length,
+      currentFrameIndex: timeTravelController.getCurrentFrameIndex(),
+      isScrubbingReadOnly: timeTravelController.isScrubbingReadOnly(),
+      bufferedRemotePacketCount: timeTravelController.getBufferedRemotePacketCount(),
+    }),
+    getTableCellCaretProbe: () => findTableCellCaretProbe(),
     getHeaderFooterBandScreenRect: (pageIndex: number, slot: "header" | "footer") => {
       const stack = engine.getPlacements();
       const metrics = computePageFrameMetrics(stack, pageIndex, DEFAULT_CANVAS_PAD_X);

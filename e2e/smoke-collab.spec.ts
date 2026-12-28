@@ -50,20 +50,16 @@ test.describe("@smoke Multi-Tab Live OT Collaboration", () => {
       () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 1) ?? null,
     );
     expect(caretA).not.toBeNull();
-    if (caretA) {
-      await pageA.mouse.click(caretA.left + 1, caretA.top + caretA.height / 2);
-      await pageA.keyboard.type("FromTabA ");
-    }
+    await pageA.mouse.click(caretA!.left + 1, caretA!.top + caretA!.height / 2);
+    await pageA.keyboard.type("FromTabA ");
 
     // Focus body in Tab B and type "FromTabB"
     const caretB = await pageB.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 1) ?? null,
     );
     expect(caretB).not.toBeNull();
-    if (caretB) {
-      await pageB.mouse.click(caretB.left + 1, caretB.top + caretB.height / 2);
-      await pageB.keyboard.type("FromTabB");
-    }
+    await pageB.mouse.click(caretB!.left + 1, caretB!.top + caretB!.height / 2);
+    await pageB.keyboard.type("FromTabB");
 
     // Assert convergence in < 2s
     await expect
@@ -88,26 +84,24 @@ test.describe("@smoke Multi-Tab Live OT Collaboration", () => {
       () => window.__DOC_ENGINE_HARNESS__?.getHeaderFooterBandScreenRect(0, "header") ?? null,
     );
     expect(headerBandA).not.toBeNull();
-    if (headerBandA) {
-      await pageA.mouse.dblclick(
-        headerBandA.left + headerBandA.width / 2,
-        headerBandA.top + headerBandA.height / 2,
-      );
-      await expect(pageA.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
-      await pageA.keyboard.type("SharedHeaderSync");
+    await pageA.mouse.dblclick(
+      headerBandA!.left + headerBandA!.width / 2,
+      headerBandA!.top + headerBandA!.height / 2,
+    );
+    await expect(pageA.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
+    await pageA.keyboard.type("SharedHeaderSync");
 
-      await expect
-        .poll(
-          () =>
-            pageB.evaluate(() =>
-              (window.__DOC_ENGINE_HARNESS__?.getDocumentText("header") ?? "").includes(
-                "SharedHeaderSync",
-              ),
+    await expect
+      .poll(
+        () =>
+          pageB.evaluate(() =>
+            (window.__DOC_ENGINE_HARNESS__?.getDocumentText("header") ?? "").includes(
+              "SharedHeaderSync",
             ),
-          { timeout: 2_000, message: "Header subflow edit must converge live to Tab B" },
-        )
-        .toBe(true);
-    }
+          ),
+        { timeout: 2_000, message: "Header subflow edit must converge live to Tab B" },
+      )
+      .toBe(true);
 
     await pageB.close();
     expect(harness.getConsoleAndPageErrors()).toEqual([]);

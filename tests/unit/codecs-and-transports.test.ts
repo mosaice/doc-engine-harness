@@ -5,6 +5,7 @@ import {
   type BroadcastWireMessage,
   CanonicalJsonCodec,
   CodecValidationError,
+  isBroadcastWireMessage,
   type LeaderLeaseProvider,
   MarkdownCodec,
   parseHtmlFragmentToBlocks,
@@ -534,5 +535,34 @@ describe("CollabTransports & BroadcastSequencerCore", () => {
     tabA.dispose();
     tabB.dispose();
     tabC.dispose();
+  });
+
+  it("isBroadcastWireMessage rejects malformed structured-clone payloads instead of blind-casting", () => {
+    expect(isBroadcastWireMessage({ kind: "COMMIT", term: 1, envelopes: [] })).toBe(true);
+    expect(
+      isBroadcastWireMessage({
+        kind: "LEADER_CLAIM",
+        term: 2,
+        leaderId: "tab_a",
+        knownVersion: 0,
+      }),
+    ).toBe(true);
+    expect(isBroadcastWireMessage(null)).toBe(false);
+    expect(isBroadcastWireMessage("COMMIT")).toBe(false);
+    expect(isBroadcastWireMessage({ kind: "COMMIT", term: "1", envelopes: [] })).toBe(false);
+    expect(isBroadcastWireMessage({ kind: "COMMIT", term: 1, envelopes: [{ version: "x" }] })).toBe(
+      false,
+    );
+    expect(
+      isBroadcastWireMessage({
+        kind: "PROPOSE",
+        term: 1,
+        clientId: "a",
+        reqId: "r",
+        baseVersion: 0,
+        steps: "not-an-array",
+      }),
+    ).toBe(false);
+    expect(isBroadcastWireMessage({ kind: "UNKNOWN_KIND", term: 1 })).toBe(false);
   });
 });

@@ -16,7 +16,8 @@ export default defineConfig({
   webServer: {
     command: "pnpm exec vite --host 127.0.0.1 --port 4173 --strictPort",
     url: "http://127.0.0.1:4173",
-    reuseExistingServer: !process.env.CI,
+    // Always boot a fresh Vite server so E2E never runs against a stale bundle.
+    reuseExistingServer: false,
     timeout: 20_000,
   },
 });

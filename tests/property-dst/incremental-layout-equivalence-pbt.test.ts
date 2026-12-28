@@ -216,74 +216,83 @@ const arbEditOp: fc.Arbitrary<RandomEditOp> = fc.record({
   text: fc.stringMatching(/^[A-Za-z0-9]{1,8}$/),
 });
 
+const DST_RUNS = Number(process.env.DST_RUNS ?? 80);
+const INCREMENTAL_PBT_RUNS = Math.max(25, Math.floor(DST_RUNS / 2));
+// Scale the vitest timeout with DST_RUNS so high-iteration deep runs (e.g. 2500) never false-timeout.
+const INCREMENTAL_PBT_TIMEOUT_MS = Math.max(5_000, DST_RUNS * 40);
+
 describe("Incremental vs Cold Layout Equivalence Oracle (PBT)", () => {
-  it("matches fresh cold layoutDocument(doc, null, null) 100% after every randomized L3/L5 edit", async () => {
-    await fc.assert(
-      fc.property(
-        fc.array(arbParagraphSpec, { minLength: 10, maxLength: 18 }),
-        fc.boolean(),
-        fc.boolean(),
-        fc.array(arbEditOp, { minLength: 5, maxLength: 12 }),
-        (paraSpecs, includeSpanTable, includeSectionBreak, ops) => {
-          const initialDoc = buildGeneratedMultiPageDoc(
-            paraSpecs,
-            includeSpanTable,
-            includeSectionBreak,
-          );
-          let state: EngineStateSnapshot = {
-            doc: initialDoc,
-            annotations: [],
-            selection: commitSelectionWrite(initialDoc, { kind: "text", anchor: 1, head: 1 }),
-            revision: 0,
-          };
-          let prevLayout = layoutDocument(state.doc, null, null);
-
-          for (let stepIdx = 0; stepIdx < ops.length; stepIdx += 1) {
-            const op = ops[stepIdx]!;
-            const safePositions = collectSafeTextPositions(state.doc);
-            const chosenIdx = Math.min(
-              safePositions.length - 1,
-              Math.floor(op.cursorRatio * safePositions.length),
+  it(
+    "matches fresh cold layoutDocument(doc, null, null) 100% after every randomized L3/L5 edit",
+    async () => {
+      await fc.assert(
+        fc.property(
+          fc.array(arbParagraphSpec, { minLength: 10, maxLength: 18 }),
+          fc.boolean(),
+          fc.boolean(),
+          fc.array(arbEditOp, { minLength: 5, maxLength: 12 }),
+          (paraSpecs, includeSpanTable, includeSectionBreak, ops) => {
+            const initialDoc = buildGeneratedMultiPageDoc(
+              paraSpecs,
+              includeSpanTable,
+              includeSectionBreak,
             );
-            const pos = safePositions[chosenIdx]!;
-            const caretState: EngineStateSnapshot = {
-              ...state,
-              selection: commitSelectionWrite(state.doc, {
-                kind: "text",
-                anchor: pos,
-                head: pos,
-              }),
+            let state: EngineStateSnapshot = {
+              doc: initialDoc,
+              annotations: [],
+              selection: commitSelectionWrite(initialDoc, { kind: "text", anchor: 1, head: 1 }),
+              revision: 0,
             };
+            let prevLayout = layoutDocument(state.doc, null, null);
 
-            const params: CommandParams =
-              op.kind === "insert_text"
-                ? { text: op.text }
-                : op.kind === "insert_section_break"
-                  ? { sectionType: "nextPage" }
-                  : undefined;
-
-            const outcome = executeCommand(caretState, op.kind, params);
-            if (outcome.status !== "executed") {
-              continue;
-            }
-
-            state = outcome.nextState;
-            const mapping = new Mapping(outcome.transaction.steps.map((s) => getStepMap(s)));
-            const incrementalLayout = layoutDocument(state.doc, prevLayout, mapping);
-            const report = compareIncrementalVsColdLayout(state.doc, incrementalLayout);
-
-            if (!report.equivalent) {
-              throw new Error(
-                `Incremental layout diverged from cold at op[${stepIdx}]=${op.kind} pos=${pos}: ` +
-                  JSON.stringify(report.discrepancies.slice(0, 5)),
+            for (let stepIdx = 0; stepIdx < ops.length; stepIdx += 1) {
+              const op = ops[stepIdx]!;
+              const safePositions = collectSafeTextPositions(state.doc);
+              const chosenIdx = Math.min(
+                safePositions.length - 1,
+                Math.floor(op.cursorRatio * safePositions.length),
               );
-            }
+              const pos = safePositions[chosenIdx]!;
+              const caretState: EngineStateSnapshot = {
+                ...state,
+                selection: commitSelectionWrite(state.doc, {
+                  kind: "text",
+                  anchor: pos,
+                  head: pos,
+                }),
+              };
 
-            prevLayout = incrementalLayout;
-          }
-        },
-      ),
-      { numRuns: Math.max(25, Math.floor(Number(process.env.DST_RUNS ?? 80) / 2)) },
-    );
-  });
+              const params: CommandParams =
+                op.kind === "insert_text"
+                  ? { text: op.text }
+                  : op.kind === "insert_section_break"
+                    ? { sectionType: "nextPage" }
+                    : undefined;
+
+              const outcome = executeCommand(caretState, op.kind, params);
+              if (outcome.status !== "executed") {
+                continue;
+              }
+
+              state = outcome.nextState;
+              const mapping = new Mapping(outcome.transaction.steps.map((s) => getStepMap(s)));
+              const incrementalLayout = layoutDocument(state.doc, prevLayout, mapping);
+              const report = compareIncrementalVsColdLayout(state.doc, incrementalLayout);
+
+              if (!report.equivalent) {
+                throw new Error(
+                  `Incremental layout diverged from cold at op[${stepIdx}]=${op.kind} pos=${pos}: ` +
+                    JSON.stringify(report.discrepancies.slice(0, 5)),
+                );
+              }
+
+              prevLayout = incrementalLayout;
+            }
+          },
+        ),
+        { numRuns: INCREMENTAL_PBT_RUNS },
+      );
+    },
+    INCREMENTAL_PBT_TIMEOUT_MS,
+  );
 });

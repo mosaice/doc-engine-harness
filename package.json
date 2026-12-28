@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "biome check src host tests scripts workbench spec",
-    "format": "biome format --write src host tests scripts workbench spec",
+    "lint": "biome check src host tests scripts workbench spec e2e",
+    "format": "biome format --write src host tests scripts workbench spec e2e",
     "arch:deps": "depcruise src host scripts workbench --config .dependency-cruiser.cjs",
     "arch:ast": "node scripts/arch-ast-guard.ts",
     "arch": "pnpm run arch:deps && pnpm run arch:ast",

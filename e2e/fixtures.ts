@@ -18,6 +18,7 @@ import {
   sanitizeTestSlug,
   writeDiagnosticBundle,
 } from "./harness-diagnostic-reporter.ts";
+import { type CompositedInkStats, measureCompositedInk } from "./png-probe.ts";
 
 export interface CanvasPixelSanity {
   readonly pageIndex: number | null;
@@ -30,6 +31,19 @@ export interface CanvasPixelSanity {
   readonly marginBgRatio: number;
 }
 
+export interface CompositedRegionClip {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface CompositedInkSample {
+  readonly clip: CompositedRegionClip;
+  readonly screenshotBytes: number;
+  readonly stats: CompositedInkStats;
+}
+
 export interface HarnessHelper {
   waitForHarnessReady(targetPage?: Page): Promise<void>;
   waitForIdle(targetPage?: Page): Promise<void>;
@@ -37,6 +51,10 @@ export interface HarnessHelper {
   getRenderSeq(targetPage?: Page): Promise<number>;
   scrollToPage(targetPage: Page, pageIndex: number): Promise<void>;
   sampleCanvasPixelSanity(targetPage?: Page): Promise<readonly CanvasPixelSanity[]>;
+  sampleCompositedInk(
+    targetPage: Page | undefined,
+    clip: CompositedRegionClip,
+  ): Promise<CompositedInkSample>;
   recordCoordinateProbe(probe: CoordinateProbeRecord): void;
   probeClickAndVerify(
     targetPage: Page,
@@ -285,6 +303,25 @@ export const test = base.extend<HarnessFixtures>({
         }));
     };
 
+    const sampleCompositedInk = async (
+      targetPage: Page | undefined,
+      clip: CompositedRegionClip,
+    ): Promise<CompositedInkSample> => {
+      const target = targetPage ?? page;
+      const rounded: CompositedRegionClip = {
+        x: Math.round(clip.x),
+        y: Math.round(clip.y),
+        width: Math.max(1, Math.round(clip.width)),
+        height: Math.max(1, Math.round(clip.height)),
+      };
+      const png = await target.screenshot({ clip: rounded, type: "png" });
+      return {
+        clip: rounded,
+        screenshotBytes: png.length,
+        stats: measureCompositedInk(png),
+      };
+    };
+
     const recordCoordinateProbe = (probe: CoordinateProbeRecord): void => {
       lastProbe = probe;
     };
@@ -359,6 +396,7 @@ export const test = base.extend<HarnessFixtures>({
       getRenderSeq,
       scrollToPage,
       sampleCanvasPixelSanity,
+      sampleCompositedInk,
       recordCoordinateProbe,
       probeClickAndVerify,
       getConsoleAndPageErrors: () => [...errors],

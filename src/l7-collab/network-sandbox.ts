@@ -18,7 +18,6 @@ import {
   Mapping,
   rebaseStep,
   type Step,
-  type StepMap,
 } from "../l5-step/index.ts";
 import {
   AuthoritativeCollabServer,
@@ -31,6 +30,7 @@ import {
   type UnconfirmedStepEntry,
   type WireStepEnvelope,
 } from "./ot-collab.ts";
+import { prependRollbackToFrontier } from "./rollback-mapping.ts";
 
 export type ReceiveRemoteResult = CollabReceiveResult;
 
@@ -141,22 +141,7 @@ function canonicalAnnotationSignature(annotations: AnnotationTable): string {
     .join("|");
 }
 
-export function prependRollbackToFrontier(
-  frontier: Mapping,
-  rollbackMap: StepMap,
-  rebasedMap?: StepMap,
-): Mapping {
-  const shiftedMirrors = new Map<number, number>();
-  for (const [k, v] of frontier.mirrors) {
-    shiftedMirrors.set(k + 1, v + 1);
-  }
-  if (rebasedMap) {
-    const rebasedIdx = frontier.maps.length + 1;
-    shiftedMirrors.set(0, rebasedIdx);
-    return new Mapping([rollbackMap, ...frontier.maps, rebasedMap], shiftedMirrors);
-  }
-  return new Mapping([rollbackMap, ...frontier.maps], shiftedMirrors);
-}
+export { prependRollbackToFrontier } from "./rollback-mapping.ts";
 
 /**
  * Pure L7 Deterministic Collaborative Network Flight-Queue Sandbox.

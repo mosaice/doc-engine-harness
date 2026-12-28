@@ -54,15 +54,28 @@ test.describe("@smoke Cross-Feature Roundtrip & 3-Way Triangle Invariant", () =>
     await harness.scrollToPage(page, 0);
     const p1Pos = await findVisibleCaretPosInViewport(page, 2, 30);
     expect(p1Pos).not.toBeNull();
-    if (p1Pos !== null) {
-      await harness.probeClickAndVerify(page, "body", p1Pos, { typeChar: "中文Z" });
-    }
+    await harness.probeClickAndVerify(page, "body", p1Pos!, { typeChar: "中文Z" });
 
-    // 1b. 3-Way Triangle inside a table cell
-    const tablePos = await findVisibleCaretPosInViewport(page, 200, 600);
-    if (tablePos !== null) {
-      await harness.probeClickAndVerify(page, "body", tablePos, { typeChar: "Z" });
-    }
+    // 1b. 3-Way Triangle inside a REAL table cell (layout-derived probe, not a guessed position)
+    const tableProbe = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getTableCellCaretProbe?.() ?? null,
+    );
+    expect(
+      tableProbe,
+      "Expected a layout-derived table-cell caret probe in the report template",
+    ).not.toBeNull();
+    expect(tableProbe!.pos).toBeGreaterThan(200);
+    await harness.scrollToPage(page, tableProbe!.pageIndex);
+    const visibleTableProbe = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getTableCellCaretProbe?.() ?? null,
+    );
+    expect(visibleTableProbe).not.toBeNull();
+    expect(visibleTableProbe!.rect.top).toBeGreaterThan(80);
+    expect(visibleTableProbe!.rect.top).toBeLessThan(900 - 40);
+    const tableClick = await harness.probeClickAndVerify(page, "body", visibleTableProbe!.pos, {
+      typeChar: "Z",
+    });
+    expect(tableClick.actualSelectionAfterClick?.head).toBe(visibleTableProbe!.pos);
 
     // 1c. 3-Way Triangle on the Landscape section (last page of report)
     const pageCount = await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getPageCount() ?? 1);
@@ -76,9 +89,7 @@ test.describe("@smoke Cross-Feature Roundtrip & 3-Way Triangle Invariant", () =>
       bodyLen + 200,
     );
     expect(landscapePos).not.toBeNull();
-    if (landscapePos !== null) {
-      await harness.probeClickAndVerify(page, "body", landscapePos, { typeChar: "Z" });
-    }
+    await harness.probeClickAndVerify(page, "body", landscapePos!, { typeChar: "Z" });
 
     // 2. Header Subflow Double-Click -> Type -> Exit -> Persisted
     await harness.scrollToPage(page, 0);
@@ -86,38 +97,33 @@ test.describe("@smoke Cross-Feature Roundtrip & 3-Way Triangle Invariant", () =>
       () => window.__DOC_ENGINE_HARNESS__?.getHeaderFooterBandScreenRect(0, "header") ?? null,
     );
     expect(headerBand).not.toBeNull();
-    if (headerBand) {
-      await page.mouse.dblclick(
-        headerBand.left + headerBand.width / 2,
-        headerBand.top + headerBand.height / 2,
-      );
-      await expect(page.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
-      await expect
-        .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getActiveZone()))
-        .toBe("header");
+    await page.mouse.dblclick(
+      headerBand!.left + headerBand!.width / 2,
+      headerBand!.top + headerBand!.height / 2,
+    );
+    await expect(page.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getActiveZone()))
+      .toBe("header");
 
-      const hdrSeq = await harness.getRenderSeq();
-      await page.keyboard.type("LiveHeader");
-      await harness.waitForRenderBump(page, hdrSeq);
+    const hdrSeq = await harness.getRenderSeq();
+    await page.keyboard.type("LiveHeader");
+    await harness.waitForRenderBump(page, hdrSeq);
 
-      // Exit header subflow by double-clicking body caret area
-      const bodyCaret = await page.evaluate(
-        () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 2) ?? null,
-      );
-      if (bodyCaret) {
-        await page.mouse.dblclick(bodyCaret.left + 4, bodyCaret.top + bodyCaret.height / 2);
-      } else {
-        await page.getByTestId(TEST_IDS.btnExitSubflow).click();
-      }
-      await expect
-        .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getActiveZone()))
-        .toBe("body");
+    // Exit header subflow by double-clicking body caret area
+    const bodyCaret = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getCaretScreenRect("body", 2) ?? null,
+    );
+    expect(bodyCaret, "Body caret must be available to exit the header subflow").not.toBeNull();
+    await page.mouse.dblclick(bodyCaret!.left + 4, bodyCaret!.top + bodyCaret!.height / 2);
+    await expect
+      .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getActiveZone()))
+      .toBe("body");
 
-      const headerText = await page.evaluate(
-        () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("header") ?? "",
-      );
-      expect(headerText).toContain("LiveHeader");
-    }
+    const headerText = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("header") ?? "",
+    );
+    expect(headerText).toContain("LiveHeader");
 
     // 3. Float Box Drag + Single-Step Mod+Z Undo
     let floatBefore = await page.evaluate(
@@ -131,50 +137,42 @@ test.describe("@smoke Cross-Feature Roundtrip & 3-Way Triangle Invariant", () =>
         () => window.__DOC_ENGINE_HARNESS__?.getFloatObstacleScreenRect(0) ?? null,
       );
     }
-    expect(floatBefore).not.toBeNull();
-    if (floatBefore) {
-      const startX = floatBefore.left + floatBefore.width / 2;
-      const startY = floatBefore.top + floatBefore.height / 2;
-      const dragSeq = await harness.getRenderSeq();
-      await page.mouse.move(startX, startY);
-      await page.mouse.down();
-      await page.mouse.move(startX + 80, startY + 40, { steps: 6 });
-      await page.mouse.up();
-      await harness.waitForRenderBump(page, dragSeq);
+    expect(floatBefore, "Expected a floating obstacle box on Page 1").not.toBeNull();
+    const startX = floatBefore!.left + floatBefore!.width / 2;
+    const startY = floatBefore!.top + floatBefore!.height / 2;
+    const dragSeq = await harness.getRenderSeq();
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 80, startY + 40, { steps: 6 });
+    await page.mouse.up();
+    await harness.waitForRenderBump(page, dragSeq);
 
-      const floatAfter = await page.evaluate(
-        (fid) => window.__DOC_ENGINE_HARNESS__?.getFloatObstacleScreenRect(0, fid) ?? null,
-        floatBefore.floatId,
-      );
-      expect(floatAfter).not.toBeNull();
-      if (floatAfter) {
-        const movedDist =
-          Math.abs(floatAfter.left - floatBefore.left) + Math.abs(floatAfter.top - floatBefore.top);
-        expect(movedDist).toBeGreaterThan(20);
-      }
+    const floatAfter = await page.evaluate(
+      (fid) => window.__DOC_ENGINE_HARNESS__?.getFloatObstacleScreenRect(0, fid) ?? null,
+      floatBefore!.floatId,
+    );
+    expect(floatAfter, "Float box must still be reported after drag").not.toBeNull();
+    const movedDist =
+      Math.abs(floatAfter!.left - floatBefore!.left) + Math.abs(floatAfter!.top - floatBefore!.top);
+    expect(movedDist).toBeGreaterThan(20);
 
-      // Single-step Mod+Z Undo restores original float position
-      const undoSeq = await harness.getRenderSeq();
-      await page.keyboard.press("ControlOrMeta+z");
-      await harness.waitForRenderBump(page, undoSeq);
+    // Single-step Mod+Z Undo restores original float position
+    const undoSeq = await harness.getRenderSeq();
+    await page.keyboard.press("ControlOrMeta+z");
+    await harness.waitForRenderBump(page, undoSeq);
 
-      const floatRestored = await page.evaluate(
-        (fid) => window.__DOC_ENGINE_HARNESS__?.getFloatObstacleScreenRect(0, fid) ?? null,
-        floatBefore.floatId,
-      );
-      expect(floatRestored).not.toBeNull();
-      if (floatRestored) {
-        expect(Math.abs(floatRestored.left - floatBefore.left)).toBeLessThanOrEqual(3);
-        expect(Math.abs(floatRestored.top - floatBefore.top)).toBeLessThanOrEqual(3);
-      }
-    }
+    const floatRestored = await page.evaluate(
+      (fid) => window.__DOC_ENGINE_HARNESS__?.getFloatObstacleScreenRect(0, fid) ?? null,
+      floatBefore!.floatId,
+    );
+    expect(floatRestored, "Float box must be reported after undo").not.toBeNull();
+    expect(Math.abs(floatRestored!.left - floatBefore!.left)).toBeLessThanOrEqual(3);
+    expect(Math.abs(floatRestored!.top - floatBefore!.top)).toBeLessThanOrEqual(3);
 
     // 4. Dynamic {PAGE} Pill Two-Step Backspace Guard
     const p1Reset = await findVisibleCaretPosInViewport(page, 2, 20);
     expect(p1Reset).not.toBeNull();
-    if (p1Reset !== null) {
-      await harness.probeClickAndVerify(page, "body", p1Reset);
-    }
+    await harness.probeClickAndVerify(page, "body", p1Reset!);
     const insPageSeq = await harness.getRenderSeq();
     await page.getByTestId(toolbarBtnTestId("insert_page_number")).click();
     await harness.waitForRenderBump(page, insPageSeq);

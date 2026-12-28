@@ -7,6 +7,8 @@ import {
   MAX_REPORT_BYTES,
   type RawDiagnosticPayload,
   sanitizeTestSlug,
+  serializeDiagnosticReport,
+  writeDiagnosticBundle,
 } from "../../e2e/harness-diagnostic-reporter.ts";
 import { runLoreAndFlakeCheck } from "../../scripts/check-no-lore.ts";
 
@@ -100,10 +102,22 @@ describe("Bounded Agent Self-Repair Diagnostic Reporter", () => {
     };
 
     const report = buildBoundedDiagnosticReport(rawPayload);
-    const serialized = JSON.stringify(report);
+    const serialized = serializeDiagnosticReport(report);
     const byteLen = Buffer.byteLength(serialized, "utf8");
-
     expect(byteLen).toBeLessThanOrEqual(MAX_REPORT_BYTES);
+
+    // The cap must hold for the ACTUAL on-disk (pretty-printed) file, not a compact preview.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "doc-engine-reporter-test-"));
+    try {
+      const reportPath = writeDiagnosticBundle(tmpDir, "stress-payload", report);
+      const onDiskBytes = fs.statSync(reportPath).size;
+      expect(onDiskBytes).toBeLessThanOrEqual(MAX_REPORT_BYTES);
+      const parsed = JSON.parse(fs.readFileSync(reportPath, "utf8")) as typeof report;
+      expect(parsed.truncated).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
     expect(report.truncated).toBe(true);
     expect(report.mountedCanvases.length).toBeGreaterThan(0);
     expect(report.mountedCanvases.length).toBeLessThanOrEqual(10);

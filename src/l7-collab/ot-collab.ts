@@ -12,8 +12,8 @@ import {
   Mapping,
   rebaseStep,
   type Step,
-  type StepMap,
 } from "../l5-step/index.ts";
+import { prependRollbackToFrontier } from "./rollback-mapping.ts";
 
 export interface UnconfirmedStepEntry {
   readonly step: Step;
@@ -283,23 +283,6 @@ export function receiveAuthoritativeSteps(
   let rebaseFrontierMapping = remoteOnlyMappingAtBase;
   let replayForwardMapping = new Mapping();
   let droppedConflictSteps = 0;
-
-  const prependRollbackToFrontier = (
-    frontier: Mapping,
-    rollbackMap: StepMap,
-    rebasedMap?: StepMap,
-  ): Mapping => {
-    const shiftedMirrors = new Map<number, number>();
-    for (const [k, v] of frontier.mirrors) {
-      shiftedMirrors.set(k + 1, v + 1);
-    }
-    if (rebasedMap) {
-      const rebasedIdx = frontier.maps.length + 1;
-      shiftedMirrors.set(0, rebasedIdx);
-      return new Mapping([rollbackMap, ...frontier.maps, rebasedMap], shiftedMirrors);
-    }
-    return new Mapping([rollbackMap, ...frontier.maps], shiftedMirrors);
-  };
 
   for (let localOffset = 0; localOffset < remainingLocal.length; localOffset += 1) {
     const pending = remainingLocal[localOffset]!;
