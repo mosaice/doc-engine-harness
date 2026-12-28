@@ -393,6 +393,8 @@ describe("Property-DST: L6 Time-Travel & L7 CollabNetworkSandbox", () => {
     await fc.assert(propertyBody, { numRuns: NUM_RUNS });
     // HT-R3.1-2: Lock exact counterexample seed 1593384104 using Property (b)'s exact networkEventArb
     await fc.assert(propertyBody, { seed: 1593384104, numRuns: 100 });
+    // Round 4 Bonus Ratchet: Lock exact counterexample seed 9186688
+    await fc.assert(propertyBody, { seed: 9186688, numRuns: 100 });
   });
 
   it("locks previously failing PBT seeds (1593384104, -1529788699, -455882283, -517933146) at numRuns=100", async () => {
