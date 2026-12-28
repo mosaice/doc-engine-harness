@@ -17,7 +17,20 @@
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node"],
+    "jsx": "react-jsx"
   },
-  "include": ["src/**/*.ts", "host/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "workbench/**/*.ts", "vite.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "host/**/*.ts",
+    "host/**/*.tsx",
+    "workbench/**/*.ts",
+    "workbench/**/*.tsx",
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "scripts/**/*.ts",
+    "e2e/**/*.ts",
+    "vite.config.ts",
+    "playwright.config.ts"
+  ]
 }

@@ -44,7 +44,7 @@ function collectTsFiles(dir: string, out: string[] = []): string[] {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       collectTsFiles(full, out);
-    } else if (entry.isFile() && full.endsWith(".ts")) {
+    } else if (entry.isFile() && (full.endsWith(".ts") || full.endsWith(".tsx"))) {
       out.push(full);
     }
   }
@@ -59,7 +59,8 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
   for (const absFile of files) {
     const relFile = path.relative(rootDir, absFile).replaceAll(path.sep, "/");
     const sourceText = fs.readFileSync(absFile, "utf8");
-    const sf = ts.createSourceFile(relFile, sourceText, ts.ScriptTarget.ES2023, true);
+    const scriptKind = absFile.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(relFile, sourceText, ts.ScriptTarget.ES2023, true, scriptKind);
 
     const lineOf = (pos: number): number => sf.getLineAndCharacterOfPosition(pos).line + 1;
 

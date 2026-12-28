@@ -60,6 +60,12 @@ import {
 } from "../src/l9-view/index.ts";
 import { CanvasTextMeasurer } from "./canvas-measurer.ts";
 import {
+  DEFAULT_DEBUG_OVERLAY_OPTIONS,
+  type DebugOverlayOptions,
+  type PipelineTraceSnapshot,
+  type TimeTravelController,
+} from "./harness-contracts.ts";
+import {
   type EditorKeyAction,
   ImeClipboardBridge,
   type TextareaLike,
@@ -83,6 +89,7 @@ export interface MountEditorOptions {
   readonly caretBlinkMs?: number;
   readonly onChange?: () => void;
   readonly textarea?: TextareaLike;
+  readonly debugOverlays?: Partial<DebugOverlayOptions>;
 }
 
 export interface MountedDocumentEditor {
@@ -102,6 +109,13 @@ export interface MountedDocumentEditor {
   redo(): boolean;
   loadDocument(bundle: CanonicalDocBundle, syncedCollabVersion?: number): void;
   setSelection(candidate: SelectionCandidate): void;
+  setDebugOverlays(overlays: Partial<DebugOverlayOptions>): void;
+  getDebugOverlays(): DebugOverlayOptions;
+  getPipelineTrace(): readonly PipelineTraceSnapshot[];
+  getTimeTravel(): TimeTravelController;
+  subscribe(listener: () => void): () => void;
+  scrollToPage(pageIndex: number): void;
+  scrollToPosition(zone: SurfaceZone, pos: number): void;
   focus(): void;
   render(): void;
   destroy(): void;
@@ -1419,6 +1433,23 @@ export function mountEditor(
     }
   };
 
+  let debugOverlays: DebugOverlayOptions = {
+    ...DEFAULT_DEBUG_OVERLAY_OPTIONS,
+    ...options.debugOverlays,
+  };
+  const subscribers = new Set<() => void>();
+  const emptyPipelineTrace: readonly PipelineTraceSnapshot[] = [];
+  const timeTravelStub: TimeTravelController = {
+    getFrames: () => [],
+    getCurrentFrameIndex: () => 0,
+    isScrubbingReadOnly: () => false,
+    getBufferedRemotePacketCount: () => 0,
+    scrubTo: () => {},
+    stepPrev: () => {},
+    stepNext: () => {},
+    returnToLive: () => {},
+  };
+
   resetCaretBlink();
   render();
 
@@ -1488,6 +1519,22 @@ export function mountEditor(
       render();
       options.onChange?.();
     },
+    setDebugOverlays: (overlays: Partial<DebugOverlayOptions>) => {
+      debugOverlays = { ...debugOverlays, ...overlays };
+      render();
+      for (const listener of subscribers) listener();
+    },
+    getDebugOverlays: () => debugOverlays,
+    getPipelineTrace: () => emptyPipelineTrace,
+    getTimeTravel: () => timeTravelStub,
+    subscribe: (listener: () => void) => {
+      subscribers.add(listener);
+      return () => {
+        subscribers.delete(listener);
+      };
+    },
+    scrollToPage: (_pageIndex: number) => {},
+    scrollToPosition: (_zone: SurfaceZone, _pos: number) => {},
     focus: () => {
       imeBridge.focusEditorInput();
     },
@@ -1495,6 +1542,7 @@ export function mountEditor(
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
+      subscribers.clear();
       if (caretBlinkTimer !== null) {
         clearInterval(caretBlinkTimer);
         caretBlinkTimer = null;
