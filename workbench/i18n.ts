@@ -50,10 +50,10 @@ const ZH = {
     langGroupAria: "界面语言",
     langZhLabel: "中文",
     langEnLabel: "EN",
-    langTip: "切换界面语言（中文 / English）；当前：{current}",
+    langTip: "切换界面与示例文档语言（中文 / English）；当前：{current}",
     helpLabel: "帮助",
-    helpTip: "打开「帮助 / 快速上手」：三步上手、特殊能力入口说明与验证命令",
-    helpAria: "帮助与快速上手",
+    helpTip: "打开「帮助」：常用快捷键、验证命令与诊断路径",
+    helpAria: "快捷键与验证命令参考",
   },
   toolbar: {
     aria: "格式工具栏",
@@ -225,74 +225,12 @@ const ZH = {
     rebaseRebasedHint: "橙色条目表示该同步包在对方先提交后做了重排（OT）",
   },
   help: {
-    title: "帮助 / 快速上手",
-    subtitle: "多页分页文档引擎 v0.1（React 工作台 + 虚拟化多画布 + 九层内核）",
+    title: "快捷键与验证参考",
+    subtitle: "常用快捷键 · 仓库验证命令 · 诊断结果路径",
     closeLabel: "关闭",
     closeTip: "关闭帮助（Esc）",
-    introTitle: "这是什么",
-    introBody:
-      "一个多页分页文档引擎 v0.1：在浏览器里像用 Word / Google Docs 一样写长文档（自动分页、页眉页脚、表格跨页、批注、实时协同），底层是九层可验证内核，并附带架构透视与验收工具。",
-    stepsTitle: "三步上手",
-    step1Title: "1. 直接在白纸上打字",
-    step1Body:
-      "点击中间白纸区域即可输入；支持中文输入法、鼠标拖选、按住 Shift 扩展选区、Ctrl/⌘+A 全选、Ctrl/⌘+Z 撤销。",
-    step2Title: "2. 试试顶部工具栏",
-    step2Body:
-      "加粗 / 标题 1 / 插入表格 / 插入环绕图框；双击页面顶部或底部空白边缘可直接编辑页眉页脚。每个按钮悬停都有中文解释。",
-    step3Title: "3. 体验进阶能力",
-    step3Body:
-      "拖动环绕图框、添加批注；把「模板」切到「167 浮图压力文档」看 88 页长文档的流畅滚动；再开一个新标签页体验多标签实时协同。",
-    capsTitle: "特殊能力入口对照表",
-    capsHint:
-      "下面这些是本引擎特有的能力，入口都在顶部栏 / 工具栏，鼠标悬停按钮也会看到同样的解释：",
-    capsColumns: ["入口（工具栏按钮）", "点了会发生什么", "试一下"],
-    caps: [
-      {
-        entry: "环绕图框",
-        what: "在正文旁插入一个可拖动的浮动图框，正文会自动在它周围换行；拖动即可改位置，Ctrl/⌘+Z 一步撤销。",
-        tryIt: "把光标放在一段文字里 → 点「环绕图框」→ 在白纸上拖动它看文字重新环绕。",
-      },
-      {
-        entry: "插入分节符 / 切换横竖版",
-        what: "把文档分成多个「节」，每一节可以有自己的纸张方向（纵向 / 横向）和页眉页脚。",
-        tryIt: "点「插入分节符」另起一节，再点「切换横/竖版」看这一节变成横向。",
-      },
-      {
-        entry: "当前页码 {PAGE} / 总页数 {NUMPAGES}",
-        what: "插入会自动更新的页码 / 总页数字段；它们是整体字段，退格需按两次才会删除，防止误删。",
-        tryIt: "点「编辑页眉」进入页眉后插入，再看每一页页眉自动更新。",
-      },
-      {
-        entry: "隐藏空白页边",
-        what: "压缩非末页多余的空白页边距（页眉、页脚也会暂时收起），让长文档浏览更紧凑；只影响显示，不改正文内容。",
-        tryIt: "切到「167 浮图压力文档」后开关它，对比页面之间的空白。",
-      },
-      {
-        entry: "只读模式",
-        what: "开启后整篇文档禁止编辑，适合演示或评审时防误操作；再点一次恢复可编辑。",
-        tryIt: "开启后在正文打字，会看到「只读模式」的提示。",
-      },
-      {
-        entry: "结构保护（修订守卫）",
-        what: "开启后拦截分节、表格行增删等结构性改动，定稿阶段防误改；正文文字仍可修改。",
-        tryIt: "开启后再点「插入表格」或「删除当前行」，会被拒绝并说明原因。",
-      },
-      {
-        entry: "添加批注 / 添加书签",
-        what: "给选中的文字加上批注或书签；右上角「批注」按钮会显示数量，右侧面板可点击跳回原文。",
-        tryIt: "选中一段文字 → 点「添加批注」→ 输入内容回车 → 在右侧面板点卡片跳回。",
-      },
-      {
-        entry: "多标签页实时协同",
-        what: "在同一浏览器再开一个标签页打开本页面，两边会实时同步；主标签（Leader）统一排序，跟随标签自动对齐，主标签关闭后自动切换。",
-        tryIt: "点右上角「协同中」按钮确认开启 → 新标签页打开同一地址 → 任意一边打字看另一边同步。",
-      },
-      {
-        entry: "格式刷（单击 / 双击）",
-        what: "把一处文字的格式复制到别处：把光标放在带格式的文字上（或选中它），点「格式刷」，再拖选要刷的目标文字。单击只用一次，双击可连续刷多段（再点一次或按 Esc 取消）。",
-        tryIt: "把一段文字加粗 → 点「格式刷」→ 拖选另一段文字。",
-      },
-    ],
+    docPointer:
+      "项目简介、九层架构与各能力交互说明已直接写在当前示例文档中（可在顶部「模板」下拉切换《项目总览与九层架构》或《全量元素交互示例》）。",
     shortcutsTitle: "常用快捷键",
     shortcuts: [
       { keys: "Ctrl/⌘ + Z", action: "撤销" },
@@ -302,11 +240,11 @@ const ZH = {
       { keys: "Ctrl/⌘ + U", action: "下划线" },
       { keys: "Ctrl/⌘ + A", action: "全选" },
     ],
-    verifyTitle: "验证入口（开发者 / 验收）",
+    verifyTitle: "验证命令与诊断路径",
     verifyHint: "在仓库根目录执行以下命令即可复验：",
     verifyRows: [
       {
-        cmd: "pnpm exec playwright test",
+        cmd: "pnpm exec playwright test --retries=0",
         what: "真实 Chromium 端到端验收（合成像素墨迹、点击坐标、协同、文件往返、界面与双语），0 重试 0 报错",
       },
       {
@@ -322,15 +260,12 @@ const ZH = {
         what: "生产构建",
       },
     ],
-    verifyWhereTitle: "结果看哪里",
+    verifyWhereTitle: "诊断结果看哪里",
     verifyWhere:
-      "命令结果直接看终端输出；Playwright 失败时会在 test-results/agent-diagnostics/<用例名>/ 生成 report.json 与 failure-tab-0.png 诊断包；更完整的说明见仓库根目录 README.md 的「快速开始」「界面入口导览」「验证入口」。",
-    readmeHint: "README.md 的「快速开始」与「验证入口」小节有对应的中英文说明。",
-    archNote:
-      "想了解引擎内部？点顶部【架构透视】查看九层运行流水、分页复用热力图与双画布 OT 演练。",
+      "命令结果直接看终端输出；Playwright 失败时会在 test-results/agent-diagnostics/<用例名>/ 生成 report.json 与 failure-tab-0.png 诊断包；更多说明见 README.md。",
   },
   onboarding: {
-    hint: "第一次使用？点右上角「帮助」查看快速上手与能力说明",
+    hint: "第一次使用？当前文档即交互导览；点右上角「帮助」查看快捷键与验证命令",
     dismissLabel: "知道了",
     dismissTip: "关闭这条新手提示",
   },
@@ -452,11 +387,10 @@ const EN: UiCopy = {
     langGroupAria: "Interface language",
     langZhLabel: "中文",
     langEnLabel: "EN",
-    langTip: "Switch interface language (中文 / English); current: {current}",
+    langTip: "Switch UI & specimen document language (中文 / English); current: {current}",
     helpLabel: "Help",
-    helpTip:
-      "Open Help / Quick Start: 3-step onboarding, special capability guide and verification commands",
-    helpAria: "Help and quick start",
+    helpTip: "Open Help: keyboard shortcuts, verification commands and diagnostic paths",
+    helpAria: "Shortcuts and verification reference",
   },
   toolbar: {
     aria: "Formatting toolbar",
@@ -640,79 +574,12 @@ const EN: UiCopy = {
     rebaseRebasedHint: "Orange entries were rebased (OT) because the other side committed first",
   },
   help: {
-    title: "Help / Quick Start",
-    subtitle:
-      "Multi-page document engine v0.1 (React workbench + virtualized canvases + 9-layer kernel)",
+    title: "Shortcuts & Verification Reference",
+    subtitle: "Keyboard shortcuts · Verification commands · Diagnostic paths",
     closeLabel: "Close",
     closeTip: "Close help (Esc)",
-    introTitle: "What is this?",
-    introBody:
-      "A multi-page paged document engine v0.1: write long documents in the browser like Word / Google Docs (auto pagination, headers & footers, cross-page tables, comments, live collaboration) on top of a verifiable 9-layer kernel, with an Architecture Lab for demos and acceptance.",
-    stepsTitle: "Three steps to start",
-    step1Title: "1. Type on the page",
-    step1Body:
-      "Click the white page and type; supports CJK IME, mouse drag selection, Shift+click extend, Ctrl/⌘+A select all, Ctrl/⌘+Z undo.",
-    step2Title: "2. Try the toolbar",
-    step2Body:
-      "Bold / Heading 1 / insert table / insert floating wrap box; double-click the top or bottom page margin to edit headers and footers. Hover any button for a plain-language tooltip.",
-    step3Title: "3. Try advanced capabilities",
-    step3Body:
-      "Drag a floating box, add a comment; switch Template to “167-Float Stress Corpus” to scroll an 88-page document; open a second tab to see multi-tab live sync.",
-    capsTitle: "Special capability entry guide",
-    capsHint:
-      "These capabilities are specific to this engine; all entries live in the top bar / toolbar and show the same explanations on hover:",
-    capsColumns: ["Entry (toolbar button)", "What happens", "Try it"],
-    caps: [
-      {
-        entry: "Floating Wrap Box",
-        what: "Inserts a draggable floating box beside the body text; text reflows around it. Drag to move, Ctrl/⌘+Z undoes in one step.",
-        tryIt:
-          "Put the caret in a paragraph → click “Floating Wrap Box” → drag it on the page and watch text wrap.",
-      },
-      {
-        entry: "Section Break / Toggle Orientation",
-        what: "Splits the document into sections; each section can have its own paper orientation (portrait/landscape) and headers/footers.",
-        tryIt: "Click “Section Break” to start a section, then “Portrait / Landscape” to flip it.",
-      },
-      {
-        entry: "Page {PAGE} / Total {NUMPAGES}",
-        what: "Inserts auto-updating page number / total pages fields; they are atomic, so Backspace needs two presses to avoid accidental deletion.",
-        tryIt: "Click “Edit Header”, insert them in the header and watch every page header update.",
-      },
-      {
-        entry: "Hide Whitespace",
-        what: "Compresses extra blank page margins on non-final pages (headers and footers are hidden temporarily too) so long documents scroll tighter; display only, never edits content.",
-        tryIt: "Switch to “167-Float Stress Corpus” and toggle it to compare page gaps.",
-      },
-      {
-        entry: "Read-Only Mode",
-        what: "Locks the whole document against editing, handy for demos and reviews; click again to restore editing.",
-        tryIt: "Turn it on and try typing in the body to see the read-only notice.",
-      },
-      {
-        entry: "Structural Guard (Revision Guard)",
-        what: "Blocks structural edits such as section breaks and table row insertion/deletion while finalizing; body text stays editable.",
-        tryIt:
-          "Turn it on and click “Insert Table” or “Delete Row” to see the plain-language rejection.",
-      },
-      {
-        entry: "Add Comment / Add Bookmark",
-        what: "Attaches a comment or bookmark to the selected text; the Comments button shows the count and the side panel jumps back to the range.",
-        tryIt:
-          "Select text → click “Add Comment” → type and press Enter → click the card in the panel to jump back.",
-      },
-      {
-        entry: "Multi-tab Live Sync",
-        what: "Open this page in a second tab of the same browser and both tabs sync live; the leader tab orders edits, followers align automatically, and leadership fails over when the leader closes.",
-        tryIt:
-          "Click the “Live” pill to confirm sync is on → open the same URL in a new tab → type on either side.",
-      },
-      {
-        entry: "Format Painter (single / double click)",
-        what: "Copies formatting from the text at the caret (or the selected text): click once to paint one range, double-click to lock and paint many (click again or press Esc to cancel).",
-        tryIt: "Bold a phrase → click “Format Painter” → drag over another phrase.",
-      },
-    ],
+    docPointer:
+      "The project overview, 9-layer architecture, and interactive capability notes live directly in the loaded document (switch templates in the top bar for Overview & 9-Layer Architecture or All-Elements Interactive Showcase).",
     shortcutsTitle: "Keyboard shortcuts",
     shortcuts: [
       { keys: "Ctrl/⌘ + Z", action: "Undo" },
@@ -722,11 +589,11 @@ const EN: UiCopy = {
       { keys: "Ctrl/⌘ + U", action: "Underline" },
       { keys: "Ctrl/⌘ + A", action: "Select all" },
     ],
-    verifyTitle: "Verification entry (developer / acceptance)",
+    verifyTitle: "Verification commands & diagnostic paths",
     verifyHint: "Run these commands in the repository root to re-verify:",
     verifyRows: [
       {
-        cmd: "pnpm exec playwright test",
+        cmd: "pnpm exec playwright test --retries=0",
         what: "Real Chromium E2E acceptance (composited ink pixels, click coordinates, collaboration, file round-trip, UI & bilingual) with 0 retries and 0 errors",
       },
       {
@@ -742,16 +609,12 @@ const EN: UiCopy = {
         what: "Production build",
       },
     ],
-    verifyWhereTitle: "Where to read results",
+    verifyWhereTitle: "Where to read diagnostics",
     verifyWhere:
-      "Command results print to the terminal; when Playwright fails it writes report.json and failure-tab-0.png to test-results/agent-diagnostics/<test-slug>/; see README.md sections “Quick Start”, “UI Entry Guide” and “Verification Entry” for the full guide.",
-    readmeHint:
-      "README.md has matching Chinese and English sections for Quick Start and Verification Entry.",
-    archNote:
-      "Curious about the internals? Click “Architecture Lab” in the top bar for the 9-layer pipeline, reuse heatmap and dual-canvas OT rehearsal.",
+      "Command results print to the terminal; when Playwright fails it writes report.json and failure-tab-0.png to test-results/agent-diagnostics/<test-slug>/; see README.md for the full guide.",
   },
   onboarding: {
-    hint: "First time here? Click “Help” in the top-right for quick start and capability guide",
+    hint: "First time here? This document is an interactive guide; click “Help” in the top-right for shortcuts & verification commands",
     dismissLabel: "Got it",
     dismissTip: "Dismiss this onboarding hint",
   },

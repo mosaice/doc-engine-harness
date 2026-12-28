@@ -102,74 +102,11 @@ export function HelpGuideModal(props: HelpGuideModalProps) {
         </div>
 
         <div className="doc-scroll space-y-5 overflow-y-auto px-5 py-4 text-xs leading-relaxed text-slate-700">
-          {/* 1. What is this */}
-          <section
-            data-testid={TEST_IDS.helpSectionIntro}
-            className="rounded-xl bg-indigo-50/60 p-3.5"
-          >
-            <h3 className="mb-1 text-sm font-bold text-indigo-950">{copy.introTitle}</h3>
-            <p className="text-[12px] text-slate-700">{copy.introBody}</p>
-          </section>
+          <p className="rounded-lg bg-indigo-50/70 px-3.5 py-2.5 text-[12px] text-indigo-950">
+            {copy.docPointer}
+          </p>
 
-          {/* 2. Three steps */}
-          <section data-testid={TEST_IDS.helpSectionSteps}>
-            <h3 className="mb-2 text-sm font-bold text-slate-900">{copy.stepsTitle}</h3>
-            <div className="grid gap-2 sm:grid-cols-3">
-              {[
-                { t: copy.step1Title, b: copy.step1Body },
-                { t: copy.step2Title, b: copy.step2Body },
-                { t: copy.step3Title, b: copy.step3Body },
-              ].map((step) => (
-                <div
-                  key={step.t}
-                  className="rounded-lg border border-slate-200 bg-white p-3 shadow-2xs"
-                >
-                  <div className="mb-1 text-xs font-bold text-slate-900">{step.t}</div>
-                  <p className="text-[11px] text-slate-600">{step.b}</p>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* 3. Special capability entry guide */}
-          <section data-testid={TEST_IDS.helpSectionCapabilities}>
-            <h3 className="mb-1 text-sm font-bold text-slate-900">{copy.capsTitle}</h3>
-            <p className="mb-2 text-[11px] text-slate-500">{copy.capsHint}</p>
-            <div className="overflow-hidden rounded-lg border border-slate-200">
-              <table className="w-full table-fixed border-collapse text-left text-[11px]">
-                <thead className="bg-slate-100 text-slate-600">
-                  <tr>
-                    <th className="w-[20%] border-b border-slate-200 px-3 py-1.5 font-semibold">
-                      {copy.capsColumns[0]}
-                    </th>
-                    <th className="w-[45%] border-b border-slate-200 px-3 py-1.5 font-semibold">
-                      {copy.capsColumns[1]}
-                    </th>
-                    <th className="w-[35%] border-b border-slate-200 px-3 py-1.5 font-semibold">
-                      {copy.capsColumns[2]}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {copy.caps.map((cap) => (
-                    <tr key={cap.entry} className="align-top even:bg-slate-50/60">
-                      <td className="border-b border-slate-100 px-3 py-2 font-semibold text-slate-900">
-                        {cap.entry}
-                      </td>
-                      <td className="border-b border-slate-100 px-3 py-2 text-slate-700">
-                        {cap.what}
-                      </td>
-                      <td className="border-b border-slate-100 px-3 py-2 text-slate-600">
-                        {cap.tryIt}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          {/* 4. Shortcuts */}
+          {/* Keyboard shortcuts */}
           <section data-testid={TEST_IDS.helpSectionShortcuts}>
             <h3 className="mb-2 text-sm font-bold text-slate-900">{copy.shortcutsTitle}</h3>
             <div className="flex flex-wrap gap-1.5">
@@ -187,7 +124,7 @@ export function HelpGuideModal(props: HelpGuideModalProps) {
             </div>
           </section>
 
-          {/* 5. Verification entry */}
+          {/* Verification commands & diagnostic paths */}
           <section data-testid={TEST_IDS.helpSectionVerification}>
             <h3 className="mb-1 text-sm font-bold text-slate-900">{copy.verifyTitle}</h3>
             <p className="mb-2 text-[11px] text-slate-500">{copy.verifyHint}</p>
@@ -209,8 +146,6 @@ export function HelpGuideModal(props: HelpGuideModalProps) {
                 {copy.verifyWhereTitle}
               </div>
               <p className="text-[11px] text-emerald-900">{copy.verifyWhere}</p>
-              <p className="mt-1 text-[11px] text-emerald-900/80">{copy.readmeHint}</p>
-              <p className="mt-1 text-[11px] text-emerald-900/80">{copy.archNote}</p>
             </div>
           </section>
         </div>

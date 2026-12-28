@@ -254,37 +254,18 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
       .toBe("editor");
     await expect(closeBtn).toBeVisible();
 
-    // What is this + three steps
-    await expect(modal).toContainText("这是什么");
-    await expect(modal).toContainText("多页分页文档引擎 v0.1");
-    await expect(modal).toContainText("三步上手");
-    await expect(modal).toContainText("直接在白纸上打字");
-    await expect(modal).toContainText("试试顶部工具栏");
-    await expect(modal).toContainText("体验进阶能力");
-
-    // Special capability entry table: one row per engine-specific capability
-    await expect(modal).toContainText("特殊能力入口对照表");
-    const capsSection = modal.getByTestId(TEST_IDS.helpSectionCapabilities);
-    for (const entry of [
-      "环绕图框",
-      "插入分节符 / 切换横竖版",
-      "当前页码 {PAGE} / 总页数 {NUMPAGES}",
-      "隐藏空白页边",
-      "只读模式",
-      "结构保护（修订守卫）",
-      "添加批注 / 添加书签",
-      "多标签页实时协同",
-      "格式刷（单击 / 双击）",
-    ]) {
-      await expect(capsSection).toContainText(entry);
-    }
-    await expect(capsSection.locator("tbody tr")).toHaveCount(9);
+    // Streamlined Help modal points to the loaded living doc and keeps Shortcuts + Verification
+    await expect(modal).toContainText("快捷键与验证参考");
+    await expect(modal).toContainText("项目总览与九层架构");
+    const shortcutsSection = modal.getByTestId(TEST_IDS.helpSectionShortcuts);
+    await expect(shortcutsSection).toContainText("常用快捷键");
+    await expect(shortcutsSection).toContainText("Ctrl/⌘ + Z");
 
     // Verification entry section lists exact commands and where results live
-    await expect(modal).toContainText("验证入口（开发者 / 验收）");
+    await expect(modal).toContainText("验证命令与诊断路径");
     const verifySection = modal.getByTestId(TEST_IDS.helpSectionVerification);
     for (const cmd of [
-      "pnpm exec playwright test",
+      "pnpm exec playwright test --retries=0",
       "REQUIRE_DV=1 node scripts/gate.ts --force deep",
       "node scripts/check-no-lore.ts",
       "pnpm exec vite build",
@@ -428,17 +409,22 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
       const el = document.querySelector<HTMLSelectElement>(`[data-testid="${selectId}"]`);
       return el?.selectedOptions[0]?.textContent ?? "";
     }, TEST_IDS.templateSelect);
-    expect(selectText).toContain("Paged Report");
+    expect(selectText).toContain("Overview & 9-Layer Architecture");
 
-    // Help modal is fully English
+    // Switching language also reloads the active document in the target language
+    const enDocBody = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(enDocBody).toContain("Overview & 9-Layer Architecture");
+    expect(enDocBody).not.toContain("项目总览与九层架构");
+
+    // Help modal is fully English (streamlined reference)
     await page.getByTestId(TEST_IDS.btnHelpGuide).click();
     const modal = page.getByTestId(TEST_IDS.helpGuideModal);
-    await expect(modal).toContainText("Help / Quick Start");
-    await expect(modal).toContainText("What is this?");
-    await expect(modal).toContainText("Three steps to start");
-    await expect(modal).toContainText("Special capability entry guide");
-    await expect(modal).toContainText("Floating Wrap Box");
-    await expect(modal).toContainText("Verification entry (developer / acceptance)");
+    await expect(modal).toContainText("Shortcuts & Verification Reference");
+    await expect(modal).toContainText("Overview & 9-Layer Architecture");
+    await expect(modal).toContainText("Keyboard shortcuts");
+    await expect(modal).toContainText("Verification commands & diagnostic paths");
     await expect(modal).toContainText("REQUIRE_DV=1 node scripts/gate.ts --force deep");
     await page.getByTestId(TEST_IDS.helpGuideClose).click();
     await expect(modal).toHaveCount(0);
@@ -461,7 +447,7 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     await expect(otLab).toContainText("Peer A (Collaborator A)");
     await expect(otLab).toContainText("Peer B (Collaborator B)");
 
-    // Switch back to Chinese: everything reverts
+    // Switch back to Chinese: both UI and loaded document revert
     await page.getByTestId(TEST_IDS.modeSwitchEditor).click();
     await page.getByTestId(TEST_IDS.btnLangZh).click();
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
@@ -469,6 +455,10 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     await expect(page.getByTestId(toolbarGroupTestId("history"))).toHaveText("历史 / 剪贴板");
     await expect(page.getByTestId(TEST_IDS.btnHelpGuide)).toHaveText("帮助");
     expect(await page.evaluate(() => localStorage.getItem("docengine.locale"))).toBe("zh");
+    const zhDocBody = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(zhDocBody).toContain("项目总览与九层架构");
 
     // English choice survives a reload (localStorage memory)
     await page.getByTestId(TEST_IDS.btnLangEn).click();
@@ -1038,5 +1028,289 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     );
     expect(textAfterAttemptedUndo).toContain("LOCKED_TEXT");
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
+
+  test("all_elements showcase renders headings, marks, table, float box, and pre-populated annotations in both ZH and EN @deep", async ({
+    page,
+    harness,
+  }) => {
+    await page.goto("/");
+    await harness.waitForHarnessReady();
+
+    const loadSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.templateSelect).selectOption("all_elements");
+    await harness.waitForRenderBump(page, loadSeq);
+
+    const zhBody = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(zhBody).toContain("全量元素交互示例");
+    expect(zhBody).toContain("结构化表格");
+    expect(zhBody).toContain("浮图环绕示例");
+
+    const floatRect = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getFloatObstacleScreenRect(0) ?? null,
+    );
+    expect(floatRect).not.toBeNull();
+
+    // Pre-populated comment + bookmark annotations are listed in the sidebar
+    await page.getByTestId(TEST_IDS.btnToggleAnnotations).click();
+    const list = page.getByTestId(TEST_IDS.annotationsList);
+    await expect(list).toBeVisible();
+    await expect(list).toContainText("示例批注");
+    await expect(list).toContainText("书签");
+
+    // Switching to EN reloads the showcase document in English with English annotations
+    const enSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, enSeq);
+    const enBody = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(enBody).toContain("All-Elements Interactive Showcase");
+    expect(enBody).toContain("Structured Table");
+    await expect(list).toContainText("Sample comment");
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
+
+  test("Op 7.1 regressions: inline bar closes, read-only persists on locale switch, scroll resets, template select persists on reload, and page counts match @deep", async ({
+    page,
+    harness,
+  }) => {
+    await page.goto("/");
+    await harness.waitForHarnessReady();
+
+    // 5a) EN report renders exactly 3 pages (no orphan Page 4)
+    const enReportSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, enReportSeq);
+    const enReportPages = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getPageCount() ?? 0,
+    );
+    expect(enReportPages).toBe(3);
+
+    // 3) Scroll down to Page 3 of report -> switch locale/template -> editor-stage.scrollTop === 0
+    await harness.scrollToPage(page, 2);
+    const scrolledTop = await page.evaluate(
+      (stageId) => document.querySelector(`[data-testid="${stageId}"]`)?.scrollTop ?? 0,
+      TEST_IDS.editorStage,
+    );
+    expect(scrolledTop).toBeGreaterThan(200);
+    const zhReportSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangZh).click();
+    await harness.waitForRenderBump(page, zhReportSeq);
+    const resetTop = await page.evaluate(
+      (stageId) => document.querySelector(`[data-testid="${stageId}"]`)?.scrollTop ?? -1,
+      TEST_IDS.editorStage,
+    );
+    expect(resetTop).toBe(0);
+
+    // 1) Open inline annotation bar -> switch locale EN -> bar closes cleanly
+    await harness.probeClickAndVerify(page, "body", 2);
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.press(`${mod}+a`);
+    await harness.waitForIdle();
+    await page.getByTestId(toolbarBtnTestId("add_comment")).click();
+    await expect(page.getByTestId(TEST_IDS.inlineAnnotationBar)).toBeVisible();
+    const closeBarSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, closeBarSeq);
+    await expect(page.getByTestId(TEST_IDS.inlineAnnotationBar)).toHaveCount(0);
+
+    // 2) Read-Only mode ON -> switch locale ZH -> Read-Only stays ON, UI switches without unlocking
+    const roBtn = page.getByTestId(toolbarBtnTestId("read_only"));
+    await roBtn.click();
+    await expect(roBtn).toHaveAttribute("aria-pressed", "true");
+    const roLangSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangZh).click();
+    await harness.waitForRenderBump(page, roLangSeq);
+    await expect(roBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId(TEST_IDS.btnHelpGuide)).toHaveText("帮助");
+    await roBtn.click();
+    await expect(roBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 5b) all_elements renders 1 page in both ZH and EN
+    const allZhSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.templateSelect).selectOption("all_elements");
+    await harness.waitForRenderBump(page, allZhSeq);
+    expect(await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getPageCount() ?? 0)).toBe(1);
+
+    const allEnSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, allEnSeq);
+    expect(await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getPageCount() ?? 0)).toBe(1);
+
+    // 4) Reload page after selecting all_elements -> <select> restores "all_elements"
+    await page.reload();
+    await harness.waitForHarnessReady();
+    await expect(page.getByTestId(TEST_IDS.templateSelect)).toHaveValue("all_elements");
+
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
+
+  test("Op 7.2 regressions: edited draft survives reload+locale switch, standalone edit survives, header subflow edit survives, 2-tab v0 leader keeps lease on locale switch @deep", async ({
+    browser,
+    harness,
+  }) => {
+    // 1) Single-tab edit -> page reload (restored at v0) -> click EN -> saved draft preserved
+    const ctx1 = await browser.newContext();
+    try {
+      const page = await ctx1.newPage();
+      await page.goto("/");
+      await harness.waitForHarnessReady(page);
+      const typeSeq = await harness.getRenderSeq(page);
+      await harness.probeClickAndVerify(page, "body", 2);
+      await page.keyboard.type("USER_SAVED_WORK_");
+      await harness.waitForRenderBump(page, typeSeq);
+      await expect
+        .poll(() =>
+          page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+        )
+        .toContain("USER_SAVED_WORK_");
+
+      await page.reload();
+      await harness.waitForHarnessReady(page);
+      await expect
+        .poll(() =>
+          page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+        )
+        .toContain("USER_SAVED_WORK_");
+
+      await page.getByTestId(TEST_IDS.btnLangEn).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await expect(page.getByTestId(TEST_IDS.btnHelpGuide)).toHaveText("Help");
+      const textAfterEn = await page.evaluate(
+        () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+      );
+      expect(textAfterEn).toContain("USER_SAVED_WORK_");
+      expect(harness.getConsoleAndPageErrors()).toEqual([]);
+    } finally {
+      await ctx1.close();
+    }
+
+    // 2) Standalone mode (live sync OFF) -> edit -> click EN -> offline edit preserved
+    const ctx2 = await browser.newContext();
+    try {
+      const page = await ctx2.newPage();
+      await page.goto("/");
+      await harness.waitForHarnessReady(page);
+      await page.getByTestId(TEST_IDS.syncStatusPill).click();
+      await expect
+        .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus?.()?.mode))
+        .toBe("standalone");
+
+      const typeSeq = await harness.getRenderSeq(page);
+      await harness.probeClickAndVerify(page, "body", 2);
+      await page.keyboard.type("OFFLINE_EDIT_");
+      await harness.waitForRenderBump(page, typeSeq);
+      await expect
+        .poll(() =>
+          page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? ""),
+        )
+        .toContain("OFFLINE_EDIT_");
+
+      await page.getByTestId(TEST_IDS.btnLangEn).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await expect(page.getByTestId(TEST_IDS.btnHelpGuide)).toHaveText("Help");
+      const textAfterEn = await page.evaluate(
+        () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+      );
+      expect(textAfterEn).toContain("OFFLINE_EDIT_");
+      expect(harness.getConsoleAndPageErrors()).toEqual([]);
+    } finally {
+      await ctx2.close();
+    }
+
+    // 3) Header subflow edit -> click EN -> header edit preserved
+    const ctx3 = await browser.newContext();
+    try {
+      const page = await ctx3.newPage();
+      await page.goto("/");
+      await harness.waitForHarnessReady(page);
+      await page.getByTestId(toolbarBtnTestId("edit_header")).click();
+      await expect(page.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
+      const hdrSeq = await harness.getRenderSeq(page);
+      await page.keyboard.type("HDR_EDIT_");
+      await harness.waitForRenderBump(page, hdrSeq);
+      await page.getByTestId(TEST_IDS.btnExitSubflow).click();
+      await expect(page.getByTestId(TEST_IDS.subflowBanner)).toHaveCount(0);
+
+      await page.getByTestId(TEST_IDS.btnLangEn).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await expect(page.getByTestId(TEST_IDS.btnHelpGuide)).toHaveText("Help");
+
+      await page.getByTestId(toolbarBtnTestId("edit_header")).click();
+      await expect(page.getByTestId(TEST_IDS.subflowBanner)).toBeVisible();
+      const headerText = await page.evaluate(
+        () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("header") ?? "",
+      );
+      expect(headerText).toContain("HDR_EDIT_");
+      await page.getByTestId(TEST_IDS.btnExitSubflow).click();
+      expect(harness.getConsoleAndPageErrors()).toEqual([]);
+    } finally {
+      await ctx3.close();
+    }
+
+    // 4) 2-tab v0 Live Sync (Tab A Leader + Tab B Follower both at v0 in ZH) -> Tab A clicks EN
+    //    -> Tab A stays Leader (no failover / snap-back), UI switches to EN cleanly
+    const ctx4 = await browser.newContext();
+    try {
+      const pageA = await ctx4.newPage();
+      await pageA.goto("/");
+      await harness.waitForHarnessReady(pageA);
+      await expect
+        .poll(() =>
+          pageA.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getCollabStatus?.()?.isLeader),
+        )
+        .toBe(true);
+      const statusABefore = await pageA.evaluate(() =>
+        window.__DOC_ENGINE_HARNESS__?.getCollabStatus?.(),
+      );
+      expect(statusABefore?.version).toBe(0);
+
+      const pageB = await ctx4.newPage();
+      await pageB.goto("/");
+      await harness.waitForHarnessReady(pageB);
+      await expect
+        .poll(() =>
+          pageB.evaluate(() => {
+            const st = window.__DOC_ENGINE_HARNESS__?.getCollabStatus?.();
+            return st && st.mode === "LIVE" && !st.isLeader ? st.leaderId : null;
+          }),
+        )
+        .toBe(statusABefore?.clientId ?? "");
+
+      await pageA.getByTestId(TEST_IDS.btnLangEn).click();
+      await expect(pageA.locator("html")).toHaveAttribute("lang", "en");
+      await expect(pageA.getByTestId(TEST_IDS.btnHelpGuide)).toHaveText("Help");
+
+      // Wait for any BroadcastChannel election/snapshot bounce to settle if a bug exists
+      await expect
+        .poll(
+          () =>
+            pageA.evaluate(() => {
+              const st = window.__DOC_ENGINE_HARNESS__?.getCollabStatus?.();
+              return st ? `${st.isLeader}:${st.term}:${st.leaderId}` : "";
+            }),
+          { timeout: 2000 },
+        )
+        .toBe(`true:${statusABefore?.term}:${statusABefore?.clientId}`);
+
+      const statusAAfter = await pageA.evaluate(() =>
+        window.__DOC_ENGINE_HARNESS__?.getCollabStatus?.(),
+      );
+      expect(statusAAfter?.isLeader).toBe(true);
+      expect(statusAAfter?.term).toBe(statusABefore?.term);
+      expect(statusAAfter?.leaderId).toBe(statusABefore?.clientId);
+
+      // Tab A did not reload template over live room: UI is EN, body stays the synced ZH doc
+      const bodyA = await pageA.evaluate(
+        () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+      );
+      expect(bodyA).toContain("项目总览与九层架构");
+      expect(harness.getConsoleAndPageErrors()).toEqual([]);
+    } finally {
+      await ctx4.close();
+    }
   });
 });

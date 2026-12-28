@@ -27,11 +27,15 @@ export interface LiveSyncStatus {
   readonly clientId: string;
   readonly leaderId: string | null;
   readonly isLeader: boolean;
+  readonly hasPeers: boolean;
   readonly term: number;
   readonly version: number;
 }
 
-function createSyncLeaseAdapter(lockName: string): {
+function createSyncLeaseAdapter(
+  lockName: string,
+  onAfterLeaseChange?: () => void,
+): {
   readonly lease: SequencerLease;
   readonly dispose: () => void;
 } {
@@ -43,6 +47,7 @@ function createSyncLeaseAdapter(lockName: string): {
 
   const notify = (isLeader: boolean): void => {
     for (const listener of listeners) listener(isLeader);
+    onAfterLeaseChange?.();
   };
 
   return {
@@ -93,7 +98,29 @@ function createSyncLeaseAdapter(lockName: string): {
   };
 }
 
-function createSequencerBusAdapter(channelName: string): {
+function isMessageFromOtherPeer(msg: BroadcastWireMessage, ownClientId: string): boolean {
+  switch (msg.kind) {
+    case "LEADER_CLAIM":
+    case "LEADER_READY":
+    case "SNAPSHOT":
+      return msg.leaderId !== ownClientId;
+    case "PEER_STATE":
+      return msg.peerId !== ownClientId;
+    case "PROPOSE":
+    case "JOIN_REQ":
+    case "GAP_REQ":
+    case "SUBFLOW_PROPOSE":
+      return msg.clientId !== ownClientId;
+    case "COMMIT":
+    case "SUBFLOW_COMMIT":
+      return msg.envelopes.some((e) => e.clientId !== ownClientId);
+  }
+}
+
+function createSequencerBusAdapter(
+  channelName: string,
+  onIncoming?: (msg: BroadcastWireMessage) => void,
+): {
   readonly bus: SequencerBus;
   readonly close: () => void;
 } {
@@ -107,6 +134,7 @@ function createSequencerBusAdapter(channelName: string): {
         return raw.subscribe((incoming) => {
           // Structured-clone boundary: never trust the wire payload shape blindly.
           if (isBroadcastWireMessage(incoming)) {
+            onIncoming?.(incoming);
             listener(incoming);
           }
         });
@@ -131,6 +159,7 @@ export class LiveSyncController {
   private onSnapshotApplied: (version: number) => void = () => {};
 
   private syncActive = false;
+  private hasPeers = false;
   private batchInFlight = false;
   private sequencer: BroadcastSequencerCore | null = null;
   private busAdapter: ReturnType<typeof createSequencerBusAdapter> | null = null;
@@ -191,6 +220,7 @@ export class LiveSyncController {
         clientId: this.clientId,
         leaderId: null,
         isLeader: false,
+        hasPeers: false,
         term: 0,
         version: this.editor ? this.editor.getEngine().getCollabState().version : 0,
       };
@@ -201,6 +231,7 @@ export class LiveSyncController {
       clientId: this.clientId,
       leaderId: this.sequencer.getActiveLeaderId(),
       isLeader: this.sequencer.getIsLeader(),
+      hasPeers: this.hasPeers,
       term: this.sequencer.getTerm(),
       version: this.sequencer.getVersion(),
     };
@@ -294,8 +325,15 @@ export class LiveSyncController {
     const state = engine.getState();
     const subflows = editor.getSubflowManager().getCatalog();
 
-    this.busAdapter = createSequencerBusAdapter(BROADCAST_CHANNEL_NAME);
-    this.leaseAdapter = createSyncLeaseAdapter(LEADER_LOCK_NAME);
+    this.busAdapter = createSequencerBusAdapter(BROADCAST_CHANNEL_NAME, (msg) => {
+      if (!this.hasPeers && isMessageFromOtherPeer(msg, this.clientId)) {
+        this.hasPeers = true;
+        this.emit();
+      }
+    });
+    this.leaseAdapter = createSyncLeaseAdapter(LEADER_LOCK_NAME, () => {
+      this.emit();
+    });
 
     this.sequencer = new BroadcastSequencerCore({
       clientId: this.clientId,
@@ -400,6 +438,7 @@ export class LiveSyncController {
 
   public stop(): void {
     this.syncActive = false;
+    this.hasPeers = false;
     this.batchInFlight = false;
     this.unsubCommit?.();
     this.unsubCommit = null;

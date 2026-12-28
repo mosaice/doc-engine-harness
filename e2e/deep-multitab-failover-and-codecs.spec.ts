@@ -375,8 +375,8 @@ test.describe("@deep Multi-Tab Failover, Codec Roundtrips, IME & HTML Paste", ()
       const restoredBodyMd = await page.evaluate(
         () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
       );
-      expect(restoredBodyMd).toContain("Quarterly Architecture Summary");
-      expect(restoredBodyMd).toContain("Metric");
+      expect(restoredBodyMd).toContain("项目总览与九层架构");
+      expect(restoredBodyMd).toContain("架构层");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

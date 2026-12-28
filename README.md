@@ -25,13 +25,13 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 | --- | --- | --- |
 | 1 | 在中间白纸区域直接打字：支持中文输入法、鼠标拖选、Shift 扩选、`Ctrl/⌘+A` 全选、`Ctrl/⌘+Z` 撤销。 | Click the white page and type; supports CJK IME, mouse drag selection, Shift extend, `Ctrl/⌘+A`, `Ctrl/⌘+Z`. |
 | 2 | 试试顶部工具栏：加粗 / 标题 1 / 插入表格 / 环绕图框；双击页面顶部或底部空白边缘编辑页眉页脚。每个按钮悬停都有中文解释。 | Try the toolbar: Bold / Heading 1 / Insert Table / Floating Wrap Box; double-click the top or bottom page margin for headers and footers. Hover every button for an explanation. |
-| 3 | 把「模板」切到「167 浮图压力文档（约 88 页）」滚动长文档；再打开一个标签页体验多标签实时协同；点「架构透视」看九层内核实时运行。 | Switch Template to “167-Float Stress Corpus” and scroll; open a second tab for live sync; click “Architecture Lab” to watch the 9-layer engine live. |
+| 3 | 把「模板」切到「88 页 167 浮图性能压测」滚动长文档；再打开一个标签页体验多标签实时协同；点「架构透视」看九层内核实时运行。 | Switch Template to “88-Page 167-Float Benchmark” and scroll; open a second tab for live sync; click “Architecture Lab” to watch the 9-layer engine live. |
 
 ### 界面入口导览 / UI entry guide
 
 | 区域 / Area | 中文入口 | English entry | 说明 / Notes |
 | --- | --- | --- | --- |
-| 顶部栏左 / Top left | 品牌 + `模板` 下拉（空白文档 / 分页报告 / 中英混排 / 杂志图文混排 / 167 浮图压力文档） | Brand + `Template` select | 切换模板会替换当前文档内容，悬停有提示 |
+| 顶部栏左 / Top left | 品牌 + `模板` 下拉（项目总览与九层架构 / 排版设计与浮图环绕 / 中英混排与国际标准 / 88 页 167 浮图性能压测 / 全量元素交互示例 / 空白文档） | Brand + `Template` select (Overview & 9-Layer Architecture / Layout Design & Float Wrap / Bilingual CJK & Typography / 88-Page 167-Float Benchmark / All-Elements Interactive Showcase / Blank Document) | 切换模板会替换当前文档内容；切换 `中文 / EN` 会同步切换界面与文档语言 |
 | 顶部栏中 / Top center | `编辑文档` \| `架构透视` 分段开关 | `Edit Document` \| `Architecture Lab` | 编辑模式用于写作；「架构透视」用于实时观察内核与验收演示 |
 | 顶部栏右 / Top right | `新建`、`打开`（.docjson）、`保存`（.docjson）、`导入 MD`、`导出 MD`、清除草稿、`批注 (N)`、协同状态胶囊（`协同中 · 主标签/跟随标签` 或 `独立模式`）、`中文 / EN`、`帮助` | `New`, `Open` (.docjson), `Save` (.docjson), `Import MD`, `Export MD`, Clear Draft, `Comments (N)`, sync pill (`Live · Leader/Follower` or `Standalone`), `中文 / EN`, `Help` | 协同胶囊悬停解释 Leader/Follower 与独立模式；`帮助` 打开「帮助 / 快速上手」弹层 |
 | 工具栏分组 / Toolbar groups | 历史 / 剪贴板 · 文字样式 · 段落 · 插入 · 表格 · 插入 · 图框 / 分节 · 动态域 · 页码 · 页眉 / 页脚 · 审阅与视图 · 验收 / 开发 | History / Clipboard · Text Style · Paragraph · Insert · Table · Insert · Float / Section · Dynamic Fields · Header / Footer · Review & View · Acceptance / Developer | 每组有组名与分隔线；按钮均带图标 + 中文短标签 + 悬停解释（含快捷键与禁用原因） |
@@ -45,7 +45,7 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 | `环绕图框` | 在页面正文旁插入可拖拽的浮动图形框，正文自动环绕排版；可拖动并一键撤销 | 选中段落 → 点「环绕图框」→ 在白纸上拖动它 |
 | `插入分节符` / `切换横/竖版` | 把文档分成多个「节」，每节可拥有独立的纸张方向与页眉页脚 | 点「插入分节符」另起一节，再点「切换横/竖版」 |
 | `当前页码 {PAGE}` / `总页数 {NUMPAGES}` | 插入自动更新的页码/总页数字段；整体字段，退格需按两次以防误删 | 进入「编辑页眉」后插入，看每页页眉同步更新 |
-| `隐藏空白页边` | 压缩非末页多余的空白页边距（页眉、页脚也会暂时收起），只影响显示不改正文 | 打开「167 浮图压力文档」后开关对比 |
+| `隐藏空白页边` | 压缩非末页多余的空白页边距（页眉、页脚也会暂时收起），只影响显示不改正文 | 打开「88 页 167 浮图性能压测」后开关对比 |
 | `只读模式` | 整篇文档禁止编辑，适合演示或评审；再点一次恢复 | 开启后在正文打字，会看到只读提示 |
 | `结构保护`（修订守卫） | 拦截分节、表格行增删等结构性改动，正文仍可改 | 开启后点「插入表格」或「删除当前行」看中文拒绝原因 |
 | `添加批注` / `添加书签` | 给选中文字加批注或书签；右上角「批注」显示计数，面板可点击跳回原文 | 选中文字 → 添加批注 → 在右侧面板点卡片跳回 |
@@ -61,11 +61,11 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 | `node scripts/check-no-lore.ts` | 文档去黑话与 E2E 禁用固定等待校验 | 终端 `OK [check-no-lore]` |
 | `pnpm exec vite build` | 生产构建 | `dist/` 目录 |
 
-界面内入口：顶部栏右上角 **`帮助`**（`? 帮助 / 快速上手`）打开弹层，内含「这是什么 / 三步上手 / 特殊能力入口对照表 / 常用快捷键 / 验证入口（开发者 / 验收）/ 结果看哪里」。弹层默认关闭，冷启动界面保持干净；切换 `中文 / EN` 后弹层与全部按钮、悬停提示、架构透视面板同步切换语言。
+界面内入口：顶部栏右上角 **`帮助`** 打开精简的「快捷键与验证参考」弹层（常用快捷键、验证命令与诊断路径；项目简介、九层架构与各能力交互说明已直接写在默认加载的文档中）。弹层默认关闭，冷启动界面保持干净；切换 `中文 / EN` 后界面、弹层与当前文档内容同步切换语言。
 
 ### 操作指引（逐步点击路径）/ Walkthrough
 
-1. 中文：冷启动 → 状态栏可见新手提示（可点 `知道了` 关闭）→ 悬停任意工具栏按钮可看到浮层提示 → 点右上角 `帮助` 查看能力对照表 → 按 `Esc` 或 `关闭` 收起。
+1. 中文：冷启动 → 状态栏可见新手提示（可点 `知道了` 关闭）→ 悬停任意工具栏按钮可看到浮层提示 → 点右上角 `帮助` 查看快捷键与验证命令 → 按 `Esc` 或 `关闭` 收起。
 2. 英文：点击右上角 `EN` → 顶部栏、工具栏分组/按钮、悬停提示、`帮助` 弹层、`架构透视` 面板全部切换为英文（`document.documentElement.lang = "en"`，并写入 `localStorage`）→ 点击 `中文` 切回中文。
 3. 架构透视：点顶部 `架构透视` → 右侧展示「实时透视检查器 / 分页复用热力图（===）/ 事务窄腰检查器（L4 → L5）/ 历史快照回溯（只读）」，顶部子视图切到「双画布协同演练」查看「在途同步包队列 / 重排记录（OT）」。
 
