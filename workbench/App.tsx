@@ -13,9 +13,19 @@ import { AnnotationsSidebar } from "./components/AnnotationsSidebar.tsx";
 import { DualCanvasOtLab } from "./components/DualCanvasOtLab.tsx";
 import { EditorViewport } from "./components/EditorViewport.tsx";
 import { FormattingToolbar } from "./components/FormattingToolbar.tsx";
+import { HelpGuideModal } from "./components/HelpGuideModal.tsx";
 import { preventBlur } from "./components/prevent-blur.ts";
+import { TooltipLayer } from "./components/TooltipLayer.tsx";
 import { type AppMode, type ArchSubView, TopBar } from "./components/TopBar.tsx";
 import { XRayDrawer } from "./components/XRayDrawer.tsx";
+import {
+  describeDenial,
+  formatCopy,
+  type Locale,
+  readStoredLocale,
+  storeLocale,
+  UI_COPY,
+} from "./i18n.ts";
 import { DRAFT_STORAGE_KEY, LiveSyncController } from "./live-sync.ts";
 import { buildTemplatePreset, type TemplateId } from "./templates.ts";
 import { resolveActiveTimeTravel, resolveLatestPipelineTrace } from "./time-travel-bridge.ts";
@@ -45,6 +55,10 @@ export function App() {
   const [renderTick, setRenderTick] = useState(0);
   const bumpTick = useCallback(() => setRenderTick((t) => t + 1), []);
 
+  const [locale, setLocale] = useState<Locale>(() => readStoredLocale());
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
   const [mode, setMode] = useState<AppMode>("editor");
   const modeRef = useRef<AppMode>(mode);
   modeRef.current = mode;
@@ -59,6 +73,7 @@ export function App() {
   const [inlineAnnotationText, setInlineAnnotationText] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copy = UI_COPY[locale];
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -67,6 +82,14 @@ export function App() {
   }, []);
 
   const syncStatus = useSyncExternalStore(syncController.subscribe, syncController.getStatus);
+
+  // Persist & reflect the active interface language
+  useEffect(() => {
+    storeLocale(locale);
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+    }
+  }, [locale]);
 
   // Mount primary editor once
   useEffect(() => {
@@ -208,9 +231,13 @@ export function App() {
       syncController.restartIfActive();
       syncController.persistDraftIfAllowed();
       bumpTick();
-      showToast(`Loaded template: ${preset.label}`);
+      showToast(
+        formatCopy(copy.toasts.templateLoaded, {
+          name: locale === "zh" ? preset.labelZh : preset.label,
+        }),
+      );
     },
-    [bumpTick, editor, showToast, syncController],
+    [bumpTick, copy.toasts.templateLoaded, editor, locale, showToast, syncController],
   );
 
   const handleOpenDocJsonFile = useCallback(
@@ -223,12 +250,16 @@ export function App() {
         syncController.restartIfActive();
         syncController.persistDraftIfAllowed();
         bumpTick();
-        showToast(`Opened ${file.name}`);
+        showToast(formatCopy(copy.toasts.openedFile, { name: file.name }));
       } catch (err) {
-        showToast(`Failed to open .docjson: ${err instanceof Error ? err.message : String(err)}`);
+        showToast(
+          formatCopy(copy.toasts.openFailed, {
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
       }
     },
-    [bumpTick, editor, showToast, syncController],
+    [bumpTick, copy.toasts, editor, showToast, syncController],
   );
 
   const handleSaveDocJson = useCallback(() => {
@@ -240,8 +271,8 @@ export function App() {
       subflows: editor.getSubflowManager().getCatalog(),
     });
     downloadTextFile("document.docjson", content, "application/vnd.docengine+json");
-    showToast("Saved document.docjson");
-  }, [editor, showToast]);
+    showToast(copy.toasts.saved);
+  }, [copy.toasts.saved, editor, showToast]);
 
   const handleImportMdFile = useCallback(
     async (file: File) => {
@@ -253,12 +284,16 @@ export function App() {
         syncController.restartIfActive();
         syncController.persistDraftIfAllowed();
         bumpTick();
-        showToast(`Imported ${file.name}`);
+        showToast(formatCopy(copy.toasts.imported, { name: file.name }));
       } catch (err) {
-        showToast(`Failed to import .md: ${err instanceof Error ? err.message : String(err)}`);
+        showToast(
+          formatCopy(copy.toasts.importFailed, {
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
       }
     },
-    [bumpTick, editor, showToast, syncController],
+    [bumpTick, copy.toasts, editor, showToast, syncController],
   );
 
   const handleExportMd = useCallback(() => {
@@ -266,18 +301,18 @@ export function App() {
     const st = editor.getEngine().getState();
     const md = MarkdownCodec.serialize({ doc: st.doc, annotations: st.annotations });
     downloadTextFile("document.md", md, "text/markdown");
-    showToast("Exported document.md");
-  }, [editor, showToast]);
+    showToast(copy.toasts.exported);
+  }, [copy.toasts.exported, editor, showToast]);
 
   const handleClearDraft = useCallback(() => {
     syncController.clearDraft();
-    showToast("Cleared saved local draft");
-  }, [showToast, syncController]);
+    showToast(copy.toasts.draftCleared);
+  }, [copy.toasts.draftCleared, showToast, syncController]);
 
   const handleToggleSync = useCallback(() => {
     const enabled = syncController.toggle();
-    showToast(enabled ? "Multi-Tab Live Sync enabled" : "Switched to Standalone mode");
-  }, [showToast, syncController]);
+    showToast(enabled ? copy.toasts.syncEnabled : copy.toasts.syncDisabled);
+  }, [copy.toasts, showToast, syncController]);
 
   const handleConfirmInlineAnnotation = useCallback(() => {
     if (!editor || !inlineAnnotationKind) return;
@@ -288,7 +323,7 @@ export function App() {
         text: trimmed,
       });
       if (res.status === "denied") {
-        showToast(`[${res.denialCode}] ${res.messageZh}`);
+        showToast(describeDenial(locale, res.denialCode));
       } else {
         setAnnotationsOpen(true);
       }
@@ -297,7 +332,7 @@ export function App() {
     setInlineAnnotationText("");
     editor.focus();
     bumpTick();
-  }, [bumpTick, editor, inlineAnnotationKind, inlineAnnotationText, showToast]);
+  }, [bumpTick, editor, inlineAnnotationKind, inlineAnnotationText, locale, showToast]);
 
   const handleCancelInlineAnnotation = useCallback(() => {
     setInlineAnnotationKind(null);
@@ -339,7 +374,7 @@ export function App() {
   const commandSnapshot = editor?.getEngine().getCommandStates() ?? null;
   const activeSubflow = editor?.getSubflowManager().getActiveSession() ?? null;
 
-  let caretStatusText = "pos=1";
+  let caretStatusText = formatCopy(copy.viewport.caretStatus, { page: 1, total: 1, pos: 1 });
   let selectedFloatInfo: {
     readonly id: string;
     readonly width: number;
@@ -351,7 +386,11 @@ export function App() {
     const sel = activeSubflow ? activeSubflow.state.selection : engineState.selection;
     const pageIdx = getCaretPageIndex(editor);
     const totalPages = editor.getEngine().getLayout().pages.length;
-    caretStatusText = `Page ${pageIdx + 1}/${totalPages} · pos=${sel.head} (${sel.kind})`;
+    caretStatusText = formatCopy(copy.viewport.caretStatus, {
+      page: pageIdx + 1,
+      total: totalPages,
+      pos: sel.head,
+    });
 
     if (!activeSubflow) {
       const $pos = resolvePos(engineState.doc, sel.head);
@@ -377,9 +416,12 @@ export function App() {
   return (
     <div
       data-testid={TEST_IDS.appShell}
+      data-locale={locale}
       className="flex h-screen w-screen flex-col overflow-hidden bg-slate-100"
     >
       <TopBar
+        locale={locale}
+        onChangeLocale={setLocale}
         mode={mode}
         onChangeMode={handleChangeMode}
         selectedTemplate={selectedTemplate}
@@ -395,50 +437,57 @@ export function App() {
         annotationsOpen={annotationsOpen}
         annotationCount={annotations.length}
         onToggleAnnotations={() => setAnnotationsOpen((prev) => !prev)}
+        onOpenHelp={() => setHelpOpen(true)}
       />
 
       {/* Architecture Lab Sub-View Bar (only shown in Architecture Lab mode) */}
       {mode === "architecture_lab" && (
-        <div className="flex items-center justify-between border-b border-indigo-200 bg-indigo-50/80 px-3 py-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-indigo-200 bg-indigo-50/80 px-3 py-1.5">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold tracking-wide text-indigo-900 uppercase">
-              Architecture Lab View:
+            <span className="text-[11px] font-bold tracking-wide text-indigo-900">
+              {copy.lab.subviewBarLabel}
             </span>
             <button
               type="button"
               data-testid={TEST_IDS.archViewXray}
+              aria-pressed={archSubView === "xray"}
+              title={copy.lab.viewXrayTip}
+              data-tooltip={copy.lab.viewXrayTip}
+              aria-label={copy.lab.viewXrayLabel}
               onMouseDown={preventBlur}
               onClick={() => {
                 setArchSubView("xray");
                 editor?.setDebugOverlays({ showPageReuseBadges: true });
                 bumpTick();
               }}
-              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
                 archSubView === "xray"
                   ? "bg-indigo-600 text-white shadow-2xs"
                   : "bg-white text-indigo-800 hover:bg-indigo-100"
               }`}
             >
-              Live X-Ray Inspector
+              {copy.lab.viewXrayLabel}
             </button>
             <button
               type="button"
               data-testid={TEST_IDS.archViewDualOt}
+              aria-pressed={archSubView === "dual_ot"}
+              title={copy.lab.viewDualOtTip}
+              data-tooltip={copy.lab.viewDualOtTip}
+              aria-label={copy.lab.viewDualOtLabel}
               onMouseDown={preventBlur}
               onClick={() => setArchSubView("dual_ot")}
-              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
                 archSubView === "dual_ot"
                   ? "bg-indigo-600 text-white shadow-2xs"
                   : "bg-white text-indigo-800 hover:bg-indigo-100"
               }`}
             >
-              Dual-Canvas OT &amp; Selective Undo Lab
+              {copy.lab.viewDualOtLabel}
             </button>
           </div>
-          <span className="text-[11px] text-indigo-700">
-            {archSubView === "xray"
-              ? "Type or format in the live document to inspect L4→L5 steps & L8 PageBox === early-exit."
-              : "Edit either canvas or load a preset to intercept, reorder & rebase L7 OT packets."}
+          <span className="max-w-[640px] text-[11px] text-indigo-700">
+            {archSubView === "xray" ? copy.lab.xraySummary : copy.lab.dualOtSummary}
           </span>
         </div>
       )}
@@ -446,11 +495,13 @@ export function App() {
       {/* Formatting Toolbar (shown whenever primary editor is visible) */}
       {!showDualOtView && editor && commandSnapshot && (
         <FormattingToolbar
+          locale={locale}
           commandSnapshot={commandSnapshot}
           actionContext={{
             editor,
             isTimeTravelReadOnly,
             hideWhitespace,
+            locale,
             onToggleHideWhitespace: () => {
               const next = !hideWhitespace;
               setHideWhitespace(next);
@@ -464,6 +515,7 @@ export function App() {
             onNotify: showToast,
           }}
           onAfterAction={bumpTick}
+          onOpenArchLab={() => handleChangeMode("architecture_lab")}
         />
       )}
 
@@ -482,6 +534,9 @@ export function App() {
         {/* Keep primary editor mounted (hidden only during Dual-Canvas OT Lab) so state & scroll survive mode switches */}
         <div className={showDualOtView ? "hidden" : "flex min-h-0 min-w-0 flex-1"}>
           <EditorViewport
+            locale={locale}
+            showOnboardingHint={!onboardingDismissed && mode === "editor"}
+            onDismissOnboardingHint={() => setOnboardingDismissed(true)}
             mountContainerRef={mountContainerRef}
             editor={editor}
             activeZone={activeZone}
@@ -526,6 +581,7 @@ export function App() {
 
           {annotationsOpen && (
             <AnnotationsSidebar
+              locale={locale}
               annotations={annotations}
               onSelectAnnotation={handleSelectAnnotation}
               onClose={() => setAnnotationsOpen(false)}
@@ -534,6 +590,7 @@ export function App() {
 
           {showXrayDrawer && editor && activeTimeTravel && (
             <XRayDrawer
+              locale={locale}
               overlays={editor.getDebugOverlays()}
               onToggleOverlay={handleToggleOverlay}
               trace={resolveLatestPipelineTrace(editor)}
@@ -544,8 +601,11 @@ export function App() {
           )}
         </div>
 
-        {showDualOtView && <DualCanvasOtLab />}
+        {showDualOtView && <DualCanvasOtLab locale={locale} />}
       </main>
+
+      {helpOpen && <HelpGuideModal locale={locale} onClose={() => setHelpOpen(false)} />}
+      <TooltipLayer />
     </div>
   );
 }

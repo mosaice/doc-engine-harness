@@ -18,6 +18,7 @@ export type TemplateId =
 export interface EditorTemplatePreset {
   readonly id: TemplateId;
   readonly label: string;
+  readonly labelZh: string;
   readonly doc: DocumentNode;
   readonly annotations: AnnotationTable;
   readonly subflows: HeaderFooterCatalog;
@@ -27,6 +28,7 @@ function makeBlankTemplate(): EditorTemplatePreset {
   return {
     id: "blank",
     label: "Blank Document",
+    labelZh: "空白文档",
     doc: createDocument([createParagraph([createText("")])]),
     annotations: [],
     subflows: { sections: [{}] },
@@ -114,6 +116,7 @@ function makePagedReportTemplate(): EditorTemplatePreset {
   return {
     id: "report",
     label: "Paged Report: Cross-Page Merged Grid & Subflows",
+    labelZh: "分页报告 · 跨页表格与页眉页脚",
     doc,
     annotations: [],
     subflows: {
@@ -194,6 +197,7 @@ function makeBidiAnnotationsTemplate(): EditorTemplatePreset {
   return {
     id: "bidi_annotations",
     label: "BiDi Mixed Script, Floating Wrap & Annotations",
+    labelZh: "中英混排 · 环绕图框与批注",
     doc,
     annotations,
     subflows: { sections: [{}] },
@@ -267,6 +271,7 @@ function makeEditorialFloatTemplate(): EditorTemplatePreset {
   return {
     id: "editorial_float",
     label: "Editorial Float: Callout Wrap & Dynamic Header",
+    labelZh: "杂志图文混排 · 环绕图框与动态页眉",
     doc,
     annotations,
     subflows: {
@@ -285,6 +290,7 @@ function makeStressTemplate(): EditorTemplatePreset {
   return {
     id: "stress_167_floats",
     label: "167-Float Stress Corpus (~88–109 Pages Reflow Test)",
+    labelZh: "167 浮图压力文档（约 88 页长文档）",
     doc: build65Page167FloatCorpus(),
     annotations: [],
     subflows: { sections: [{}] },
@@ -306,11 +312,32 @@ export function buildTemplatePreset(id: TemplateId): EditorTemplatePreset {
   }
 }
 
-export const TEMPLATE_PRESETS: ReadonlyArray<{ readonly id: TemplateId; readonly label: string }> =
-  [
-    { id: "blank", label: "Blank Document" },
-    { id: "report", label: "Paged Report: Cross-Page Merged Grid & Subflows" },
-    { id: "bidi_annotations", label: "BiDi Mixed Script, Floating Wrap & Annotations" },
-    { id: "editorial_float", label: "Editorial Float: Callout Wrap & Dynamic Header" },
-    { id: "stress_167_floats", label: "167-Float Stress Corpus (~88–109 Pages Reflow Test)" },
-  ];
+export interface TemplatePresetSummary {
+  readonly id: TemplateId;
+  readonly label: string;
+  readonly labelZh: string;
+}
+
+export const TEMPLATE_PRESETS: ReadonlyArray<TemplatePresetSummary> = [
+  { id: "blank", label: "Blank Document", labelZh: "空白文档" },
+  {
+    id: "report",
+    label: "Paged Report: Cross-Page Merged Grid & Subflows",
+    labelZh: "分页报告 · 跨页表格与页眉页脚",
+  },
+  {
+    id: "bidi_annotations",
+    label: "BiDi Mixed Script, Floating Wrap & Annotations",
+    labelZh: "中英混排 · 环绕图框与批注",
+  },
+  {
+    id: "editorial_float",
+    label: "Editorial Float: Callout Wrap & Dynamic Header",
+    labelZh: "杂志图文混排 · 环绕图框与动态页眉",
+  },
+  {
+    id: "stress_167_floats",
+    label: "167-Float Stress Corpus (~88–109 Pages Reflow Test)",
+    labelZh: "167 浮图压力文档（约 88 页长文档）",
+  },
+];
