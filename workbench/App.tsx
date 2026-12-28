@@ -14,7 +14,12 @@ import {
   TEST_IDS,
 } from "../host/index.ts";
 import { CanonicalJsonCodec, MarkdownCodec } from "../src/adapters/codecs/index.ts";
-import { type AnnotationEntry, extractPlainText } from "../src/l0-model/index.ts";
+import {
+  type AnnotationEntry,
+  type AnnotationTable,
+  type DocumentNode,
+  extractPlainText,
+} from "../src/l0-model/index.ts";
 import type { HeaderFooterSlotKey } from "../src/l8-layout/index.ts";
 import { AnnotationsSidebar } from "./components/AnnotationsSidebar.tsx";
 import { DualCanvasOtLab } from "./components/DualCanvasOtLab.tsx";
@@ -41,7 +46,14 @@ import { resolveActiveTimeTravel, resolveLatestPipelineTrace } from "./time-trav
 import { getCaretPageIndex } from "./toolbar-defs.ts";
 
 type DocSource =
-  { readonly kind: "template"; readonly id: TemplateId } | { readonly kind: "custom" };
+  | { readonly kind: "template"; readonly id: TemplateId; readonly pristine: boolean }
+  | { readonly kind: "custom" };
+
+interface PristineSnapshot {
+  readonly children: DocumentNode["children"];
+  readonly annotations: AnnotationTable;
+  readonly subflowJson: string;
+}
 
 const DOC_SOURCE_STORAGE_KEY = "docengine.docSource";
 
@@ -52,21 +64,22 @@ function isTemplateId(value: unknown): value is TemplateId {
 function readStoredDocSource(): DocSource {
   try {
     const hasDraft = Boolean(localStorage.getItem(DRAFT_STORAGE_KEY));
-    if (!hasDraft) return { kind: "template", id: "report" };
+    if (!hasDraft) return { kind: "template", id: "report", pristine: true };
     const raw = localStorage.getItem(DOC_SOURCE_STORAGE_KEY);
-    if (!raw) return { kind: "template", id: "report" };
+    if (!raw) return { kind: "template", id: "report", pristine: false };
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === "object") {
-      const rec = parsed as { kind?: unknown; id?: unknown };
+      const rec = parsed as { kind?: unknown; id?: unknown; pristine?: unknown };
       if (rec.kind === "custom") return { kind: "custom" };
       if (rec.kind === "template" && isTemplateId(rec.id)) {
-        return { kind: "template", id: rec.id };
+        return { kind: "template", id: rec.id, pristine: rec.pristine === true };
       }
     }
+    return { kind: "template", id: "report", pristine: false };
   } catch {
     // Ignore storage or JSON parse errors.
+    return { kind: "template", id: "report", pristine: false };
   }
-  return { kind: "template", id: "report" };
 }
 
 function storeDocSource(source: DocSource): void {
@@ -126,6 +139,7 @@ export function App() {
   if (docSourceRef.current === null) {
     docSourceRef.current = readStoredDocSource();
   }
+  const pristineSnapshotRef = useRef<PristineSnapshot | null>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<TemplateId>(() =>
     docSourceRef.current?.kind === "template" ? docSourceRef.current.id : "report",
   );
@@ -180,6 +194,7 @@ export function App() {
     let initialAnnotations = initialPreset.annotations;
     let initialSubflows = initialPreset.subflows;
 
+    let loadedDraft = false;
     try {
       const saved = syncController.getDraftStorage().get(DRAFT_STORAGE_KEY);
       if (saved) {
@@ -187,22 +202,57 @@ export function App() {
         initialDoc = bundle.doc;
         initialAnnotations = bundle.annotations;
         if (bundle.subflows) initialSubflows = bundle.subflows;
+        loadedDraft = true;
       }
     } catch {
       // Ignore corrupted local draft and fall back to report preset.
     }
 
-    const mounted = mountEditor(container, {
+    if (!loadedDraft) {
+      docSourceRef.current = { kind: "template", id: "report", pristine: true };
+    }
+
+    let mounted: MountedDocumentEditor | null = null;
+    mounted = mountEditor(container, {
       initialDoc,
       initialAnnotations,
       initialHeaderFooterCatalog: initialSubflows,
       clientId: syncController.clientId,
       locale: localeRef.current,
       onChange: () => {
+        if (mounted) {
+          const src = docSourceRef.current;
+          const snap = pristineSnapshotRef.current;
+          if (src?.kind === "template" && src.pristine && snap !== null) {
+            const st = mounted.getEngine().getState();
+            const curSubflowJson = JSON.stringify(mounted.getSubflowManager().getCatalog());
+            if (
+              st.doc.children !== snap.children ||
+              st.annotations !== snap.annotations ||
+              curSubflowJson !== snap.subflowJson
+            ) {
+              docSourceRef.current = { kind: "template", id: src.id, pristine: false };
+              pristineSnapshotRef.current = null;
+              storeDocSource(docSourceRef.current);
+            }
+          }
+        }
         syncController.onEditorChanged();
         bumpTick();
       },
     });
+
+    const initialSrc = docSourceRef.current;
+    if (initialSrc?.kind === "template" && initialSrc.pristine) {
+      const initialState = mounted.getEngine().getState();
+      pristineSnapshotRef.current = {
+        children: initialState.doc.children,
+        annotations: initialState.annotations,
+        subflowJson: JSON.stringify(mounted.getSubflowManager().getCatalog()),
+      };
+    } else {
+      pristineSnapshotRef.current = null;
+    }
 
     syncController.bindEditor(mounted, {
       isTimeTravelReadOnly: () => resolveActiveTimeTravel(mounted).isScrubbingReadOnly(),
@@ -313,13 +363,19 @@ export function App() {
       const preset = buildTemplatePreset(id, targetLocale);
       setInlineAnnotationKind(null);
       setInlineAnnotationText("");
-      docSourceRef.current = { kind: "template", id };
-      storeDocSource(docSourceRef.current);
       setSelectedTemplate(id);
       editor.loadDocument(
         { doc: preset.doc, annotations: preset.annotations, subflows: preset.subflows },
         0,
       );
+      const loadedState = editor.getEngine().getState();
+      pristineSnapshotRef.current = {
+        children: loadedState.doc.children,
+        annotations: loadedState.annotations,
+        subflowJson: JSON.stringify(editor.getSubflowManager().getCatalog()),
+      };
+      docSourceRef.current = { kind: "template", id, pristine: true };
+      storeDocSource(docSourceRef.current);
       resetStageScroll();
       syncController.restartIfActive();
       syncController.persistDraftIfAllowed();
@@ -344,9 +400,18 @@ export function App() {
       const attrs = editor.getEngine().getState().doc.attrs;
       const st = syncController.getStatus();
       const syncingWithPeersOrVersioned =
-        st.active && ((!st.isLeader && st.leaderId !== null) || st.version > 0);
+        st.active &&
+        (st.hasPeers ||
+          st.version > 0 ||
+          st.mode === "SYNCING" ||
+          (!st.isLeader && st.leaderId !== null));
       const currentSource = docSourceRef.current;
-      if (currentSource?.kind === "template" && !attrs.readOnly && !syncingWithPeersOrVersioned) {
+      if (
+        currentSource?.kind === "template" &&
+        currentSource.pristine &&
+        !attrs.readOnly &&
+        !syncingWithPeersOrVersioned
+      ) {
         const hadTrackRevisions = Boolean(attrs.trackRevisions);
         loadTemplate(currentSource.id, nextLocale);
         if (hadTrackRevisions) {
@@ -366,6 +431,7 @@ export function App() {
         const bundle = CanonicalJsonCodec.deserialize(raw);
         setInlineAnnotationKind(null);
         setInlineAnnotationText("");
+        pristineSnapshotRef.current = null;
         docSourceRef.current = { kind: "custom" };
         storeDocSource(docSourceRef.current);
         editor.loadDocument(bundle, 0);
@@ -405,6 +471,7 @@ export function App() {
         const bundle = MarkdownCodec.deserialize(raw);
         setInlineAnnotationKind(null);
         setInlineAnnotationText("");
+        pristineSnapshotRef.current = null;
         docSourceRef.current = { kind: "custom" };
         storeDocSource(docSourceRef.current);
         editor.loadDocument(bundle, 0);
