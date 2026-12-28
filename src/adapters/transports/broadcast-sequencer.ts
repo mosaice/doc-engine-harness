@@ -74,6 +74,7 @@ export type BroadcastWireMessage =
   | {
       readonly kind: "SNAPSHOT";
       readonly term: number;
+      readonly leaderId: string;
       readonly targetClientId: string;
       readonly committedVersion: number;
       readonly canonicalJson: string;
@@ -604,6 +605,7 @@ export class BroadcastSequencerCore implements CollabTransport {
     this.bus.publish({
       kind: "SNAPSHOT",
       term: this.maxSeenTerm,
+      leaderId: this.clientId,
       targetClientId,
       committedVersion: this.leaderCommittedVersion,
       canonicalJson,
@@ -784,6 +786,7 @@ export class BroadcastSequencerCore implements CollabTransport {
     if (msg.kind === "SNAPSHOT") {
       if (msg.targetClientId !== this.clientId) return;
       if (msg.term > this.maxSeenTerm) this.maxSeenTerm = msg.term;
+      this.activeLeaderId = msg.leaderId;
       const hydrated = CanonicalJsonCodec.deserialize(msg.canonicalJson);
       this.syncReplicaToSnapshot(hydrated, msg.committedVersion);
 

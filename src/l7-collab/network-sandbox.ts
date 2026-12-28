@@ -831,6 +831,66 @@ export class CollabNetworkSandbox {
   }
 
   /**
+   * Computes the exact rebase frontier for a packet/anchor authored at `targetBaseVersion`
+   * after an earlier packet from the same peer (`deliveredBaseVersion`) settled on the server:
+   * `(pktAtTargetBase)^-1 ∘ (targetBaseVersion .. prevServerVersion] ∘ acceptedSteps`.
+   */
+  private buildPartialDrainDeltaFrontier(
+    deliveredBaseVersion: number,
+    targetBaseVersion: number,
+    prevServerVersion: number,
+    deliveredOriginalSteps: readonly Step[],
+    acceptedSteps: readonly Step[],
+  ): Mapping {
+    let toTargetBase = new Mapping();
+    const beforeTarget = this.server
+      .getStepsSince(deliveredBaseVersion)
+      .filter((e) => e.version <= targetBaseVersion);
+    for (const env of beforeTarget) {
+      toTargetBase = toTargetBase.appendMap(getStepMap(env.step));
+    }
+    const pktAtTargetMaps: StepMap[] = [];
+    let pktFrontier = toTargetBase;
+    for (const ds of deliveredOriginalSteps) {
+      const origMap = getStepMap(ds);
+      const rebasedAtTarget = rebaseStep(ds, pktFrontier);
+      if (!rebasedAtTarget) {
+        pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert());
+        continue;
+      }
+      const rMap = getStepMap(rebasedAtTarget);
+      pktAtTargetMaps.push(rMap);
+      pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert(), rMap);
+    }
+
+    let deltaFrontier = new Mapping();
+    if (targetBaseVersion < prevServerVersion) {
+      const between = this.server
+        .getStepsSince(targetBaseVersion)
+        .filter((e) => e.version <= prevServerVersion);
+      for (const env of between) {
+        deltaFrontier = deltaFrontier.appendMap(getStepMap(env.step));
+      }
+    }
+    // Only apply rollback/accepted mirror when remote steps intervened (non-empty `between` or `accepted !== pktAtTarget`)
+    if (deltaFrontier.maps.length > 0 || pktAtTargetMaps.length !== acceptedSteps.length) {
+      const pairedCount = Math.min(pktAtTargetMaps.length, acceptedSteps.length);
+      for (let m = pktAtTargetMaps.length - 1; m >= 0; m -= 1) {
+        const rMap = m < pairedCount ? getStepMap(acceptedSteps[m]!) : undefined;
+        deltaFrontier = prependRollbackToFrontier(
+          deltaFrontier,
+          pktAtTargetMaps[m]!.invert(),
+          rMap,
+        );
+      }
+      for (let m = pairedCount; m < acceptedSteps.length; m += 1) {
+        deltaFrontier = deltaFrontier.appendMap(getStepMap(acceptedSteps[m]!));
+      }
+    }
+    return deltaFrontier;
+  }
+
+  /**
    * Keeps subsequent queued outbound packets of `clientId` causally aligned with the server
    * after an earlier packet from `clientId` was committed (or conflict-superseded).
    */
@@ -884,53 +944,13 @@ export class CollabNetworkSandbox {
       } else if (q.baseVersion > deliveredBaseVersion) {
         // Packet was staged AFTER `clientId` locally rebased up to `q.baseVersion` (so it was
         // authored on top of unconfirmed `deliveredOriginalSteps` as rebased at `q.baseVersion`).
-        // Build `deltaFrontier` = (pktAtQBase)^-1 ∘ (q.baseVersion .. prevServerVersion] ∘ acceptedSteps
-        // so `q` is never double-shifted when the earlier delivered packet was subsumed/rebased!
-        let toQBase = new Mapping();
-        const beforeQ = this.server
-          .getStepsSince(deliveredBaseVersion)
-          .filter((e) => e.version <= q.baseVersion);
-        for (const env of beforeQ) {
-          toQBase = toQBase.appendMap(getStepMap(env.step));
-        }
-        const pktAtQBaseMaps: StepMap[] = [];
-        let pktFrontier = toQBase;
-        for (const ds of deliveredOriginalSteps) {
-          const origMap = getStepMap(ds);
-          const rebasedAtQ = rebaseStep(ds, pktFrontier);
-          if (!rebasedAtQ) {
-            pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert());
-            continue;
-          }
-          const rMap = getStepMap(rebasedAtQ);
-          pktAtQBaseMaps.push(rMap);
-          pktFrontier = prependRollbackToFrontier(pktFrontier, origMap.invert(), rMap);
-        }
-
-        let deltaFrontier = new Mapping();
-        if (q.baseVersion < prevServerVersion) {
-          const between = this.server
-            .getStepsSince(q.baseVersion)
-            .filter((e) => e.version <= prevServerVersion);
-          for (const env of between) {
-            deltaFrontier = deltaFrontier.appendMap(getStepMap(env.step));
-          }
-        }
-        // Only apply rollback/accepted mirror when remote steps intervened (non-empty `between` or `accepted !== pktAtQBase`)
-        if (deltaFrontier.maps.length > 0 || pktAtQBaseMaps.length !== acceptedSteps.length) {
-          const pairedCount = Math.min(pktAtQBaseMaps.length, acceptedSteps.length);
-          for (let m = pktAtQBaseMaps.length - 1; m >= 0; m -= 1) {
-            const rMap = m < pairedCount ? getStepMap(acceptedSteps[m]!) : undefined;
-            deltaFrontier = prependRollbackToFrontier(
-              deltaFrontier,
-              pktAtQBaseMaps[m]!.invert(),
-              rMap,
-            );
-          }
-          for (let m = pairedCount; m < acceptedSteps.length; m += 1) {
-            deltaFrontier = deltaFrontier.appendMap(getStepMap(acceptedSteps[m]!));
-          }
-        }
+        let deltaFrontier = this.buildPartialDrainDeltaFrontier(
+          deliveredBaseVersion,
+          q.baseVersion,
+          prevServerVersion,
+          deliveredOriginalSteps,
+          acceptedSteps,
+        );
 
         if (deltaFrontier.maps.length === 0) {
           for (const qs of q.steps) {
@@ -983,15 +1003,13 @@ export class CollabNetworkSandbox {
           ? existingAnchor.frontier.appendMapping(frontier)
           : frontier;
     if (currentPeer.collab.version > deliveredBaseVersion) {
-      anchorFrontier = new Mapping();
-      if (currentPeer.collab.version < prevServerVersion) {
-        const unseen = this.server
-          .getStepsSince(currentPeer.collab.version)
-          .filter((e) => e.version <= prevServerVersion);
-        for (const env of unseen) {
-          anchorFrontier = anchorFrontier.appendMap(getStepMap(env.step));
-        }
-      }
+      anchorFrontier = this.buildPartialDrainDeltaFrontier(
+        deliveredBaseVersion,
+        currentPeer.collab.version,
+        prevServerVersion,
+        deliveredOriginalSteps,
+        acceptedSteps,
+      );
     }
     this.wireAnchors.set(clientId, {
       serverVersion: newServerVersion,

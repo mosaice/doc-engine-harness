@@ -325,73 +325,74 @@ describe("Property-DST: L6 Time-Travel & L7 CollabNetworkSandbox", () => {
       },
     );
 
-    await fc.assert(
-      fc.property(
-        fc.constantFrom(
-          ["client_A", "client_B"] as const,
-          ["client_A", "client_B", "client_C"] as const,
-        ),
-        fc.array(networkEventArb, { minLength: 5, maxLength: 35 }),
-        (peerIds, events) => {
-          const initialDoc = createDocument([
-            createParagraph([createText("Start Text")]),
-            createParagraph([createText("More Content")]),
-          ]);
-          const sandbox = new CollabNetworkSandbox({ doc: initialDoc, annotations: [] }, peerIds);
-
-          for (const ev of events) {
-            if (ev.kind === "edit") {
-              const clientId = peerIds[ev.peerIdx % peerIds.length]!;
-              const peer = sandbox.getPeer(clientId);
-              const step = buildValidStepForDoc(
-                { doc: peer.doc, annotations: peer.annotations },
-                ev.op,
-              );
-              if (!step) continue;
-              const candidate = applyStep({ doc: peer.doc, annotations: peer.annotations }, step);
-              if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
-                continue;
-              }
-              sandbox.applyLocalSteps(clientId, [step]);
-            } else if (ev.kind === "deliver_outbound") {
-              const queue = sandbox.getOutboundQueue();
-              if (queue.length === 0) continue;
-              const chosen = queue[ev.queueIdx % queue.length]!;
-              sandbox.deliverOutboundPacketToServer(chosen.packetId);
-            } else if (ev.kind === "deliver_inbound") {
-              const clientId = peerIds[ev.peerIdx % peerIds.length]!;
-              sandbox.deliverInboundToClient(clientId, ev.maxCount);
-            } else {
-              const clientId = peerIds[ev.peerIdx % peerIds.length]!;
-              sandbox.setClientOnline(clientId, ev.online);
-            }
-          }
-
-          // Reconnect all peers and flush all queues to quiescence
-          for (const clientId of peerIds) {
-            sandbox.setClientOnline(clientId, true);
-          }
-          const flush = sandbox.flushAllQueuesToQuiescence();
-          const report = flush.convergence;
-
-          expect(flush.rejectedSchemaInvalidCount).toBe(0);
-          expect(report.isQuiescent).toBe(true);
-          expect(report.allOnlineConverged).toBe(true);
-          expect(report.serverInvariantIssues).toHaveLength(0);
-
-          const serverPlain = extractPlainText(sandbox.getServerState().doc);
-          for (const summary of report.perClientSummary) {
-            expect(summary.convergedWithServer).toBe(true);
-            expect(summary.invariantIssues).toHaveLength(0);
-            expect(summary.plainText).toBe(serverPlain);
-            expect(summary.unconfirmedCount).toBe(0);
-            expect(summary.pendingInboundCount).toBe(0);
-            expect(summary.pendingOutboundCount).toBe(0);
-          }
-        },
+    const propertyBody = fc.property(
+      fc.constantFrom(
+        ["client_A", "client_B"] as const,
+        ["client_A", "client_B", "client_C"] as const,
       ),
-      { numRuns: NUM_RUNS },
+      fc.array(networkEventArb, { minLength: 5, maxLength: 35 }),
+      (peerIds, events) => {
+        const initialDoc = createDocument([
+          createParagraph([createText("Start Text")]),
+          createParagraph([createText("More Content")]),
+        ]);
+        const sandbox = new CollabNetworkSandbox({ doc: initialDoc, annotations: [] }, peerIds);
+
+        for (const ev of events) {
+          if (ev.kind === "edit") {
+            const clientId = peerIds[ev.peerIdx % peerIds.length]!;
+            const peer = sandbox.getPeer(clientId);
+            const step = buildValidStepForDoc(
+              { doc: peer.doc, annotations: peer.annotations },
+              ev.op,
+            );
+            if (!step) continue;
+            const candidate = applyStep({ doc: peer.doc, annotations: peer.annotations }, step);
+            if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
+              continue;
+            }
+            sandbox.applyLocalSteps(clientId, [step]);
+          } else if (ev.kind === "deliver_outbound") {
+            const queue = sandbox.getOutboundQueue();
+            if (queue.length === 0) continue;
+            const chosen = queue[ev.queueIdx % queue.length]!;
+            sandbox.deliverOutboundPacketToServer(chosen.packetId);
+          } else if (ev.kind === "deliver_inbound") {
+            const clientId = peerIds[ev.peerIdx % peerIds.length]!;
+            sandbox.deliverInboundToClient(clientId, ev.maxCount);
+          } else {
+            const clientId = peerIds[ev.peerIdx % peerIds.length]!;
+            sandbox.setClientOnline(clientId, ev.online);
+          }
+        }
+
+        // Reconnect all peers and flush all queues to quiescence
+        for (const clientId of peerIds) {
+          sandbox.setClientOnline(clientId, true);
+        }
+        const flush = sandbox.flushAllQueuesToQuiescence();
+        const report = flush.convergence;
+
+        expect(flush.rejectedSchemaInvalidCount).toBe(0);
+        expect(report.isQuiescent).toBe(true);
+        expect(report.allOnlineConverged).toBe(true);
+        expect(report.serverInvariantIssues).toHaveLength(0);
+
+        const serverPlain = extractPlainText(sandbox.getServerState().doc);
+        for (const summary of report.perClientSummary) {
+          expect(summary.convergedWithServer).toBe(true);
+          expect(summary.invariantIssues).toHaveLength(0);
+          expect(summary.plainText).toBe(serverPlain);
+          expect(summary.unconfirmedCount).toBe(0);
+          expect(summary.pendingInboundCount).toBe(0);
+          expect(summary.pendingOutboundCount).toBe(0);
+        }
+      },
     );
+
+    await fc.assert(propertyBody, { numRuns: NUM_RUNS });
+    // HT-R3.1-2: Lock exact counterexample seed 1593384104 using Property (b)'s exact networkEventArb
+    await fc.assert(propertyBody, { seed: 1593384104, numRuns: 100 });
   });
 
   it("locks previously failing PBT seeds (1593384104, -1529788699, -455882283, -517933146) at numRuns=100", async () => {

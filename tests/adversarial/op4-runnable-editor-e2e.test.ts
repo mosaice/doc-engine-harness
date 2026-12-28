@@ -31,6 +31,7 @@ import {
   HeaderFooterSubflowSessionManager,
   stepFormatPainterStatechart,
 } from "../../src/l1-input/index.ts";
+import { Slice } from "../../src/l5-step/index.ts";
 import {
   createTimeTravelLog,
   recordTimeTravelTransaction,
@@ -406,6 +407,12 @@ describe("Op4 Runnable Presentation Editor E2E Integration", () => {
 
     expect(extractPlainText(joiner.getState().doc)).toBe("Leader Doc");
     expect(hydratedSubflows).toEqual(subflows);
+    // HT-R3.1-1: SNAPSHOT hydration records activeLeaderId so late-joiner's subsequent edits sync back to leader!
+    expect(joiner.getActiveLeaderId()).toBe("leader");
+    joiner.applyAndProposeLocalSteps([
+      { kind: "replace", from: 11, to: 11, slice: new Slice([createText("!")], 0, 0) },
+    ]);
+    expect(extractPlainText(leader.getState().doc)).toBe("Leader Doc!");
 
     leader.dispose();
     joiner.dispose();
