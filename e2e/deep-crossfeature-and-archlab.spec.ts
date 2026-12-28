@@ -1,4 +1,3 @@
-import type { Page } from "@playwright/test";
 import {
   heatmapCellTestId,
   overlayToggleTestId,
@@ -6,106 +5,8 @@ import {
   toolbarBtnTestId,
 } from "../host/test-ids.ts";
 import { expect, test } from "./fixtures.ts";
+import { findVisiblePageClip, probeVisibleCanvasOcclusion } from "./page-visual-probes.ts";
 import { countChangedPixels } from "./png-probe.ts";
-
-async function visiblePageClip(page: Page): Promise<{
-  readonly pageIndex: number;
-  readonly clip: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  };
-} | null> {
-  return page.evaluate(() => {
-    const h = window.__DOC_ENGINE_HARNESS__;
-    const stage = document.querySelector<HTMLElement>('[data-testid="editor-stage"]');
-    const stageRect = stage?.getBoundingClientRect();
-    if (!h || !stageRect) return null;
-    let best: {
-      pageIndex: number;
-      clip: { x: number; y: number; width: number; height: number };
-      area: number;
-    } | null = null;
-    for (const visible of h.getVisibleLayoutSlice()) {
-      const r = visible.screenRect;
-      const left = Math.max(r.left, stageRect.left, 0);
-      const top = Math.max(r.top, stageRect.top, 0);
-      const right = Math.min(r.left + r.width, stageRect.right, window.innerWidth);
-      const bottom = Math.min(r.top + r.height, stageRect.bottom, window.innerHeight);
-      const width = right - left;
-      const height = bottom - top;
-      if (width < 80 || height < 80) continue;
-      const area = width * height;
-      if (!best || area > best.area) {
-        best = {
-          pageIndex: visible.pageIndex,
-          clip: { x: left + 2, y: top + 2, width: width - 4, height: height - 4 },
-          area,
-        };
-      }
-    }
-    return best ? { pageIndex: best.pageIndex, clip: best.clip } : null;
-  });
-}
-
-async function probeAllVisibleCanvasOcclusion(page: Page): Promise<{
-  readonly visibleCanvases: number;
-  readonly violations: readonly string[];
-}> {
-  return page.evaluate(() => {
-    const violations: string[] = [];
-    let visibleCanvases = 0;
-    const viewportW = window.innerWidth;
-    const viewportH = window.innerHeight;
-    const frames = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-testid^="page-frame-"]'),
-    );
-
-    for (const canvas of Array.from(document.querySelectorAll<HTMLCanvasElement>("canvas"))) {
-      if (canvas.style.display === "none" || canvas.width <= 0 || canvas.height <= 0) continue;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) continue;
-      // Sample the center of the canvas area actually visible inside its scroll stage + viewport
-      const stageEl = canvas.closest('[data-testid="editor-stage"]');
-      const stageBox = stageEl
-        ? stageEl.getBoundingClientRect()
-        : { left: 0, top: 0, right: viewportW, bottom: viewportH };
-      const visLeft = Math.max(rect.left, stageBox.left, 0);
-      const visRight = Math.min(rect.right, stageBox.right, viewportW);
-      const visTop = Math.max(rect.top, stageBox.top, 0);
-      const visBottom = Math.min(rect.bottom, stageBox.bottom, viewportH);
-      if (visRight - visLeft < 8 || visBottom - visTop < 8) continue;
-      visibleCanvases += 1;
-      const cx = (visLeft + visRight) / 2;
-      const cy = (visTop + visBottom) / 2;
-
-      const top = document.elementsFromPoint(cx, cy)[0] ?? null;
-      const topIsCanvas = top === canvas;
-      const canvasZ = Number.parseFloat(canvas.style.zIndex || "0") || 0;
-      let stackingOk = true;
-      for (const frame of frames) {
-        const fr = frame.getBoundingClientRect();
-        if (cx < fr.left || cx > fr.right || cy < fr.top || cy > fr.bottom) continue;
-        const frameZ = Number.parseFloat(frame.style.zIndex || "0") || 0;
-        if (frameZ > canvasZ) stackingOk = false;
-        else if (
-          frameZ === canvasZ &&
-          (frame.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_PRECEDING) !== 0
-        ) {
-          stackingOk = false;
-        }
-      }
-      if (!topIsCanvas || !stackingOk) {
-        const topEl = top as HTMLElement | null;
-        violations.push(
-          `slot=${canvas.getAttribute("data-canvas-slot")} top=${topEl?.tagName ?? "NONE"} topIsCanvas=${topIsCanvas} stackingOk=${stackingOk}`,
-        );
-      }
-    }
-    return { visibleCanvases, violations };
-  });
-}
 
 test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture Lab", () => {
   test("cross-page drag selection, comment jump, and whitespace crop hit-testing @deep", async ({
@@ -321,12 +222,12 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
     await expect(page.getByTestId(TEST_IDS.xraySealSummary)).toBeVisible();
 
     // Canvas is not occluded by page frames before we toggle overlays
-    const preOcclusion = await probeAllVisibleCanvasOcclusion(page);
+    const preOcclusion = await probeVisibleCanvasOcclusion(page);
     expect(preOcclusion.visibleCanvases).toBeGreaterThan(0);
     expect(preOcclusion.violations).toEqual([]);
 
     // Baseline composited screenshot of the visible page region
-    const overlayClip = await visiblePageClip(page);
+    const overlayClip = await findVisiblePageClip(page);
     expect(overlayClip).not.toBeNull();
     const beforePng = await page.screenshot({ clip: overlayClip!.clip, type: "png" });
 
@@ -378,7 +279,7 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
       `Enabling the 5 overlays must visibly change composited pixels: ${JSON.stringify(overlayDelta)}`,
     ).toBeGreaterThan(500);
 
-    const overlaysVisibleViolations = (await probeAllVisibleCanvasOcclusion(page)).violations;
+    const overlaysVisibleViolations = (await probeVisibleCanvasOcclusion(page)).violations;
     expect(overlaysVisibleViolations).toEqual([]);
 
     // Time-travel read-only guard
@@ -412,7 +313,7 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
     await expect(page.getByTestId(TEST_IDS.otLabContainer)).toBeVisible();
 
     // Both peer canvases must be visible (not blanked by opaque page frames) with real composited ink
-    const otOcclusion = await probeAllVisibleCanvasOcclusion(page);
+    const otOcclusion = await probeVisibleCanvasOcclusion(page);
     expect(otOcclusion.visibleCanvases).toBeGreaterThanOrEqual(2);
     expect(otOcclusion.violations).toEqual([]);
 

@@ -18,7 +18,10 @@ import {
   sanitizeTestSlug,
   writeDiagnosticBundle,
 } from "./harness-diagnostic-reporter.ts";
+import type { CompositedRegionClip } from "./page-visual-probes.ts";
 import { type CompositedInkStats, measureCompositedInk } from "./png-probe.ts";
+
+export type { CompositedRegionClip } from "./page-visual-probes.ts";
 
 export interface CanvasPixelSanity {
   readonly pageIndex: number | null;
@@ -29,13 +32,6 @@ export interface CanvasPixelSanity {
   readonly lineBoxInkRatio: number;
   readonly lineBoxInkSamples: number;
   readonly marginBgRatio: number;
-}
-
-export interface CompositedRegionClip {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
 }
 
 export interface CompositedInkSample {
@@ -55,6 +51,10 @@ export interface HarnessHelper {
     targetPage: Page | undefined,
     clip: CompositedRegionClip,
   ): Promise<CompositedInkSample>;
+  /** Forces every canvas overlapping `clip` to opacity 0 and returns how many were hidden. */
+  hideCanvasesOverlapping(targetPage: Page, clip: CompositedRegionClip): Promise<number>;
+  /** Restores the inline opacity of every canvas hidden by `hideCanvasesOverlapping`. */
+  restoreHiddenCanvases(targetPage: Page): Promise<number>;
   recordCoordinateProbe(probe: CoordinateProbeRecord): void;
   probeClickAndVerify(
     targetPage: Page,
@@ -326,6 +326,55 @@ export const test = base.extend<HarnessFixtures>({
       lastProbe = probe;
     };
 
+    const flushCompositorFrame = async (targetPage: Page): Promise<void> => {
+      await targetPage.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+    };
+
+    const hideCanvasesOverlapping = async (
+      targetPage: Page,
+      clip: CompositedRegionClip,
+    ): Promise<number> => {
+      const hidden = await targetPage.evaluate((region) => {
+        let count = 0;
+        for (const canvas of Array.from(document.querySelectorAll<HTMLCanvasElement>("canvas"))) {
+          if (canvas.style.display === "none") continue;
+          const rect = canvas.getBoundingClientRect();
+          const overlapW =
+            Math.min(rect.right, region.x + region.width) - Math.max(rect.left, region.x);
+          const overlapH =
+            Math.min(rect.bottom, region.y + region.height) - Math.max(rect.top, region.y);
+          if (overlapW <= 0 || overlapH <= 0) continue;
+          canvas.dataset.almaProbeSavedOpacity = canvas.style.opacity;
+          canvas.style.opacity = "0";
+          count += 1;
+        }
+        return count;
+      }, clip);
+      await flushCompositorFrame(targetPage);
+      return hidden;
+    };
+
+    const restoreHiddenCanvases = async (targetPage: Page): Promise<number> => {
+      const restored = await targetPage.evaluate(() => {
+        let count = 0;
+        for (const canvas of Array.from(
+          document.querySelectorAll<HTMLCanvasElement>("canvas[data-alma-probe-saved-opacity]"),
+        )) {
+          canvas.style.opacity = canvas.dataset.almaProbeSavedOpacity ?? "";
+          delete canvas.dataset.almaProbeSavedOpacity;
+          count += 1;
+        }
+        return count;
+      });
+      await flushCompositorFrame(targetPage);
+      return restored;
+    };
+
     const probeClickAndVerify = async (
       targetPage: Page,
       zone: string,
@@ -397,6 +446,8 @@ export const test = base.extend<HarnessFixtures>({
       scrollToPage,
       sampleCanvasPixelSanity,
       sampleCompositedInk,
+      hideCanvasesOverlapping,
+      restoreHiddenCanvases,
       recordCoordinateProbe,
       probeClickAndVerify,
       getConsoleAndPageErrors: () => [...errors],

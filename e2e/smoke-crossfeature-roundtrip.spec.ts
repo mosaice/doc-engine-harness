@@ -2,6 +2,12 @@ import type { Page } from "@playwright/test";
 import { TEST_IDS, toolbarBtnTestId } from "../host/test-ids.ts";
 import { expect, test } from "./fixtures.ts";
 
+// Edges of the scrollable editor stage keep caret-derived probes at least this far inside.
+const STAGE_EDGE_INSET_PX = 8;
+// Unique text anchor from the report template's table header row (used to derive the table's
+// position in the flattened body text instead of hardcoding a document position bound).
+const REPORT_TABLE_HEADER_ANCHOR_TEXT = "Q1 Target";
+
 async function findVisibleCaretPosInViewport(
   page: Page,
   startPos: number,
@@ -64,14 +70,33 @@ test.describe("@smoke Cross-Feature Roundtrip & 3-Way Triangle Invariant", () =>
       tableProbe,
       "Expected a layout-derived table-cell caret probe in the report template",
     ).not.toBeNull();
-    expect(tableProbe!.pos).toBeGreaterThan(200);
+    const reportBodyText = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    const tableAnchorTextOffset = reportBodyText.indexOf(REPORT_TABLE_HEADER_ANCHOR_TEXT);
+    expect(
+      tableAnchorTextOffset,
+      `Expected the report body text to contain the table header anchor "${REPORT_TABLE_HEADER_ANCHOR_TEXT}"`,
+    ).toBeGreaterThan(-1);
+    expect(tableProbe!.pos).toBeGreaterThanOrEqual(tableAnchorTextOffset);
     await harness.scrollToPage(page, tableProbe!.pageIndex);
     const visibleTableProbe = await page.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getTableCellCaretProbe?.() ?? null,
     );
     expect(visibleTableProbe).not.toBeNull();
-    expect(visibleTableProbe!.rect.top).toBeGreaterThan(80);
-    expect(visibleTableProbe!.rect.top).toBeLessThan(900 - 40);
+    const stageBounds = await page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>('[data-testid="editor-stage"]');
+      if (!stage) return null;
+      const rect = stage.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    });
+    expect(stageBounds, "Expected the editor stage to be mounted").not.toBeNull();
+    expect(visibleTableProbe!.rect.top).toBeGreaterThanOrEqual(
+      stageBounds!.top + STAGE_EDGE_INSET_PX,
+    );
+    expect(visibleTableProbe!.rect.top + visibleTableProbe!.rect.height).toBeLessThanOrEqual(
+      stageBounds!.bottom - STAGE_EDGE_INSET_PX,
+    );
     const tableClick = await harness.probeClickAndVerify(page, "body", visibleTableProbe!.pos, {
       typeChar: "Z",
     });
