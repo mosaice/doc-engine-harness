@@ -140,19 +140,58 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
 }
 
 describe("Workbench UI Bridges & Data-Driven Modules", () => {
-  it("builds all 5 template presets with zero document invariant violations", () => {
+  it("builds all 6 template presets in both zh and en with zero document invariant violations", () => {
     expect(TEMPLATE_PRESETS.map((p) => p.id)).toEqual([
-      "blank",
       "report",
-      "bidi_annotations",
       "editorial_float",
+      "bilingual",
       "stress_167_floats",
+      "all_elements",
+      "blank",
     ]);
     for (const entry of TEMPLATE_PRESETS) {
-      const preset = buildTemplatePreset(entry.id);
-      const issues = validateDocumentInvariants(preset.doc, preset.annotations);
-      expect(issues).toEqual([]);
+      const zhPreset = buildTemplatePreset(entry.id, "zh");
+      const enPreset = buildTemplatePreset(entry.id, "en");
+      expect(validateDocumentInvariants(zhPreset.doc, zhPreset.annotations)).toEqual([]);
+      expect(validateDocumentInvariants(enPreset.doc, enPreset.annotations)).toEqual([]);
+
+      const zhText = extractPlainText(zhPreset.doc);
+      const enText = extractPlainText(enPreset.doc);
+      if (entry.id === "blank") {
+        expect(zhText).toBe("");
+        expect(enText).toBe("");
+      } else {
+        expect(zhText.length).toBeGreaterThan(0);
+        expect(enText.length).toBeGreaterThan(0);
+        expect(zhText, `${entry.id} zh and en text must differ`).not.toBe(enText);
+        expect(/[\u4e00-\u9fff]/.test(zhText), `${entry.id} zh must contain CJK`).toBe(true);
+      }
     }
+
+    // Verify all_elements showcase includes headings, marks, alignments, list, float, table, fields, subflows, and annotations
+    const allElZh = buildTemplatePreset("all_elements", "zh");
+    expect(
+      allElZh.doc.children.some((b) => b.kind === "paragraph" && b.attrs.outlineLevel === 1),
+    ).toBe(true);
+    expect(
+      allElZh.doc.children.some((b) => b.kind === "paragraph" && b.attrs.outlineLevel === 2),
+    ).toBe(true);
+    expect(
+      allElZh.doc.children.some((b) => b.kind === "paragraph" && b.attrs.align === "center"),
+    ).toBe(true);
+    expect(
+      allElZh.doc.children.some((b) => b.kind === "paragraph" && b.attrs.align === "right"),
+    ).toBe(true);
+    expect(
+      allElZh.doc.children.some(
+        (b) => b.kind === "paragraph" && (b.attrs.floatingObstacles?.length ?? 0) > 0,
+      ),
+    ).toBe(true);
+    expect(allElZh.doc.children.some((b) => b.kind === "table")).toBe(true);
+    expect(allElZh.annotations.some((a) => a.kind === "comment")).toBe(true);
+    expect(allElZh.annotations.some((a) => a.kind === "bookmark")).toBe(true);
+    expect(allElZh.subflows.sections[0]?.slots?.["header:default"]).toBeDefined();
+    expect(allElZh.subflows.sections[0]?.slots?.["footer:default"]).toBeDefined();
   });
 
   it("DualCanvasOtLabBridge Preset 1 delivers out-of-order, rebases, and converges DocA === DocB", () => {

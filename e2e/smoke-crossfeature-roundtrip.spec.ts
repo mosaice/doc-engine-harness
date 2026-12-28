@@ -6,7 +6,7 @@ import { expect, test } from "./fixtures.ts";
 const STAGE_EDGE_INSET_PX = 8;
 // Unique text anchor from the report template's table header row (used to derive the table's
 // position in the flattened body text instead of hardcoding a document position bound).
-const REPORT_TABLE_HEADER_ANCHOR_TEXT = "Q1 Target";
+const REPORT_TABLE_HEADER_ANCHOR_TEXT = "模块路径";
 
 async function findVisibleCaretPosInViewport(
   page: Page,

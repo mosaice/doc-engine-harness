@@ -124,7 +124,7 @@ export function App() {
     const container = mountContainerRef.current;
     if (!container) return;
 
-    const initialPreset = buildTemplatePreset("report");
+    const initialPreset = buildTemplatePreset("report", localeRef.current);
     let initialDoc = initialPreset.doc;
     let initialAnnotations = initialPreset.annotations;
     let initialSubflows = initialPreset.subflows;
@@ -245,9 +245,10 @@ export function App() {
   );
 
   const loadTemplate = useCallback(
-    (id: TemplateId) => {
+    (id: TemplateId, nextLocale?: Locale) => {
       if (!editor) return;
-      const preset = buildTemplatePreset(id);
+      const targetLocale = nextLocale ?? localeRef.current;
+      const preset = buildTemplatePreset(id, targetLocale);
       setSelectedTemplate(id);
       editor.loadDocument(
         { doc: preset.doc, annotations: preset.annotations, subflows: preset.subflows },
@@ -261,12 +262,25 @@ export function App() {
       syncController.persistDraftIfAllowed();
       bumpTick();
       showToast(
-        formatCopy(copy.toasts.templateLoaded, {
-          name: locale === "zh" ? preset.labelZh : preset.label,
+        formatCopy(UI_COPY[targetLocale].toasts.templateLoaded, {
+          name: targetLocale === "zh" ? preset.labelZh : preset.label,
         }),
       );
     },
-    [bumpTick, copy.toasts.templateLoaded, editor, locale, showToast, syncController],
+    [bumpTick, editor, showToast, syncController],
+  );
+
+  const handleChangeLocale = useCallback(
+    (nextLocale: Locale) => {
+      if (nextLocale === localeRef.current) return;
+      localeRef.current = nextLocale;
+      setLocale(nextLocale);
+      if (editor) {
+        editor.setLocale(nextLocale);
+        loadTemplate(selectedTemplate, nextLocale);
+      }
+    },
+    [editor, loadTemplate, selectedTemplate],
   );
 
   const handleOpenDocJsonFile = useCallback(
@@ -464,7 +478,7 @@ export function App() {
     >
       <TopBar
         locale={locale}
-        onChangeLocale={setLocale}
+        onChangeLocale={handleChangeLocale}
         mode={mode}
         onChangeMode={handleChangeMode}
         selectedTemplate={selectedTemplate}

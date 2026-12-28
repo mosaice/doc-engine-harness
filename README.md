@@ -31,7 +31,7 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 
 | 区域 / Area | 中文入口 | English entry | 说明 / Notes |
 | --- | --- | --- | --- |
-| 顶部栏左 / Top left | 品牌 + `模板` 下拉（空白文档 / 分页报告 / 中英混排 / 杂志图文混排 / 167 浮图压力文档） | Brand + `Template` select | 切换模板会替换当前文档内容，悬停有提示 |
+| 顶部栏左 / Top left | 品牌 + `模板` 下拉（项目总览与九层架构 / 排版设计与浮图环绕 / 中英混排与国际标准 / 88 页 167 浮图性能压测 / 全量元素交互示例 / 空白文档） | Brand + `Template` select (Overview & 9-Layer Architecture / Layout Design & Float Wrap / Bilingual CJK & Typography / 88-Page 167-Float Benchmark / All-Elements Interactive Showcase / Blank Document) | 切换模板会替换当前文档内容；切换 `中文 / EN` 会同步切换界面与文档语言 |
 | 顶部栏中 / Top center | `编辑文档` \| `架构透视` 分段开关 | `Edit Document` \| `Architecture Lab` | 编辑模式用于写作；「架构透视」用于实时观察内核与验收演示 |
 | 顶部栏右 / Top right | `新建`、`打开`（.docjson）、`保存`（.docjson）、`导入 MD`、`导出 MD`、清除草稿、`批注 (N)`、协同状态胶囊（`协同中 · 主标签/跟随标签` 或 `独立模式`）、`中文 / EN`、`帮助` | `New`, `Open` (.docjson), `Save` (.docjson), `Import MD`, `Export MD`, Clear Draft, `Comments (N)`, sync pill (`Live · Leader/Follower` or `Standalone`), `中文 / EN`, `Help` | 协同胶囊悬停解释 Leader/Follower 与独立模式；`帮助` 打开「帮助 / 快速上手」弹层 |
 | 工具栏分组 / Toolbar groups | 历史 / 剪贴板 · 文字样式 · 段落 · 插入 · 表格 · 插入 · 图框 / 分节 · 动态域 · 页码 · 页眉 / 页脚 · 审阅与视图 · 验收 / 开发 | History / Clipboard · Text Style · Paragraph · Insert · Table · Insert · Float / Section · Dynamic Fields · Header / Footer · Review & View · Acceptance / Developer | 每组有组名与分隔线；按钮均带图标 + 中文短标签 + 悬停解释（含快捷键与禁用原因） |
@@ -61,7 +61,7 @@ pnpm dev        # 打开终端显示的本地地址（默认 http://localhost:51
 | `node scripts/check-no-lore.ts` | 文档去黑话与 E2E 禁用固定等待校验 | 终端 `OK [check-no-lore]` |
 | `pnpm exec vite build` | 生产构建 | `dist/` 目录 |
 
-界面内入口：顶部栏右上角 **`帮助`**（`? 帮助 / 快速上手`）打开弹层，内含「这是什么 / 三步上手 / 特殊能力入口对照表 / 常用快捷键 / 验证入口（开发者 / 验收）/ 结果看哪里」。弹层默认关闭，冷启动界面保持干净；切换 `中文 / EN` 后弹层与全部按钮、悬停提示、架构透视面板同步切换语言。
+界面内入口：顶部栏右上角 **`帮助`** 打开精简的「快捷键与验证参考」弹层（常用快捷键、验证命令与诊断路径；项目简介、九层架构与各能力交互说明已直接写在默认加载的文档中）。弹层默认关闭，冷启动界面保持干净；切换 `中文 / EN` 后界面、弹层与当前文档内容同步切换语言。
 
 ### 操作指引（逐步点击路径）/ Walkthrough
 
