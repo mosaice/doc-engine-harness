@@ -12,7 +12,8 @@ import {
 } from "../src/l0-model/index.ts";
 import { build65Page167FloatCorpus, type HeaderFooterCatalog } from "../src/l8-layout/index.ts";
 
-export type TemplateId = "blank" | "report" | "bidi_annotations" | "stress_167_floats";
+export type TemplateId =
+  "blank" | "report" | "bidi_annotations" | "editorial_float" | "stress_167_floats";
 
 export interface EditorTemplatePreset {
   readonly id: TemplateId;
@@ -199,6 +200,87 @@ function makeBidiAnnotationsTemplate(): EditorTemplatePreset {
   };
 }
 
+function makeEditorialFloatTemplate(): EditorTemplatePreset {
+  const header = createDocument([
+    createParagraph([
+      createText("Editorial Magazine Layout  ·  Page "),
+      createAtom("page_number"),
+      createText(" of "),
+      createAtom("num_pages"),
+    ]),
+  ]);
+
+  const doc = createDocument([
+    createParagraph([createText("Editorial Feature: Incremental Paged Layout", ["bold"])], {
+      outlineLevel: 1,
+    }),
+    createParagraph(
+      [
+        createText(
+          "Modern paged document engines decouple immutable document trees from dual-tree physical page layouts. ",
+        ),
+        createAtom("comment_ref", { commentId: "c_editorial_1" }),
+        createText(
+          "Floating callout boxes anchor to paragraphs while surrounding lines carve deterministic horizontal exclusion bands.",
+        ),
+      ],
+      {
+        floatingObstacles: [
+          {
+            id: "editorial_callout_1",
+            width: 170,
+            height: 104,
+            offsetY: 12,
+          },
+        ],
+      },
+    ),
+    createParagraph([
+      createText(
+        "Because every page carries a self-contained BreakToken and structural reference identity, edits on page 1 trigger early-exit convergence on page 2 and beyond without re-measuring downstream paragraphs.",
+      ),
+    ]),
+    createParagraph([createText("Design Highlights", ["bold"])], { outlineLevel: 2 }),
+    createParagraph([createText("Deterministic line-wrap around floating obstacles.")], {
+      listNumId: 1,
+    }),
+    createParagraph([createText("Dynamic {PAGE}/{NUMPAGES} fields inside header subflows.")], {
+      listNumId: 1,
+    }),
+    createParagraph([createText("Comment and bookmark ranges preserved across edits.")], {
+      listNumId: 1,
+    }),
+  ]);
+
+  const annotations: AnnotationTable = [
+    {
+      id: "c_editorial_1",
+      kind: "comment",
+      start: 48,
+      end: 132,
+      startAssoc: 1,
+      endAssoc: -1,
+      text: "Check text wrap margin around floating callout box.",
+    },
+  ];
+
+  return {
+    id: "editorial_float",
+    label: "Editorial Float: Callout Wrap & Dynamic Header",
+    doc,
+    annotations,
+    subflows: {
+      sections: [
+        {
+          slots: {
+            "header:default": header,
+          },
+        },
+      ],
+    },
+  };
+}
+
 function makeStressTemplate(): EditorTemplatePreset {
   return {
     id: "stress_167_floats",
@@ -217,6 +299,8 @@ export function buildTemplatePreset(id: TemplateId): EditorTemplatePreset {
       return makePagedReportTemplate();
     case "bidi_annotations":
       return makeBidiAnnotationsTemplate();
+    case "editorial_float":
+      return makeEditorialFloatTemplate();
     case "stress_167_floats":
       return makeStressTemplate();
   }
@@ -227,5 +311,6 @@ export const TEMPLATE_PRESETS: ReadonlyArray<{ readonly id: TemplateId; readonly
     { id: "blank", label: "Blank Document" },
     { id: "report", label: "Paged Report: Cross-Page Merged Grid & Subflows" },
     { id: "bidi_annotations", label: "BiDi Mixed Script, Floating Wrap & Annotations" },
+    { id: "editorial_float", label: "Editorial Float: Callout Wrap & Dynamic Header" },
     { id: "stress_167_floats", label: "100-Page / 167-Float <1ms Reflow Stress Test" },
   ];
