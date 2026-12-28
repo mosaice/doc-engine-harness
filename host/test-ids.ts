@@ -33,6 +33,13 @@ export const TEST_IDS = {
   onboardingHint: "onboarding-hint",
   onboardingDismiss: "onboarding-dismiss",
   toolbarJumpLab: "toolbar-jump-lab",
+  hoverTooltip: "hover-tooltip",
+  helpSectionIntro: "help-section-intro",
+  helpSectionSteps: "help-section-steps",
+  helpSectionCapabilities: "help-section-capabilities",
+  helpSectionShortcuts: "help-section-shortcuts",
+  helpSectionVerification: "help-section-verification",
+  hiddenTextarea: "hidden-textarea",
 
   // Toolbar & subflow/float chrome
   editorToolbar: "editor-toolbar",

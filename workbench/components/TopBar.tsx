@@ -100,7 +100,7 @@ export function TopBar(props: TopBarProps) {
             role="tab"
             aria-selected={props.mode === "editor"}
             data-testid={TEST_IDS.modeSwitchEditor}
-            {...tipAttrs(copy.modeEditorTip)}
+            {...tipAttrs(copy.modeEditorTip, copy.modeEditorLabel)}
             onMouseDown={preventBlur}
             onClick={() => props.onChangeMode("editor")}
             className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-all ${
@@ -117,7 +117,7 @@ export function TopBar(props: TopBarProps) {
             role="tab"
             aria-selected={props.mode === "architecture_lab"}
             data-testid={TEST_IDS.modeSwitchArchLab}
-            {...tipAttrs(copy.modeLabTip)}
+            {...tipAttrs(copy.modeLabTip, copy.modeLabLabel)}
             onMouseDown={preventBlur}
             onClick={() => props.onChangeMode("architecture_lab")}
             className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-all ${
@@ -211,7 +211,11 @@ export function TopBar(props: TopBarProps) {
         <button
           type="button"
           data-testid={TEST_IDS.btnToggleAnnotations}
-          {...tipAttrs(formatCopy(copy.annotationsTip, { n: props.annotationCount }))}
+          aria-pressed={props.annotationsOpen}
+          {...tipAttrs(
+            formatCopy(copy.annotationsTip, { n: props.annotationCount }),
+            copy.annotationsAria,
+          )}
           onMouseDown={preventBlur}
           onClick={props.onToggleAnnotations}
           className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -230,7 +234,7 @@ export function TopBar(props: TopBarProps) {
         <button
           type="button"
           data-testid={TEST_IDS.syncStatusPill}
-          {...tipAttrs(syncTip)}
+          {...tipAttrs(syncTip, syncPillLabel)}
           onMouseDown={preventBlur}
           onClick={props.onToggleSync}
           className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
@@ -288,7 +292,7 @@ export function TopBar(props: TopBarProps) {
         <button
           type="button"
           data-testid={TEST_IDS.btnHelpGuide}
-          {...tipAttrs(copy.helpTip)}
+          {...tipAttrs(copy.helpTip, copy.helpAria)}
           onMouseDown={preventBlur}
           onClick={props.onOpenHelp}
           className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-semibold whitespace-nowrap text-indigo-800 transition-colors hover:bg-indigo-100"

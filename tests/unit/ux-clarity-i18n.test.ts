@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MountedDocumentEditor } from "../../host/index.ts";
+import { CANVAS_COPY, type MountedDocumentEditor } from "../../host/index.ts";
 import commandsSpecJson from "../../spec/commands-and-denials.json" with { type: "json" };
 import { createDocument, createParagraph, createText } from "../../src/l0-model/index.ts";
 import type {
@@ -14,13 +14,22 @@ import {
   formatCopy,
   isLocale,
   LOCALE_STORAGE_KEY,
+  ONBOARDING_DISMISSED_KEY,
+  readOnboardingDismissed,
   readStoredLocale,
   storeLocale,
+  storeOnboardingDismissed,
   UI_COPY,
 } from "../../workbench/i18n.ts";
+import {
+  friendlyPacketSummary,
+  friendlyStepDescription,
+  friendlyStepKind,
+} from "../../workbench/step-copy.ts";
 import { TEMPLATE_PRESETS } from "../../workbench/templates.ts";
 import {
   executeToolbarAction,
+  isToolbarToggleButton,
   resolveToolbarButtonState,
   TOOLBAR_GROUPS,
   type ToolbarActionContext,
@@ -294,9 +303,27 @@ describe("grouped bilingual toolbar descriptors & tooltip resolution", () => {
     const ttCrop = resolveToolbarButtonState(itemByKey("crop_whitespace"), snapshot, ttCtx, "zh");
     expect(ttCrop.disabled).toBe(false);
 
-    // Default locale (legacy callers) keeps English behavior
+    // Default locale (legacy callers) keeps English wording: plain language, no raw denial code
     const legacyBold = resolveToolbarButtonState(itemByKey("toggle_bold"), roSnap, ctx);
-    expect(legacyBold.title).toContain("Blocked [READ_ONLY_DOCUMENT]");
+    expect(legacyBold.title).toContain("Unavailable");
+    expect(legacyBold.title).not.toContain("READ_ONLY_DOCUMENT");
+    expect(legacyBold.title).not.toMatch(/\[[A-Z_]{6,}\]/);
+    expect(legacyBold.denialCode).toBe("READ_ONLY_DOCUMENT");
+
+    const enCtx = makeActionContext(editor, { locale: "en" });
+    const enNoTable = resolveToolbarButtonState(itemByKey("insert_table_row"), roSnap, enCtx, "en");
+    expect(enNoTable.title).toContain("Add Row Below — Unavailable");
+    expect(enNoTable.title).toContain("Only available when the cursor is inside a table");
+    expect(enNoTable.title).not.toContain("NO_TABLE_IN_CONTEXT");
+    expect(enNoTable.denialCode).toBe("NO_TABLE_IN_CONTEXT");
+
+    // English time-travel tooltip keeps purpose + a concrete recovery instruction
+    const enTtCtx = makeActionContext(editor, { isTimeTravelReadOnly: true, locale: "en" });
+    const enTtBold = resolveToolbarButtonState(itemByKey("toggle_bold"), snapshot, enTtCtx, "en");
+    expect(enTtBold.disabled).toBe(true);
+    expect(enTtBold.title).toContain("Time-Travel Read-Only");
+    expect(enTtBold.title).toContain("Return to Live");
+    expect(enTtBold.title).not.toMatch(/\[[A-Z_]{6,}\]/);
   });
 
   it("localizes format painter click/double-click lock labels in both languages", () => {
@@ -337,12 +364,149 @@ describe("grouped bilingual toolbar descriptors & tooltip resolution", () => {
 
     const enCtx = makeActionContext(editor, { isTimeTravelReadOnly: true, locale: "en" });
     executeToolbarAction(itemByKey("insert_table"), enCtx);
-    expect(enCtx.notifications[0]).toBe("Return to Live mode to edit the document.");
+    expect(enCtx.notifications[0]).toBe(UI_COPY.en.toasts.timeTravelBlocked);
+    expect(enCtx.notifications[0]).toContain("Return to Live");
 
     if (itemByKey("insert_table").kind !== "command") throw new Error("expected command kind");
     const denyCtx = makeActionContext(editor, { locale: "zh" });
     executeToolbarAction(itemByKey("insert_table"), denyCtx);
     expect(denyCtx.notifications[0]).toContain("请先选中一段文字");
     expect(denyCtx.notifications[0]).not.toContain("ANNOTATION_RANGE_INVALID");
+  });
+});
+
+describe("toggle semantics: aria-pressed only on real two-state toolbar buttons", () => {
+  it("classifies toggles vs. one-shot actions", () => {
+    const toggles = [
+      "format_painter",
+      "heading_0",
+      "heading_1",
+      "heading_2",
+      "toggle_bold",
+      "toggle_italic",
+      "toggle_underline",
+      "align_left",
+      "align_center",
+      "align_right",
+      "list_bullet",
+      "list_ordered",
+      "set_section_orientation",
+      "crop_whitespace",
+      "revision_guard",
+      "read_only",
+      "edit_header",
+      "edit_footer",
+    ];
+    const actions = [
+      "undo",
+      "redo",
+      "insert_table",
+      "insert_table_row",
+      "delete_table_row",
+      "clear_table_cells",
+      "insert_floating_box",
+      "insert_section_break",
+      "insert_page_number",
+      "insert_num_pages",
+      "add_comment",
+      "add_bookmark",
+    ];
+    for (const key of toggles) {
+      expect(isToolbarToggleButton(itemByKey(key)), `${key} must be a toggle`).toBe(true);
+    }
+    for (const key of actions) {
+      expect(isToolbarToggleButton(itemByKey(key)), `${key} must be an action`).toBe(false);
+    }
+    expect(allToolbarItems.filter(isToolbarToggleButton).length + actions.length).toBe(
+      allToolbarItems.length,
+    );
+  });
+});
+
+describe("canvas-painted strings localize (badges + float label)", () => {
+  it("never shows a bare unexplained === marker and keeps both locales complete", () => {
+    expect(CANVAS_COPY.zh.badgeReused(1)).toBe("第 1 页 · 复用");
+    expect(CANVAS_COPY.zh.badgeReflowed(2)).toBe("第 2 页 · 重排");
+    expect(CANVAS_COPY.zh.badgeEarlyExit(3)).toBe("第 3 页 · 收敛边界");
+    expect(CANVAS_COPY.zh.floatLabel).toBe("环绕图框");
+    expect(CANVAS_COPY.zh.floatDragLabel).toBe("拖动环绕图框");
+    for (const text of [
+      CANVAS_COPY.zh.badgeReused(1),
+      CANVAS_COPY.zh.badgeReflowed(1),
+      CANVAS_COPY.zh.badgeEarlyExit(1),
+    ]) {
+      expect(text).not.toContain("===");
+      expect(/[\u4e00-\u9fff]/.test(text)).toBe(true);
+    }
+
+    expect(CANVAS_COPY.en.badgeReused(1)).toBe("P1 · Reused");
+    expect(CANVAS_COPY.en.badgeReflowed(12)).toBe("P12 · Reflowed");
+    expect(CANVAS_COPY.en.badgeEarlyExit(4)).toBe("P4 · Early-Exit Boundary");
+    expect(CANVAS_COPY.en.floatLabel).toBe("FLOAT");
+    expect(CANVAS_COPY.en.floatDragLabel).toBe("FLOAT (drag)");
+  });
+});
+
+describe("onboarding dismissal persists through the guarded storage helper", () => {
+  it("reads, writes and tolerates throwing storage", () => {
+    const storage = makeMemoryStorage();
+    expect(readOnboardingDismissed(storage)).toBe(false);
+    storeOnboardingDismissed(storage);
+    expect(storage.data[ONBOARDING_DISMISSED_KEY]).toBe("1");
+    expect(readOnboardingDismissed(storage)).toBe(true);
+
+    const throwing = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    expect(readOnboardingDismissed(throwing)).toBe(false);
+    expect(() => storeOnboardingDismissed(throwing)).not.toThrow();
+  });
+});
+
+describe("plain-language step summaries for the Architecture Lab", () => {
+  it("localizes L5 step kinds and descriptions", () => {
+    expect(friendlyStepKind("zh", "replace")).toBe("替换文字");
+    expect(friendlyStepKind("zh", "mark")).toBe("改格式");
+    expect(friendlyStepKind("en", "replace")).toBe("Replace text");
+    expect(friendlyStepKind("en", "unknown_kind")).toBe("unknown_kind");
+
+    expect(friendlyStepDescription("zh", "Replace(32..32, slice=7)")).toBe(
+      "替换第 32–32 字，写入 7 字",
+    );
+    expect(friendlyStepDescription("en", "Replace(2..4, slice=0)")).toBe(
+      "Replace chars 2–4 with 0 chars",
+    );
+    expect(friendlyStepDescription("zh", "Mark(add bold 27..48)")).toBe("应用加粗 · 第 27–48 字");
+    expect(friendlyStepDescription("en", "Mark(remove italic 5..9)")).toBe(
+      "Remove italic · chars 5–9",
+    );
+    expect(friendlyStepDescription("zh", "Attr(pos=-1)")).toBe("修改整篇文档的属性");
+    expect(friendlyStepDescription("en", "Attr(pos=12)")).toBe("Change block attributes at 12");
+    expect(friendlyStepDescription("en", "Annotation(upsert comment:c_1 [48..109])")).toBe(
+      "Save (comment) · chars 48–109",
+    );
+    expect(friendlyStepDescription("en", "SomethingUnknown(1)")).toBe("SomethingUnknown(1)");
+  });
+
+  it("localizes OT packet and delivery summaries", () => {
+    expect(friendlyPacketSummary("zh", "toggle_bold (Mark(add bold 27..48))")).toBe(
+      "加粗：应用加粗 · 第 27–48 字",
+    );
+    expect(friendlyPacketSummary("en", "insert_text (Replace(32..32, slice=7))")).toBe(
+      "Insert text: Replace chars 32–32 with 7 chars",
+    );
+    expect(
+      friendlyPacketSummary("en", "Delivered B→A: insert_text (Replace(32..32, slice=7)) (v2)"),
+    ).toBe("Delivered B→A: Insert text: Replace chars 32–32 with 7 chars (v2)");
+    expect(
+      friendlyPacketSummary("zh", "Rebased A→B: toggle_bold (Mark(add bold 27..48)) (v2→v3)"),
+    ).toBe("重排 A→B：加粗：应用加粗 · 第 27–48 字（v2→v3）");
+    expect(friendlyPacketSummary("en", "toggle_bold (+2 more)")).toBe("Bold (2 more steps)");
+    expect(friendlyPacketSummary("zh", "noop")).toBe("无变化");
   });
 });

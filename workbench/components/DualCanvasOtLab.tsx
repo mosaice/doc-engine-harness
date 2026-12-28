@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type MountedDocumentEditor, mountEditor, TEST_IDS } from "../../host/index.ts";
 import { formatCopy, type Locale, UI_COPY } from "../i18n.ts";
 import { DualCanvasOtLabBridge } from "../ot-lab-bridge.ts";
+import { friendlyPacketSummary } from "../step-copy.ts";
 import { tipAttrs } from "./a11y.ts";
 import { preventBlur } from "./prevent-blur.ts";
 
@@ -51,26 +52,37 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
   const scaleB = useFitScale(paneBRef);
 
   const snapshot = useSyncExternalStore(bridge.subscribe, bridge.getSnapshot);
+  const localeRef = useRef(props.locale);
+  localeRef.current = props.locale;
+  const peersRef = useRef<{
+    peerA: MountedDocumentEditor | null;
+    peerB: MountedDocumentEditor | null;
+  }>({ peerA: null, peerB: null });
 
   useEffect(() => {
     const elA = mountARef.current;
     const elB = mountBRef.current;
     if (!elA || !elB) return;
 
-    let peerA: MountedDocumentEditor | null = null;
-    let peerB: MountedDocumentEditor | null = null;
-
-    peerA = mountEditor(elA, { clientId: "peer_A" });
-    peerB = mountEditor(elB, { clientId: "peer_B" });
+    const peerA = mountEditor(elA, { clientId: "peer_A", locale: localeRef.current });
+    const peerB = mountEditor(elB, { clientId: "peer_B", locale: localeRef.current });
+    peersRef.current = { peerA, peerB };
     bridge.attachEditors(peerA, peerB);
     bridge.loadConflictPreset("concurrent_format_and_insert");
 
     return () => {
       bridge.detachEditors();
-      peerA?.destroy();
-      peerB?.destroy();
+      peerA.destroy();
+      peerB.destroy();
+      peersRef.current = { peerA: null, peerB: null };
     };
   }, [bridge]);
+
+  // Canvas-painted labels (float tags) follow the active interface language.
+  useEffect(() => {
+    peersRef.current.peerA?.setLocale(props.locale);
+    peersRef.current.peerB?.setLocale(props.locale);
+  }, [props.locale]);
 
   const queueEmpty = snapshot.inFlight.length === 0;
 
@@ -233,7 +245,11 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                   >
                     <div className="mb-1 flex items-center justify-between gap-1">
                       <span
-                        {...tipAttrs(formatCopy(copy.deliverTip, { summary: pkt.summary }))}
+                        {...tipAttrs(
+                          formatCopy(copy.deliverTip, {
+                            summary: friendlyPacketSummary(props.locale, pkt.summary),
+                          }),
+                        )}
                         className="font-mono font-bold text-indigo-700"
                       >
                         {formatCopy(copy.packetOrigin, {
@@ -243,7 +259,11 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                       </span>
                       <button
                         type="button"
-                        {...tipAttrs(copy.deliverTip.replace("{summary}", pkt.summary))}
+                        {...tipAttrs(
+                          formatCopy(copy.deliverTip, {
+                            summary: friendlyPacketSummary(props.locale, pkt.summary),
+                          }),
+                        )}
                         onMouseDown={preventBlur}
                         onClick={() => bridge.deliverPacket(pkt.packetId)}
                         className="cursor-pointer rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700"
@@ -251,11 +271,8 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                         {copy.deliverLabel}
                       </button>
                     </div>
-                    <div
-                      className="truncate font-mono text-[10px] text-slate-600"
-                      title={pkt.summary}
-                    >
-                      {pkt.summary}
+                    <div className="truncate text-[11px] text-slate-600" title={pkt.summary}>
+                      {friendlyPacketSummary(props.locale, pkt.summary)}
                     </div>
                   </div>
                 ))
@@ -290,7 +307,7 @@ export function DualCanvasOtLab(props: DualCanvasOtLabProps) {
                         : "bg-slate-800 text-slate-200"
                     }`}
                   >
-                    #{rec.recordSeq} {rec.summary}
+                    #{rec.recordSeq} {friendlyPacketSummary(props.locale, rec.summary)}
                   </div>
                 ))
               )}

@@ -3,6 +3,7 @@ import type { CommandStateSnapshot } from "../../src/l3-commands/index.ts";
 import { type Locale, UI_COPY } from "../i18n.ts";
 import {
   executeToolbarAction,
+  isToolbarToggleButton,
   resolveToolbarButtonState,
   TOOLBAR_GROUPS,
   type ToolbarActionContext,
@@ -52,6 +53,7 @@ export function FormattingToolbar(props: FormattingToolbarProps) {
                     props.actionContext,
                     locale,
                   );
+                  const isToggle = isToolbarToggleButton(item);
                   return (
                     <span key={item.testIdKey} className="inline-flex items-center">
                       {item.dividerBefore ? (
@@ -60,8 +62,9 @@ export function FormattingToolbar(props: FormattingToolbarProps) {
                       <button
                         type="button"
                         data-testid={toolbarBtnTestId(item.testIdKey)}
-                        aria-pressed={state.active}
+                        aria-pressed={isToggle ? state.active : undefined}
                         aria-disabled={state.disabled}
+                        data-denial-code={state.denialCode}
                         {...tipAttrs(state.title)}
                         onMouseDown={preventBlur}
                         onClick={() => {
@@ -106,11 +109,9 @@ export function FormattingToolbar(props: FormattingToolbarProps) {
       <div className="flex items-stretch">
         <div aria-hidden="true" className="mr-2 w-px self-stretch bg-slate-200" />
         <fieldset className="m-0 flex min-w-0 flex-col gap-0.5 border-0 p-0">
-          <legend className="sr-only">
-            {locale === "zh" ? "验收 / 开发" : "Acceptance / Developer"}
-          </legend>
+          <legend className="sr-only">{copy.toolbar.acceptanceGroupLabel}</legend>
           <span className="px-1 text-[10px] font-semibold tracking-wide text-slate-400">
-            {locale === "zh" ? "验收 / 开发" : "Acceptance / Developer"}
+            {copy.toolbar.acceptanceGroupLabel}
           </span>
           <div className="flex items-center gap-0.5">
             <button

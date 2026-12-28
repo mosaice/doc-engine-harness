@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { TEST_IDS } from "../../host/test-ids.ts";
 
 interface TipState {
   readonly text: string;
@@ -136,7 +137,7 @@ export function TooltipLayer() {
   return (
     <div
       role="tooltip"
-      data-testid="hover-tooltip"
+      data-testid={TEST_IDS.hoverTooltip}
       className="pointer-events-none fixed z-[120] max-w-[340px] rounded-md border border-slate-700 bg-slate-900/95 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-50 shadow-xl"
       style={{
         left: tip.x,

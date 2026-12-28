@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   type DebugOverlayOptions,
   type DocEngineHarnessGlobal,
@@ -22,8 +29,10 @@ import {
   describeDenial,
   formatCopy,
   type Locale,
+  readOnboardingDismissed,
   readStoredLocale,
   storeLocale,
+  storeOnboardingDismissed,
   UI_COPY,
 } from "./i18n.ts";
 import { DRAFT_STORAGE_KEY, LiveSyncController } from "./live-sync.ts";
@@ -56,8 +65,12 @@ export function App() {
   const bumpTick = useCallback(() => setRenderTick((t) => t + 1), []);
 
   const [locale, setLocale] = useState<Locale>(() => readStoredLocale());
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
   const [helpOpen, setHelpOpen] = useState(false);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() =>
+    readOnboardingDismissed(),
+  );
 
   const [mode, setMode] = useState<AppMode>("editor");
   const modeRef = useRef<AppMode>(mode);
@@ -91,6 +104,21 @@ export function App() {
     }
   }, [locale]);
 
+  // Sync canvas-painted strings (page-reuse badges, float tags) in the same commit as the DOM
+  // language switch, so the repaint caused by the relayout never flashes the previous language.
+  useLayoutEffect(() => {
+    if (!editor) return;
+    editor.setLocale(locale);
+    bumpTick();
+  }, [locale, editor, bumpTick]);
+
+  const closeHelp = useCallback(() => setHelpOpen(false), []);
+  const openHelp = useCallback(() => setHelpOpen(true), []);
+  const dismissOnboardingHint = useCallback(() => {
+    storeOnboardingDismissed();
+    setOnboardingDismissed(true);
+  }, []);
+
   // Mount primary editor once
   useEffect(() => {
     const container = mountContainerRef.current;
@@ -118,6 +146,7 @@ export function App() {
       initialAnnotations,
       initialHeaderFooterCatalog: initialSubflows,
       clientId: syncController.clientId,
+      locale: localeRef.current,
       onChange: () => {
         syncController.onEditorChanged();
         bumpTick();
@@ -374,7 +403,9 @@ export function App() {
   const commandSnapshot = editor?.getEngine().getCommandStates() ?? null;
   const activeSubflow = editor?.getSubflowManager().getActiveSession() ?? null;
 
-  let caretStatusText = formatCopy(copy.viewport.caretStatus, { page: 1, total: 1, pos: 1 });
+  let caretStatusText = formatCopy(copy.viewport.caretStatus, { page: 1, total: 1 });
+  let caretStatusTip = formatCopy(copy.viewport.caretStatusTip, { page: 1, total: 1, pos: 1 });
+  let caretPos = 1;
   let selectedFloatInfo: {
     readonly id: string;
     readonly width: number;
@@ -386,7 +417,12 @@ export function App() {
     const sel = activeSubflow ? activeSubflow.state.selection : engineState.selection;
     const pageIdx = getCaretPageIndex(editor);
     const totalPages = editor.getEngine().getLayout().pages.length;
+    caretPos = sel.head;
     caretStatusText = formatCopy(copy.viewport.caretStatus, {
+      page: pageIdx + 1,
+      total: totalPages,
+    });
+    caretStatusTip = formatCopy(copy.viewport.caretStatusTip, {
       page: pageIdx + 1,
       total: totalPages,
       pos: sel.head,
@@ -437,7 +473,7 @@ export function App() {
         annotationsOpen={annotationsOpen}
         annotationCount={annotations.length}
         onToggleAnnotations={() => setAnnotationsOpen((prev) => !prev)}
-        onOpenHelp={() => setHelpOpen(true)}
+        onOpenHelp={openHelp}
       />
 
       {/* Architecture Lab Sub-View Bar (only shown in Architecture Lab mode) */}
@@ -536,11 +572,13 @@ export function App() {
           <EditorViewport
             locale={locale}
             showOnboardingHint={!onboardingDismissed && mode === "editor"}
-            onDismissOnboardingHint={() => setOnboardingDismissed(true)}
+            onDismissOnboardingHint={dismissOnboardingHint}
             mountContainerRef={mountContainerRef}
             editor={editor}
             activeZone={activeZone}
             caretStatusText={caretStatusText}
+            caretStatusTip={caretStatusTip}
+            caretPos={caretPos}
             subflowInfo={
               activeSubflow
                 ? {
@@ -604,7 +642,7 @@ export function App() {
         {showDualOtView && <DualCanvasOtLab locale={locale} />}
       </main>
 
-      {helpOpen && <HelpGuideModal locale={locale} onClose={() => setHelpOpen(false)} />}
+      {helpOpen && <HelpGuideModal locale={locale} onClose={closeHelp} />}
       <TooltipLayer />
     </div>
   );

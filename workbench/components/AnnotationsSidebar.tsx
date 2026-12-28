@@ -39,10 +39,11 @@ export function AnnotationsSidebar(props: AnnotationsSidebarProps) {
         </button>
       </div>
 
-      <div
+      <fieldset
         data-testid={TEST_IDS.annotationsList}
-        className="doc-scroll flex-1 space-y-2 overflow-y-auto p-3"
+        className="doc-scroll m-0 min-w-0 flex-1 space-y-2 overflow-y-auto border-0 p-3"
       >
+        <legend className="sr-only">{copy.listAria}</legend>
         {props.annotations.length === 0 ? (
           <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
             {copy.empty}
@@ -73,8 +74,8 @@ export function AnnotationsSidebar(props: AnnotationsSidebarProps) {
                   >
                     {isComment ? copy.commentKind : copy.bookmarkKind}
                   </span>
-                  <span className="font-mono text-[10px] text-slate-500">
-                    [{entry.start}..{entry.end}]
+                  <span className="text-[10px] text-slate-500">
+                    {formatCopy(copy.cardRange, { from: entry.start, to: entry.end })}
                   </span>
                 </div>
                 <p className="text-xs font-medium text-slate-800">{cardText}</p>
@@ -82,7 +83,7 @@ export function AnnotationsSidebar(props: AnnotationsSidebarProps) {
             );
           })
         )}
-      </div>
+      </fieldset>
     </aside>
   );
 }

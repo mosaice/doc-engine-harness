@@ -8,6 +8,7 @@ import {
   type TimeTravelController,
 } from "../../host/index.ts";
 import { formatCopy, type Locale, UI_COPY } from "../i18n.ts";
+import { friendlyStepDescription, friendlyStepKind } from "../step-copy.ts";
 import { tipAttrs } from "./a11y.ts";
 import { preventBlur } from "./prevent-blur.ts";
 
@@ -95,6 +96,7 @@ export interface XRayDrawerProps {
 
 export function XRayDrawer(props: XRayDrawerProps) {
   const copy = UI_COPY[props.locale].xray;
+  const stepsCopy = UI_COPY[props.locale].steps;
   const { trace, timeTravel } = props;
   const totalPages = trace.pageTraces.length;
   const reusePct =
@@ -133,6 +135,7 @@ export function XRayDrawer(props: XRayDrawerProps) {
   return (
     <aside
       data-testid={TEST_IDS.xrayPanel}
+      aria-label={copy.panelAria}
       className="doc-scroll flex w-[380px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-slate-200 bg-slate-50 p-3"
     >
       {/* Panel header + one-line explainer */}
@@ -291,16 +294,18 @@ export function XRayDrawer(props: XRayDrawerProps) {
             trace.steps.map((step) => (
               <div
                 key={`${trace.txSeq}-${step.stepKind}-${step.from}-${step.to}-${step.description}`}
-                className="rounded border border-slate-200/80 bg-slate-50 px-2 py-1 font-mono text-[10px] text-slate-700"
+                {...tipAttrs(`${stepsCopy.rawStepLabel} · ${step.stepKind} · ${step.description}`)}
+                className="rounded border border-slate-200/80 bg-slate-50 px-2 py-1 text-[10px] text-slate-700"
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-indigo-700">{step.stepKind}</span>
-                  <span className="text-slate-500">
-                    [{step.from}..{step.to}]
-                    {step.sliceSize !== undefined ? ` · slice:${step.sliceSize}` : ""}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-indigo-700">
+                    {friendlyStepKind(props.locale, step.stepKind)}
                   </span>
                 </div>
-                <div className="truncate text-slate-600" title={step.description}>
+                <div className="text-[11px] text-slate-700">
+                  {friendlyStepDescription(props.locale, step.description)}
+                </div>
+                <div className="truncate font-mono text-[10px] text-slate-400">
                   {step.description}
                 </div>
               </div>

@@ -149,12 +149,30 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     // Instant styled tooltip appears on hover and mirrors the native title
     const floatBtn = page.getByTestId(toolbarBtnTestId("insert_floating_box"));
     await floatBtn.hover();
-    const hoverTip = page.getByTestId("hover-tooltip");
+    const hoverTip = page.getByTestId(TEST_IDS.hoverTooltip);
     await expect(hoverTip).toBeVisible();
     await expect(hoverTip).toContainText("环绕图框");
     await expect(hoverTip).toContainText("环绕");
     await page.mouse.move(720, 520);
     await expect(hoverTip).toHaveCount(0);
+
+    // One-shot actions carry no aria-pressed; real toggles expose it as false until switched on
+    for (const actionKey of ["undo", "redo", "insert_table", "add_comment"]) {
+      expect(
+        await page.getByTestId(toolbarBtnTestId(actionKey)).getAttribute("aria-pressed"),
+        `action button ${actionKey} must not claim a pressed state`,
+      ).toBeNull();
+    }
+    for (const toggleKey of ["read_only", "crop_whitespace", "align_center"]) {
+      await expect(page.getByTestId(toolbarBtnTestId(toggleKey))).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    }
+    // Bold reflects the caret: it is a toggle, so the attribute exists with a boolean value
+    expect(["true", "false"]).toContain(
+      await page.getByTestId(toolbarBtnTestId("toggle_bold")).getAttribute("aria-pressed"),
+    );
 
     // The onboarding hint lives in the status bar above the canvas (zero layout shift, no overlap)
     const layout = await page.evaluate(() => {
@@ -196,6 +214,43 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     const modal = page.getByTestId(TEST_IDS.helpGuideModal);
     await expect(modal).toBeVisible();
 
+    // Focus moves to Close once on open and Tab stays trapped inside the dialog
+    const closeBtn = page.getByTestId(TEST_IDS.helpGuideClose);
+    await expect(closeBtn).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(closeBtn).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(closeBtn).toBeFocused();
+
+    // An unrelated re-render must NOT yank focus back to Close: park focus on the backdrop,
+    // flip the workspace mode through the harness (re-renders App) and check focus stays put.
+    await page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="help-guide-modal"]');
+      const backdrop = dialog?.parentElement?.querySelector("button");
+      backdrop?.focus();
+      window.__DOC_ENGINE_HARNESS__?.setActiveMode?.("architecture_lab");
+    });
+    // The mode flip is applied by a React re-render; wait for it before reading focus.
+    await expect
+      .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getActiveMode() ?? null))
+      .toBe("architecture_lab");
+    const parkedFocus = await page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="help-guide-modal"]');
+      const backdrop = dialog?.parentElement?.querySelector("button");
+      return {
+        parked: backdrop !== null && document.activeElement === backdrop,
+        activeTestId:
+          (document.activeElement as HTMLElement | null)?.getAttribute("data-testid") ?? null,
+      };
+    });
+    expect(parkedFocus.parked).toBe(true);
+    expect(parkedFocus.activeTestId).not.toBe(TEST_IDS.helpGuideClose);
+    await page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.setActiveMode?.("editor"));
+    await expect
+      .poll(() => page.evaluate(() => window.__DOC_ENGINE_HARNESS__?.getActiveMode() ?? null))
+      .toBe("editor");
+    await expect(closeBtn).toBeVisible();
+
     // What is this + three steps
     await expect(modal).toContainText("这是什么");
     await expect(modal).toContainText("多页分页文档引擎 v0.1");
@@ -206,7 +261,7 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
 
     // Special capability entry table: one row per engine-specific capability
     await expect(modal).toContainText("特殊能力入口对照表");
-    const capsSection = modal.getByTestId("help-section-capabilities");
+    const capsSection = modal.getByTestId(TEST_IDS.helpSectionCapabilities);
     for (const entry of [
       "环绕图框",
       "插入分节符 / 切换横竖版",
@@ -224,7 +279,7 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
 
     // Verification entry section lists exact commands and where results live
     await expect(modal).toContainText("验证入口（开发者 / 验收）");
-    const verifySection = modal.getByTestId("help-section-verification");
+    const verifySection = modal.getByTestId(TEST_IDS.helpSectionVerification);
     for (const cmd of [
       "pnpm exec playwright test",
       "REQUIRE_DV=1 node scripts/gate.ts --force deep",
@@ -256,6 +311,14 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
       () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
     );
     expect(text).toContain("Z");
+
+    // The dismissal is remembered locally: a reload must not bring the hint back
+    expect(await page.evaluate(() => localStorage.getItem("docengine.onboarding.dismissed"))).toBe(
+      "1",
+    );
+    await page.reload();
+    await harness.waitForHarnessReady();
+    await expect(page.getByTestId(TEST_IDS.onboardingHint)).toHaveCount(0);
 
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
   });
@@ -320,6 +383,44 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     const addRowTitle =
       (await page.getByTestId(toolbarBtnTestId("insert_table_row")).getAttribute("title")) ?? "";
     expect(addRowTitle).toContain("inside a table");
+
+    // Disabled buttons explain themselves in plain English: no raw [DENIAL_CODE] brackets
+    const enAddRow = page.getByTestId(toolbarBtnTestId("insert_table_row"));
+    await expect(enAddRow).toHaveAttribute("aria-disabled", "true");
+    await expect(enAddRow).toHaveAttribute("data-denial-code", "NO_TABLE_IN_CONTEXT");
+    expect(addRowTitle).toContain("Add Row Below — Unavailable");
+    expect(addRowTitle).not.toContain("NO_TABLE_IN_CONTEXT");
+    expect(addRowTitle).not.toMatch(/\[[A-Z_]{6,}\]/);
+
+    // No visible title / tooltip / aria-label in the editor chrome leaks an internal UPPER_CASE code
+    const leakedCodeHints = await page.evaluate(() => {
+      const stripPlaceholders = (text: string) => text.replace(/\{[A-Z]+\}/g, "");
+      const leak = /\[[A-Z_]{6,}\]|\b[A-Z][A-Z_]{5,}\b/;
+      const hits: string[] = [];
+      const nodes = Array.from(
+        document.querySelectorAll<HTMLElement>("[title], [data-tooltip], [aria-label]"),
+      );
+      for (const el of nodes) {
+        for (const attr of ["title", "data-tooltip", "aria-label"] as const) {
+          const raw = el.getAttribute(attr);
+          if (!raw) continue;
+          if (leak.test(stripPlaceholders(raw))) hits.push(`${attr}: ${raw}`);
+        }
+      }
+      return hits;
+    });
+    expect(leakedCodeHints).toEqual([]);
+
+    // Hovering the disabled button shows the same plain-language sentence (instant tooltip)
+    await enAddRow.hover();
+    const enHoverTip = page.getByTestId(TEST_IDS.hoverTooltip);
+    await expect(enHoverTip).toBeVisible();
+    await expect(enHoverTip).toContainText("Unavailable");
+    await expect(enHoverTip).toContainText("inside a table");
+    expect(await enHoverTip.innerText()).not.toMatch(/[A-Z_]{6,}/);
+    await page.mouse.move(720, 520);
+    await expect(enHoverTip).toHaveCount(0);
+
     const selectText = await page.evaluate(() => {
       const el = document.querySelector<HTMLSelectElement>('[data-testid="template-select"]');
       return el?.selectedOptions[0]?.textContent ?? "";
@@ -510,6 +611,128 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
       expect(title.length, `OT Lab button "${text}" needs a tooltip`).toBeGreaterThan(6);
       expect(await btn.getAttribute("aria-label")).toBeTruthy();
     }
+
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
+
+  test("canvas-drawn labels localize, toolbar toggles own aria-pressed, and editor focus survives toolbar hover/click @deep", async ({
+    page,
+    harness,
+  }) => {
+    // Record every string painted onto a 2D canvas so the real drawn copy can be asserted
+    // (canvas text is not DOM text, so ink alone would not prove which words were painted).
+    await page.addInitScript(() => {
+      const store: string[] = [];
+      (window as unknown as { __drawnCanvasTexts: string[] }).__drawnCanvasTexts = store;
+      const proto = CanvasRenderingContext2D.prototype;
+      const original = proto.fillText;
+      proto.fillText = function patchedFillText(
+        this: CanvasRenderingContext2D,
+        text: string,
+        x: number,
+        y: number,
+        maxWidth?: number,
+      ): void {
+        store.push(String(text));
+        if (store.length > 12000) store.splice(0, 4000);
+        if (maxWidth === undefined) original.call(this, text, x, y);
+        else original.call(this, text, x, y, maxWidth);
+      };
+    });
+    await page.goto("/");
+    await harness.waitForHarnessReady();
+
+    const drawnTexts = (): Promise<string[]> =>
+      page.evaluate(
+        () => (window as unknown as { __drawnCanvasTexts?: string[] }).__drawnCanvasTexts ?? [],
+      );
+    const clearDrawnTexts = (): Promise<void> =>
+      page.evaluate(() => {
+        const store = (window as unknown as { __drawnCanvasTexts?: string[] }).__drawnCanvasTexts;
+        if (store) store.length = 0;
+      });
+
+    // Clicking into the page focuses the hidden IME textarea
+    await harness.probeClickAndVerify(page, "body", 2);
+    const hiddenTextarea = page.getByTestId(TEST_IDS.hiddenTextarea);
+    await expect(hiddenTextarea).toBeFocused();
+
+    // Hovering a toolbar button parks its native title while the styled tooltip is up,
+    // restores it when the pointer leaves, and never steals editor focus.
+    const boldBtn = page.getByTestId(toolbarBtnTestId("toggle_bold"));
+    const boldTitle = (await boldBtn.getAttribute("title")) ?? "";
+    expect(boldTitle.length).toBeGreaterThan(6);
+    await boldBtn.hover();
+    const hoverTip = page.getByTestId(TEST_IDS.hoverTooltip);
+    await expect(hoverTip).toBeVisible();
+    await expect(hoverTip).toContainText("加粗");
+    await expect(hiddenTextarea).toBeFocused();
+    expect(await boldBtn.getAttribute("title")).toBeNull();
+    await page.mouse.move(720, 520);
+    await expect(hoverTip).toHaveCount(0);
+    await expect(boldBtn).toHaveAttribute("title", boldTitle);
+    await expect(hiddenTextarea).toBeFocused();
+
+    // Clicking a real toggle flips aria-pressed without pulling focus out of the editor
+    const cropBtn = page.getByTestId(toolbarBtnTestId("crop_whitespace"));
+    await expect(cropBtn).toHaveAttribute("aria-pressed", "false");
+    await cropBtn.click();
+    await expect(cropBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(hiddenTextarea).toBeFocused();
+    await cropBtn.click();
+    await expect(cropBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(hiddenTextarea).toBeFocused();
+
+    // Enter Architecture Lab: the page-reuse badge turns on and must be painted in Chinese
+    const labSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.modeSwitchArchLab).click();
+    await harness.waitForRenderBump(page, labSeq);
+    const zhDrawn = await drawnTexts();
+    const zhBadge = /第 \d+ 页 · (复用|重排|收敛边界)/;
+    const enBadge = /P\d+ · (Reused|Reflowed|Early-Exit Boundary)/;
+    expect(
+      zhDrawn.some((text) => zhBadge.test(text)),
+      "ZH reuse badge must be painted",
+    ).toBe(true);
+    expect(zhDrawn.some((text) => enBadge.test(text))).toBe(false);
+
+    // Switching to English repaints the same badge in English (no stale Chinese canvas copy)
+    await clearDrawnTexts();
+    const enSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangEn).click();
+    await harness.waitForRenderBump(page, enSeq);
+    const enDrawn = await drawnTexts();
+    // A resize repaint can land between the click and the locale commit, so assert on paint
+    // ORDER: the final badges painted on the canvases must be the English ones.
+    const badgeOrder = enDrawn
+      .map((text) => (enBadge.test(text) ? "en" : zhBadge.test(text) ? "zh" : null))
+      .filter((tag): tag is "en" | "zh" => tag !== null);
+    expect(badgeOrder.length, "expected reuse badges to be repainted").toBeGreaterThan(0);
+    expect(badgeOrder.lastIndexOf("en"), "EN badge must be painted").toBeGreaterThan(-1);
+    expect(
+      badgeOrder.lastIndexOf("zh"),
+      `no Chinese badge may be painted after the English one: ${badgeOrder.join(",")}`,
+    ).toBeLessThan(badgeOrder.lastIndexOf("en"));
+
+    // Back in the editor: insert a floating wrap box; its on-canvas tag is English ("FLOAT")
+    await page.getByTestId(TEST_IDS.modeSwitchEditor).click();
+    await harness.waitForIdle();
+    await clearDrawnTexts();
+    const floatSeq = await harness.getRenderSeq();
+    await page.getByTestId(toolbarBtnTestId("insert_floating_box")).click();
+    await harness.waitForRenderBump(page, floatSeq);
+    expect(await drawnTexts()).toContain("FLOAT");
+
+    // Switching to Chinese repaints that float tag as 环绕图框 without any English tag left
+    await clearDrawnTexts();
+    const zhSeq = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.btnLangZh).click();
+    await harness.waitForRenderBump(page, zhSeq);
+    const zhFloatDrawn = await drawnTexts();
+    expect(zhFloatDrawn, "zh float tag must be painted").toContain("环绕图框");
+    // The last float tag painted must be the Chinese one (an earlier resize repaint may still
+    // carry the English tag captured before the locale commit).
+    expect(zhFloatDrawn.lastIndexOf("环绕图框")).toBeGreaterThan(zhFloatDrawn.lastIndexOf("FLOAT"));
 
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
   });

@@ -78,6 +78,7 @@ import {
   paintFormOfSelectionRects,
   type ScreenSelectionRect,
 } from "../src/l9-view/index.ts";
+import { CANVAS_COPY, type CanvasCopy, type CanvasLocale, isCanvasLocale } from "./canvas-copy.ts";
 import { CanvasTextMeasurer } from "./canvas-measurer.ts";
 import {
   type CaretScreenRect,
@@ -145,6 +146,8 @@ export interface MountEditorOptions {
   readonly textarea?: TextareaLike;
   readonly debugOverlays?: Partial<DebugOverlayOptions>;
   readonly canvasPoolSize?: number;
+  /** Locale for strings painted onto the canvas (page reuse badges, float labels). Defaults to `"zh"`. */
+  readonly locale?: CanvasLocale;
   /** When true, this instance will NOT overwrite `window.__DOC_ENGINE_HARNESS__`. */
   readonly isSecondaryPeer?: boolean;
   readonly getActiveMode?: () => "editor" | "architecture_lab";
@@ -183,6 +186,9 @@ export interface MountedDocumentEditor {
   setSelection(candidate: SelectionCandidate): void;
   setDebugOverlays(overlays: Partial<DebugOverlayOptions>): void;
   getDebugOverlays(): DebugOverlayOptions;
+  /** Switch the locale of canvas-painted strings; repaints the visible canvases in place. */
+  setLocale(locale: CanvasLocale): void;
+  getLocale(): CanvasLocale;
   getPipelineTrace(): readonly PipelineTraceSnapshot[];
   getTimeTravel(): TimeTravelController;
   subscribe(listener: () => void): () => void;
@@ -578,14 +584,16 @@ function drawDebugBadgePill(
   pageWidth: number,
   status: PageReuseStatus,
   pageIndex: number,
+  copy: CanvasCopy,
 ): void {
   const isReused = status === "untouched_prefix" || status === "reused_suffix";
   const isEarlyExit = status === "early_exit_boundary";
+  const pageNumber = pageIndex + 1;
   const label = isEarlyExit
-    ? `P${pageIndex + 1} · === Early-Exit Boundary`
+    ? copy.badgeEarlyExit(pageNumber)
     : isReused
-      ? `P${pageIndex + 1} · === Reused`
-      : `P${pageIndex + 1} · Reflowed`;
+      ? copy.badgeReused(pageNumber)
+      : copy.badgeReflowed(pageNumber);
   const borderColor = isReused || isEarlyExit ? "#10b981" : "#f59e0b";
   const bgColor = isReused || isEarlyExit ? "rgba(16, 185, 129, 0.14)" : "rgba(245, 158, 11, 0.16)";
   const textColor = isReused || isEarlyExit ? "#047857" : "#b45309";
@@ -863,6 +871,7 @@ export function mountEditor(
     ...DEFAULT_DEBUG_OVERLAY_OPTIONS,
     ...options.debugOverlays,
   };
+  let canvasLocale: CanvasLocale = isCanvasLocale(options.locale) ? options.locale : "zh";
   const subscribers = new Set<() => void>();
   const traceHistory: PipelineTraceSnapshot[] = [];
   const bufferedRemotePackets: Array<() => void> = [];
@@ -2181,7 +2190,8 @@ export function mountEditor(
         fontStyle: "normal",
       });
       ctx.fillStyle = isSelected ? "#1d4ed8" : "#2563eb";
-      ctx.fillText(isSelected ? "FLOAT (drag)" : "FLOAT", fx + 6, fy + 15);
+      const floatCopy = CANVAS_COPY[canvasLocale];
+      ctx.fillText(isSelected ? floatCopy.floatDragLabel : floatCopy.floatLabel, fx + 6, fy + 15);
       ctx.restore();
 
       if (isDraggingThis && activeFloatDrag) {
@@ -2355,7 +2365,7 @@ export function mountEditor(
     // Optional debug reuse badge overlay
     if (debugOverlays.showPageReuseBadges) {
       const status = pageTraceMap.get(pageIndex) ?? "reflowed";
-      drawDebugBadgePill(ctx, metrics.width, status, pageIndex);
+      drawDebugBadgePill(ctx, metrics.width, status, pageIndex, CANVAS_COPY[canvasLocale]);
     }
 
     ctx.restore();
@@ -2909,6 +2919,13 @@ export function mountEditor(
       notifySubscribers();
     },
     getDebugOverlays: () => debugOverlays,
+    setLocale: (locale: CanvasLocale) => {
+      const next: CanvasLocale = isCanvasLocale(locale) ? locale : "zh";
+      if (next === canvasLocale) return;
+      canvasLocale = next;
+      render();
+    },
+    getLocale: () => canvasLocale,
     getPipelineTrace: () => traceHistory,
     getTimeTravel: () => timeTravelController,
     subscribe: (listener: () => void) => {

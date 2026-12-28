@@ -14,6 +14,8 @@ export interface EditorViewportProps {
   readonly editor: MountedDocumentEditor | null;
   readonly activeZone: string;
   readonly caretStatusText: string;
+  readonly caretStatusTip: string;
+  readonly caretPos: number;
   readonly subflowInfo: {
     readonly sectionIndex: number;
     readonly kind: "header" | "footer";
@@ -182,12 +184,14 @@ export function EditorViewport(props: EditorViewportProps) {
           {props.selectedFloatInfo !== null && (
             <span
               data-testid={TEST_IDS.floatSelectionHud}
+              data-float-id={props.selectedFloatInfo.id}
               {...tipAttrs(copy.floatHudTip)}
-              className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-800"
+              className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-800"
             >
-              {props.locale === "zh" ? "环绕图框" : "Float"} #{props.selectedFloatInfo.id} ·{" "}
-              {props.selectedFloatInfo.width}×{props.selectedFloatInfo.height}px (offsetY:{" "}
-              {props.selectedFloatInfo.offsetY}px)
+              {formatCopy(copy.floatHudLabel, {
+                w: props.selectedFloatInfo.width,
+                h: props.selectedFloatInfo.height,
+              })}
             </span>
           )}
         </div>
@@ -214,8 +218,9 @@ export function EditorViewport(props: EditorViewportProps) {
 
         <span
           data-testid={TEST_IDS.caretStatus}
-          {...tipAttrs(props.caretStatusText, copy.caretStatusAria)}
-          className="font-mono text-[11px] text-slate-600"
+          data-caret-pos={props.caretPos}
+          {...tipAttrs(props.caretStatusTip, copy.caretStatusAria)}
+          className="text-[11px] text-slate-600"
         >
           {props.caretStatusText}
         </span>

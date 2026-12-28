@@ -9,7 +9,7 @@ import type {
 import { queryCaretGeometry } from "../src/l8-layout/index.ts";
 import type { IconName } from "./components/icons.tsx";
 import type { Locale } from "./i18n.ts";
-import { describeDenial } from "./i18n.ts";
+import { describeDenial, formatCopy, UI_COPY } from "./i18n.ts";
 
 export interface ToolbarActionContext {
   readonly editor: MountedDocumentEditor;
@@ -49,6 +49,16 @@ export interface ToolbarButtonDescriptor {
     | "add_comment"
     | "add_bookmark";
   readonly activeCheck?: (ctx: ToolbarActionContext) => boolean;
+  /**
+   * True for buttons with a real two-state (pressed / not pressed) meaning whose pressed state
+   * comes from the command snapshot (e.g. Bold, Italic) rather than `activeCheck`.
+   */
+  readonly isToggle?: boolean;
+}
+
+/** Whether a toolbar button carries a meaningful `aria-pressed` state (toggle vs. plain action). */
+export function isToolbarToggleButton(item: ToolbarButtonDescriptor): boolean {
+  return item.isToggle === true || item.activeCheck !== undefined;
 }
 
 export interface ToolbarGroupDescriptor {
@@ -176,6 +186,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         dividerBefore: true,
         commandId: "toggle_bold",
         kind: "command",
+        isToggle: true,
       },
       {
         testIdKey: "toggle_italic",
@@ -186,6 +197,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         shortcut: SHORTCUT_ITALIC,
         commandId: "toggle_italic",
         kind: "command",
+        isToggle: true,
       },
       {
         testIdKey: "toggle_underline",
@@ -196,6 +208,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         shortcut: SHORTCUT_UNDERLINE,
         commandId: "toggle_underline",
         kind: "command",
+        isToggle: true,
       },
     ],
   },
@@ -354,6 +367,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         icon: "orientation",
         commandId: "set_section_orientation",
         kind: "command",
+        isToggle: true,
       },
     ],
   },
@@ -503,6 +517,11 @@ export interface ResolvedToolbarButtonState {
   readonly disabled: boolean;
   readonly title: string;
   readonly label: string;
+  /**
+   * Machine-readable denial code for `data-denial-code` (developer hook). It is never
+   * shown to people: the visible tooltip stays plain-language in both locales.
+   */
+  readonly denialCode?: string;
 }
 
 export function resolveToolbarButtonState(
@@ -525,26 +544,24 @@ export function resolveToolbarButtonState(
     }
   }
 
+  const toolbarCopy = UI_COPY[locale].toolbar;
   const active = item.activeCheck ? item.activeCheck(ctx) : Boolean(cmdEntry?.active);
   const tip = pick(locale, item.tipZh ?? item.labelZh ?? item.label, item.tipEn ?? item.label);
   const shortcutSuffix = item.shortcut
-    ? pick(locale, `（快捷键 ${item.shortcut}）`, ` (${item.shortcut})`)
+    ? formatCopy(toolbarCopy.shortcutSuffix, { shortcut: item.shortcut })
     : "";
-  const enabledTitle = pick(
-    locale,
-    `${label}：${tip}${shortcutSuffix}`,
-    `${label}: ${tip}${shortcutSuffix}`,
-  );
+  const enabledTitle = formatCopy(toolbarCopy.titleEnabled, {
+    label,
+    tip,
+    shortcut: shortcutSuffix,
+  });
 
   const isViewOnly = item.kind === "crop_whitespace";
   if (ctx.isTimeTravelReadOnly && !isViewOnly) {
     return {
       active,
       disabled: true,
-      title:
-        locale === "zh"
-          ? `${label}：当前处于「历史快照回溯」只读预览，暂时无法编辑；请点右上角「回到实时」后再操作`
-          : `${item.label} — Disabled during Time-Travel Read-Only Preview`,
+      title: formatCopy(toolbarCopy.titleTimeTravel, { label }),
       label,
     };
   }
@@ -556,11 +573,9 @@ export function resolveToolbarButtonState(
       return {
         active,
         disabled,
-        title:
-          locale === "zh"
-            ? `${label}：暂不可用 —— ${reason}`
-            : `${item.label} — Blocked [${cmdEntry.denialCode ?? "DENIED"}] ${reason}`,
+        title: formatCopy(toolbarCopy.titleUnavailable, { label, reason }),
         label,
+        ...(cmdEntry.denialCode ? { denialCode: cmdEntry.denialCode } : {}),
       };
     }
     return { active, disabled: false, title: enabledTitle, label };
@@ -576,13 +591,7 @@ export function executeToolbarAction(
   const { editor, isTimeTravelReadOnly } = ctx;
   const locale = ctx.locale ?? "en";
   if (isTimeTravelReadOnly && item.kind !== "crop_whitespace") {
-    ctx.onNotify(
-      pick(
-        locale,
-        "正在查看历史快照（只读预览），请先点右侧「回到实时」再编辑",
-        "Return to Live mode to edit the document.",
-      ),
-    );
+    ctx.onNotify(UI_COPY[locale].toasts.timeTravelBlocked);
     return;
   }
 

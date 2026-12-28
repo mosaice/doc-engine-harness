@@ -23,7 +23,6 @@ const ZH = {
     templateLabel: "模板",
     templateAria: "选择文档模板",
     templateTip: "切换示例模板（会替换当前文档内容）",
-    selectChevronAria: "展开模板列表",
     newLabel: "新建",
     newTip: "新建一篇空白文档（会替换当前内容）",
     openLabel: "打开",
@@ -40,7 +39,6 @@ const ZH = {
     annotationsLabel: "批注",
     annotationsTip: "打开或收起「批注与书签」面板（当前 {n} 条）",
     annotationsAria: "批注与书签面板",
-    syncAria: "多标签页实时协同状态",
     syncLiveLabel: "协同中 · {role}",
     syncStandaloneLabel: "独立模式",
     syncRoleLeader: "主标签",
@@ -59,6 +57,12 @@ const ZH = {
   },
   toolbar: {
     aria: "格式工具栏",
+    acceptanceGroupLabel: "验收 / 开发",
+    titleEnabled: "{label}：{tip}{shortcut}",
+    shortcutSuffix: "（快捷键 {shortcut}）",
+    titleUnavailable: "{label}：暂不可用 —— {reason}",
+    titleTimeTravel:
+      "{label}：当前处于「历史快照回溯」只读预览，暂时无法编辑；请点右上角「回到实时」后再操作",
     openLabLabel: "架构透视",
     openLabTip:
       "跳到架构透视：查看九层内核实时运行、分页复用热力图、历史回溯与双画布协同演练（验收演示入口）",
@@ -89,8 +93,10 @@ const ZH = {
     zoneTipHeader: "当前编辑区域：页眉。点右侧「退出回到正文」返回正文编辑",
     zoneTipFooter: "当前编辑区域：页脚。点右侧「退出回到正文」返回正文编辑",
     floatHudTip: "当前选中的环绕图框：可直接拖动调整位置，按 Ctrl/⌘+Z 撤销",
-    caretStatus: "第 {page}/{total} 页 · 位置 {pos}",
+    caretStatus: "第 {page}/{total} 页",
+    caretStatusTip: "光标位于第 {page}/{total} 页（字符位置 {pos}）",
     caretStatusAria: "光标位置",
+    floatHudLabel: "环绕图框 · {w}×{h}px",
   },
   annotations: {
     title: "批注与书签",
@@ -100,6 +106,7 @@ const ZH = {
     commentKind: "批注",
     bookmarkKind: "书签",
     cardTip: "点击跳转到这段文字所在的位置：{text}",
+    cardRange: "第 {from}–{to} 字",
     panelAria: "批注与书签面板",
     listAria: "批注与书签列表",
   },
@@ -116,6 +123,7 @@ const ZH = {
       "左边白纸是协作者 A，右边白纸是协作者 B，中间是在途同步包。你可以乱序投递、全部放行，或只撤销某一方的编辑，观察两边最终是否变成完全一致。",
   },
   xray: {
+    panelAria: "实时透视检查器面板",
     panelTitle: "实时透视检查器",
     panelSubtitle: "只读观察：每次输入或排版后九层内核的处理过程，不会改动文档内容",
     overlaysTitle: "画布叠加层",
@@ -123,7 +131,7 @@ const ZH = {
     liveBadge: "实时透视",
     overlayReuseLabel: "页码复用角标",
     overlayReuseTip:
-      "每页右上角显示「=== 复用」（绿色）或「重排」（橙色）角标，一眼看出哪些页被复用了",
+      "每页右上角显示「第 1 页 · 复用」（绿色）或「第 1 页 · 重排」（橙色）角标，一眼看出哪些页被复用了",
     overlayLineBoxesLabel: "行盒边界",
     overlayLineBoxesTip: "用细框标出每一行文字的排版盒子与换行位置",
     overlayFloatObstaclesLabel: "浮图排斥区域",
@@ -234,7 +242,8 @@ const ZH = {
     step3Body:
       "拖动环绕图框、添加批注；把「模板」切到「167 浮图压力文档」看 88 页长文档的流畅滚动；再开一个新标签页体验多标签实时协同。",
     capsTitle: "特殊能力入口对照表",
-    capsHint: "下面这些是本引擎特有的能力，入口都在顶部工具栏，鼠标悬停按钮也会看到同样的解释：",
+    capsHint:
+      "下面这些是本引擎特有的能力，入口都在顶部栏 / 工具栏，鼠标悬停按钮也会看到同样的解释：",
     capsColumns: ["入口（工具栏按钮）", "点了会发生什么", "试一下"],
     caps: [
       {
@@ -254,7 +263,7 @@ const ZH = {
       },
       {
         entry: "隐藏空白页边",
-        what: "压缩非末页多余的空白页边距，让长文档浏览更紧凑；只影响显示，不改正文内容。",
+        what: "压缩非末页多余的空白页边距（页眉、页脚也会暂时收起），让长文档浏览更紧凑；只影响显示，不改正文内容。",
         tryIt: "切到「167 浮图压力文档」后开关它，对比页面之间的空白。",
       },
       {
@@ -279,7 +288,7 @@ const ZH = {
       },
       {
         entry: "格式刷（单击 / 双击）",
-        what: "把光标处的格式复制到别处：先选中带格式的文字，点「格式刷」，再拖选要刷的目标文字。单击只用一次，双击可连续刷多段（再点一次或按 Esc 取消）。",
+        what: "把一处文字的格式复制到别处：把光标放在带格式的文字上（或选中它），点「格式刷」，再拖选要刷的目标文字。单击只用一次，双击可连续刷多段（再点一次或按 Esc 取消）。",
         tryIt: "把一段文字加粗 → 点「格式刷」→ 拖选另一段文字。",
       },
     ],
@@ -318,12 +327,68 @@ const ZH = {
     readmeHint: "README.md 的「快速开始」与「验证入口」小节有对应的中英文说明。",
     archNote:
       "想了解引擎内部？点顶部【架构透视】查看九层运行流水、分页复用热力图与双画布 OT 演练。",
-    modalAria: "帮助与快速上手",
   },
   onboarding: {
     hint: "第一次使用？点右上角「帮助」查看快速上手与能力说明",
     dismissLabel: "知道了",
     dismissTip: "关闭这条新手提示",
+  },
+  steps: {
+    kindReplace: "替换文字",
+    kindMark: "改格式",
+    kindAttr: "改段落属性",
+    kindAnnotation: "批注 / 书签",
+    opAdd: "应用",
+    opRemove: "移除",
+    withDetail: "{label}：{detail}",
+    withMore: "{label}（{more}）",
+    markBold: "加粗",
+    markItalic: "斜体",
+    markUnderline: "下划线",
+    replaceSummary: "替换第 {from}–{to} 字，写入 {n} 字",
+    attrSummary: "修改位置 {pos} 的块属性",
+    attrSummaryRoot: "修改整篇文档的属性",
+    markSummary: "{op}{mark} · 第 {from}–{to} 字",
+    annotationSummary: "{action}（{kind}）· 第 {from}–{to} 字",
+    moreSteps: "另有 {n} 步",
+    noChange: "无变化",
+    deliveryRebased: "重排 {from}→{to}：{summary}（v{fromV}→v{toV}）",
+    deliveryDelivered: "已投递 {from}→{to}：{summary}（v{v}）",
+    rawStepLabel: "原始步骤",
+    names: {
+      insert_text: "插入文字",
+      enter_key: "换行分段",
+      delete_backward: "退格删除",
+      delete_forward: "向前删除",
+      toggle_bold: "加粗",
+      toggle_italic: "斜体",
+      toggle_underline: "下划线",
+      insert_hard_break: "插入换行",
+      set_paragraph_align: "段落对齐",
+      set_heading_level: "标题级别",
+      toggle_list: "切换列表",
+      insert_table: "插入表格",
+      insert_table_row: "下方加行",
+      delete_table_row: "删除当前行",
+      clear_table_cells: "清空单元格",
+      insert_num_pages: "插入总页数",
+      insert_floating_box: "插入环绕图框",
+      add_annotation: "添加批注 / 书签",
+      remove_annotation: "移除批注 / 书签",
+      insert_section_break: "插入分节符",
+      set_section_orientation: "切换横 / 竖版",
+      insert_page_number: "插入页码",
+      paste: "粘贴",
+      undo: "撤销",
+      redo: "重做",
+      selective_undo: "选择性撤销",
+      selective_redo: "选择性重做",
+      ot_rebase: "远端重排",
+      upsert: "保存",
+      remove: "删除",
+      annotation: "批注",
+      bookmark: "书签",
+    },
   },
   toasts: {
     templateLoaded: "已加载模板：{name}",
@@ -337,7 +402,6 @@ const ZH = {
     syncEnabled: "已开启多标签页实时协同",
     syncDisabled: "已切换为独立模式",
     timeTravelBlocked: "正在查看历史快照（只读预览），请先点「回到实时」再编辑",
-    clearedHistory: "已清除撤销/重做历史",
   },
 };
 
@@ -359,7 +423,6 @@ const EN: UiCopy = {
     templateLabel: "Template",
     templateAria: "Choose a document template",
     templateTip: "Switch sample templates (replaces the current document)",
-    selectChevronAria: "Open template list",
     newLabel: "New",
     newTip: "Start a blank document (replaces current content)",
     openLabel: "Open",
@@ -376,7 +439,6 @@ const EN: UiCopy = {
     annotationsLabel: "Comments",
     annotationsTip: "Open or close the Comments & Bookmarks panel ({n} items)",
     annotationsAria: "Comments and bookmarks panel",
-    syncAria: "Multi-tab live sync status",
     syncLiveLabel: "Live · {role}",
     syncStandaloneLabel: "Standalone",
     syncRoleLeader: "Leader",
@@ -396,6 +458,12 @@ const EN: UiCopy = {
   },
   toolbar: {
     aria: "Formatting toolbar",
+    acceptanceGroupLabel: "Acceptance / Developer",
+    titleEnabled: "{label}: {tip}{shortcut}",
+    shortcutSuffix: " ({shortcut})",
+    titleUnavailable: "{label} — Unavailable: {reason}",
+    titleTimeTravel:
+      "{label} — Unavailable during Time-Travel Read-Only Preview. Click “Return to Live” to edit again",
     openLabLabel: "Architecture Lab",
     openLabTip:
       "Jump to Architecture Lab: watch the 9-layer engine live, page reuse heatmap, time travel and dual-canvas OT rehearsal (acceptance demo entry)",
@@ -428,8 +496,10 @@ const EN: UiCopy = {
     zoneTipHeader: "Current editing area: header. Click “Back to Body” to resume body editing",
     zoneTipFooter: "Current editing area: footer. Click “Back to Body” to resume body editing",
     floatHudTip: "Selected floating box: drag it to move, press Ctrl/⌘+Z to undo",
-    caretStatus: "Page {page}/{total} · pos {pos}",
+    caretStatus: "Page {page}/{total}",
+    caretStatusTip: "Caret is on page {page}/{total} (character position {pos})",
     caretStatusAria: "Caret position",
+    floatHudLabel: "Floating box · {w}×{h}px",
   },
   annotations: {
     title: "Comments & Bookmarks",
@@ -440,6 +510,7 @@ const EN: UiCopy = {
     commentKind: "comment",
     bookmarkKind: "bookmark",
     cardTip: "Click to jump to this range: {text}",
+    cardRange: "chars {from}–{to}",
     panelAria: "Comments and bookmarks panel",
     listAria: "Comments and bookmarks list",
   },
@@ -457,6 +528,7 @@ const EN: UiCopy = {
       "The left page is collaborator A, the right page is collaborator B, and the middle column holds in-flight sync packets. Reorder, flush, or undo one peer only and watch whether both sides end up identical.",
   },
   xray: {
+    panelAria: "Live X-Ray inspector panel",
     panelTitle: "Live X-Ray Inspector",
     panelSubtitle:
       "Read-only view: what the 9-layer kernel does on every edit, without touching the document",
@@ -465,7 +537,8 @@ const EN: UiCopy = {
       "Overlay layout debug markers on the pages; display only, never modifies the document",
     liveBadge: "Live X-Ray",
     overlayReuseLabel: "Page Reuse Badges",
-    overlayReuseTip: "Show a “=== Reused” (green) or “Reflowed” (orange) badge on each page corner",
+    overlayReuseTip:
+      "Show a “P1 · Reused” (green) or “P1 · Reflowed” (orange) badge on each page corner",
     overlayLineBoxesLabel: "Line Boxes",
     overlayLineBoxesTip: "Outline every laid-out text line box and its wrap boundary",
     overlayFloatObstaclesLabel: "Float Obstacles",
@@ -583,7 +656,7 @@ const EN: UiCopy = {
       "Drag a floating box, add a comment; switch Template to “167-Float Stress Corpus” to scroll an 88-page document; open a second tab to see multi-tab live sync.",
     capsTitle: "Special capability entry guide",
     capsHint:
-      "These capabilities are specific to this engine; all entries live in the toolbar and show the same explanations on hover:",
+      "These capabilities are specific to this engine; all entries live in the top bar / toolbar and show the same explanations on hover:",
     capsColumns: ["Entry (toolbar button)", "What happens", "Try it"],
     caps: [
       {
@@ -604,7 +677,7 @@ const EN: UiCopy = {
       },
       {
         entry: "Hide Whitespace",
-        what: "Compresses extra blank page margins on non-final pages so long documents scroll tighter; display only, never edits content.",
+        what: "Compresses extra blank page margins on non-final pages (headers and footers are hidden temporarily too) so long documents scroll tighter; display only, never edits content.",
         tryIt: "Switch to “167-Float Stress Corpus” and toggle it to compare page gaps.",
       },
       {
@@ -632,7 +705,7 @@ const EN: UiCopy = {
       },
       {
         entry: "Format Painter (single / double click)",
-        what: "Copies formatting from the caret/selection: click once to paint one range, double-click to lock and paint many (click again or press Esc to cancel).",
+        what: "Copies formatting from the text at the caret (or the selected text): click once to paint one range, double-click to lock and paint many (click again or press Esc to cancel).",
         tryIt: "Bold a phrase → click “Format Painter” → drag over another phrase.",
       },
     ],
@@ -672,12 +745,68 @@ const EN: UiCopy = {
       "README.md has matching Chinese and English sections for Quick Start and Verification Entry.",
     archNote:
       "Curious about the internals? Click “Architecture Lab” in the top bar for the 9-layer pipeline, reuse heatmap and dual-canvas OT rehearsal.",
-    modalAria: "Help and quick start",
   },
   onboarding: {
     hint: "First time here? Click “Help” in the top-right for quick start and capability guide",
     dismissLabel: "Got it",
     dismissTip: "Dismiss this onboarding hint",
+  },
+  steps: {
+    kindReplace: "Replace text",
+    kindMark: "Formatting",
+    kindAttr: "Paragraph attributes",
+    kindAnnotation: "Comment / bookmark",
+    opAdd: "Apply",
+    opRemove: "Remove",
+    withDetail: "{label}: {detail}",
+    withMore: "{label} ({more})",
+    markBold: "bold",
+    markItalic: "italic",
+    markUnderline: "underline",
+    replaceSummary: "Replace chars {from}–{to} with {n} chars",
+    attrSummary: "Change block attributes at {pos}",
+    attrSummaryRoot: "Change document-level attributes",
+    markSummary: "{op} {mark} · chars {from}–{to}",
+    annotationSummary: "{action} ({kind}) · chars {from}–{to}",
+    moreSteps: "{n} more steps",
+    noChange: "No change",
+    deliveryRebased: "Rebased {from}→{to}: {summary} (v{fromV}→v{toV})",
+    deliveryDelivered: "Delivered {from}→{to}: {summary} (v{v})",
+    rawStepLabel: "Raw step",
+    names: {
+      insert_text: "Insert text",
+      enter_key: "Split paragraph",
+      delete_backward: "Backspace",
+      delete_forward: "Delete",
+      toggle_bold: "Bold",
+      toggle_italic: "Italic",
+      toggle_underline: "Underline",
+      insert_hard_break: "Line break",
+      set_paragraph_align: "Paragraph alignment",
+      set_heading_level: "Heading level",
+      toggle_list: "Toggle list",
+      insert_table: "Insert table",
+      insert_table_row: "Insert table row",
+      delete_table_row: "Delete table row",
+      clear_table_cells: "Clear cells",
+      insert_num_pages: "Insert total pages",
+      insert_floating_box: "Insert floating wrap box",
+      add_annotation: "Add comment / bookmark",
+      remove_annotation: "Remove comment / bookmark",
+      insert_section_break: "Insert section break",
+      set_section_orientation: "Toggle orientation",
+      insert_page_number: "Insert page number",
+      paste: "Paste",
+      undo: "Undo",
+      redo: "Redo",
+      selective_undo: "Selective undo",
+      selective_redo: "Selective redo",
+      ot_rebase: "Remote rebase",
+      upsert: "Save",
+      remove: "Delete",
+      annotation: "comment",
+      bookmark: "bookmark",
+    },
   },
   toasts: {
     templateLoaded: "Loaded template: {name}",
@@ -692,7 +821,6 @@ const EN: UiCopy = {
     syncDisabled: "Switched to standalone mode",
     timeTravelBlocked:
       "Viewing a history snapshot (read-only). Click “Return to Live” before editing.",
-    clearedHistory: "Cleared undo/redo history",
   },
 };
 
@@ -702,23 +830,54 @@ export function isLocale(value: unknown): value is Locale {
   return value === "zh" || value === "en";
 }
 
-export function readStoredLocale(storage?: Pick<Storage, "getItem"> | null): Locale {
+type ReadableStorage = Pick<Storage, "getItem">;
+type WritableStorage = Pick<Storage, "setItem">;
+
+/**
+ * Single guarded entry point for optional browser storage: resolves the store (or an injected
+ * fake in tests) and swallows every failure (private mode, disabled cookies, quota), returning
+ * `fallback` so callers never crash and preferences still apply for the current session.
+ */
+function withStorage<T>(
+  storage: ReadableStorage | WritableStorage | null | undefined,
+  fallback: T,
+  run: (store: Storage | ReadableStorage | WritableStorage) => T,
+): T {
   try {
     const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
-    const raw = store?.getItem(LOCALE_STORAGE_KEY);
-    return isLocale(raw) ? raw : DEFAULT_LOCALE;
+    return store ? run(store) : fallback;
   } catch {
-    return DEFAULT_LOCALE;
+    return fallback;
   }
 }
 
-export function storeLocale(locale: Locale, storage?: Pick<Storage, "setItem"> | null): void {
-  try {
-    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
-    store?.setItem(LOCALE_STORAGE_KEY, locale);
-  } catch {
-    // Storage may be unavailable (private mode / disabled); locale still applies in memory.
-  }
+export function readStoredLocale(storage?: ReadableStorage | null): Locale {
+  return withStorage<Locale>(storage, DEFAULT_LOCALE, (store) => {
+    const raw = (store as ReadableStorage).getItem(LOCALE_STORAGE_KEY);
+    return isLocale(raw) ? raw : DEFAULT_LOCALE;
+  });
+}
+
+export function storeLocale(locale: Locale, storage?: WritableStorage | null): void {
+  withStorage<void>(storage, undefined, (store) => {
+    (store as WritableStorage).setItem(LOCALE_STORAGE_KEY, locale);
+  });
+}
+
+export const ONBOARDING_DISMISSED_KEY = "docengine.onboarding.dismissed";
+
+/** Whether the first-run onboarding hint was dismissed in an earlier session. */
+export function readOnboardingDismissed(storage?: ReadableStorage | null): boolean {
+  return withStorage<boolean>(storage, false, (store) => {
+    return (store as ReadableStorage).getItem(ONBOARDING_DISMISSED_KEY) === "1";
+  });
+}
+
+/** Remembers that the onboarding hint was dismissed so it stays hidden after reloads. */
+export function storeOnboardingDismissed(storage?: WritableStorage | null): void {
+  withStorage<void>(storage, undefined, (store) => {
+    (store as WritableStorage).setItem(ONBOARDING_DISMISSED_KEY, "1");
+  });
 }
 
 /** Replaces `{name}` placeholders with values from `vars`. Unknown placeholders stay verbatim. */

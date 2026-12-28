@@ -115,6 +115,8 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
       notify();
     },
     getDebugOverlays: () => overlays,
+    setLocale: () => {},
+    getLocale: () => "zh",
     getPipelineTrace: () => [],
     getTimeTravel: () => timeTravelStub,
     subscribe: (listener) => {
@@ -239,7 +241,10 @@ describe("Workbench UI Bridges & Data-Driven Modules", () => {
     const roSnap = editor.getEngine().getCommandStates();
     const roBold = resolveToolbarButtonState(boldItem, roSnap, baseCtx);
     expect(roBold.disabled).toBe(true);
-    expect(roBold.title).toContain("Blocked [");
+    expect(roBold.title).toContain("Unavailable");
+    expect(roBold.title).toContain("read-only mode");
+    expect(roBold.title).not.toContain("READ_ONLY_DOCUMENT");
+    expect(roBold.denialCode).toBe("READ_ONLY_DOCUMENT");
 
     // Format painter single/double click state transitions reflected in button label
     editor.getEngine().setDocumentFlags({ readOnly: false });
