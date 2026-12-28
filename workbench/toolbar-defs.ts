@@ -566,6 +566,22 @@ export function resolveToolbarButtonState(
     };
   }
 
+  if (
+    ctx.editor.getEngine().getState().doc.attrs.readOnly &&
+    (item.kind === "undo" || item.kind === "redo" || item.kind === "format_painter")
+  ) {
+    return {
+      active: false,
+      disabled: true,
+      title: formatCopy(toolbarCopy.titleUnavailable, {
+        label,
+        reason: describeDenial(locale, "READ_ONLY_DOCUMENT"),
+      }),
+      label,
+      denialCode: "READ_ONLY_DOCUMENT",
+    };
+  }
+
   const activeSubflow = ctx.editor.getSubflowManager().getActiveSession();
   if (activeSubflow) {
     if (item.kind === "add_comment" || item.kind === "add_bookmark") {

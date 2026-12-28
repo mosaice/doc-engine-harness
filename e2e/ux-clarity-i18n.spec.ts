@@ -962,4 +962,81 @@ test.describe("@deep UX Clarity, Hover Tooltips, Help Guide & Bilingual UI", () 
     await page.getByTestId(TEST_IDS.btnExitSubflow).click();
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
   });
+
+  test("orientation AttrStep(pos:-1) + trackRevisions survives time-travel scrub/return, and read-only blocks undo/redo/painter @deep", async ({
+    page,
+    harness,
+  }) => {
+    await page.goto("/");
+    await harness.waitForHarnessReady();
+
+    // 1) NEW-P1-1-R2: blank 1-section doc -> toggle orientation -> revision_guard ON
+    //    -> Architecture Lab -> Time-Travel Prev -> Return to Live -> type "Z"
+    const seqBlank = await harness.getRenderSeq();
+    await page.getByTestId(TEST_IDS.templateSelect).selectOption("blank");
+    await harness.waitForRenderBump(page, seqBlank);
+
+    const seqOrient = await harness.getRenderSeq();
+    await page.getByTestId(toolbarBtnTestId("set_section_orientation")).click();
+    await harness.waitForRenderBump(page, seqOrient);
+
+    const revBtn = page.getByTestId(toolbarBtnTestId("revision_guard"));
+    await revBtn.click();
+    await expect(revBtn).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByTestId(TEST_IDS.modeSwitchArchLab).click();
+    await page.getByTestId(TEST_IDS.archViewXray).click();
+    await expect(page.getByTestId(TEST_IDS.timeTravelPrev)).toBeVisible();
+    await page.getByTestId(TEST_IDS.timeTravelPrev).click();
+    await expect(page.getByTestId(TEST_IDS.timeTravelReturnLive)).toBeVisible();
+    await page.getByTestId(TEST_IDS.timeTravelReturnLive).click();
+    await expect(page.getByTestId(TEST_IDS.timeTravelReadOnlyBanner)).toHaveCount(0);
+
+    const seqBeforeZ = await harness.getRenderSeq();
+    await harness.probeClickAndVerify(page, "body", 1, { typeChar: "Z" });
+    await harness.waitForRenderBump(page, seqBeforeZ);
+    const textAfterZ = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(textAfterZ).toContain("Z");
+    await expect(revBtn).toHaveAttribute("aria-pressed", "true");
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+
+    // Turn off revision_guard for the Read-Only check
+    await revBtn.click();
+    await expect(revBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 2) NEW-P1-2: type "LOCKED_TEXT" -> read_only ON -> undo/redo/format_painter disabled
+    //    -> click undo & press Mod+Z -> "LOCKED_TEXT" remains intact
+    const seqLock = await harness.getRenderSeq();
+    await harness.probeClickAndVerify(page, "body", 1);
+    await page.keyboard.type("LOCKED_TEXT");
+    await harness.waitForRenderBump(page, seqLock);
+    const textBeforeLock = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(textBeforeLock).toContain("LOCKED_TEXT");
+
+    const roBtn = page.getByTestId(toolbarBtnTestId("read_only"));
+    await roBtn.click();
+    await expect(roBtn).toHaveAttribute("aria-pressed", "true");
+
+    for (const key of ["undo", "redo", "format_painter"] as const) {
+      const btn = page.getByTestId(toolbarBtnTestId(key));
+      await expect(btn).toHaveAttribute("aria-disabled", "true");
+      await expect(btn).toHaveAttribute("data-denial-code", "READ_ONLY_DOCUMENT");
+    }
+
+    const undoBtn = page.getByTestId(toolbarBtnTestId("undo"));
+    await undoBtn.click({ force: true });
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.press(`${mod}+z`);
+    await harness.waitForIdle();
+
+    const textAfterAttemptedUndo = await page.evaluate(
+      () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
+    );
+    expect(textAfterAttemptedUndo).toContain("LOCKED_TEXT");
+    expect(harness.getConsoleAndPageErrors()).toEqual([]);
+  });
 });

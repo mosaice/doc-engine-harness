@@ -22,7 +22,12 @@ import {
   executeCommand,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
-import { formatStepSummary, Mapping, type Step } from "../l5-step/index.ts";
+import {
+  formatStepSummary,
+  Mapping,
+  patchRootGovernanceFlagsInStepPairs,
+  type Step,
+} from "../l5-step/index.ts";
 import {
   createHistoryState,
   type HistoryState,
@@ -254,6 +259,11 @@ export class DocumentEngineCoordinator {
         ...(flags.trackRevisions !== undefined ? { trackRevisions: flags.trackRevisions } : {}),
       },
     };
+    this.history = {
+      ...this.history,
+      undoBranch: patchRootGovernanceFlagsInStepPairs(this.history.undoBranch, flags),
+      redoBranch: patchRootGovernanceFlagsInStepPairs(this.history.redoBranch, flags),
+    };
     this.state = {
       ...this.state,
       revision: this.state.revision + 1,
@@ -405,6 +415,7 @@ export class DocumentEngineCoordinator {
   }
 
   public undo(): boolean {
+    if (this.state.doc.attrs.readOnly) return false;
     const beforeState = this.state;
     const beforeDocState = { doc: beforeState.doc, annotations: beforeState.annotations };
     const pop = performUndo(
@@ -437,6 +448,7 @@ export class DocumentEngineCoordinator {
   }
 
   public redo(): boolean {
+    if (this.state.doc.attrs.readOnly) return false;
     const beforeState = this.state;
     const beforeDocState = { doc: beforeState.doc, annotations: beforeState.annotations };
     const pop = performRedo(this.history, beforeDocState, beforeState.selection);

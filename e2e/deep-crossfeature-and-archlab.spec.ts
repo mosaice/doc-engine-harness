@@ -119,10 +119,10 @@ test.describe("@deep Cross-Page Drag, Comments, Whitespace Crop & Architecture L
 
     // Scroll away to Page 0, assert target page is NOT visible, then click the annotation card to jump to it
     await harness.scrollToPage(page, 0);
-    await page.evaluate(() => {
-      const stage = document.querySelector('[data-testid="editor-stage"]');
+    await page.evaluate((stageId) => {
+      const stage = document.querySelector(`[data-testid="${stageId}"]`);
       if (stage) stage.scrollTop = 0;
-    });
+    }, TEST_IDS.editorStage);
     await harness.waitForIdle();
     const pagesBeforeJump = await page.evaluate(
       () => window.__DOC_ENGINE_HARNESS__?.getVisibleLayoutSlice().map((p) => p.pageIndex) ?? [],

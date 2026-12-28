@@ -39,6 +39,7 @@ import {
   applyStep,
   formatStepSummary,
   getStepMap,
+  patchRootGovernanceFlagsInStepPairs,
   type Step,
 } from "../src/l5-step/index.ts";
 import {
@@ -1236,7 +1237,13 @@ export function mountEditor(
   };
 
   const applyFormatPainterMarks = (zone: SurfaceZone): void => {
-    if (isTimeTravelScrubbing) return;
+    if (
+      isTimeTravelScrubbing ||
+      engine.getState().doc.attrs.readOnly ||
+      getActiveDoc().attrs.readOnly
+    ) {
+      return;
+    }
     const doc = getActiveDoc();
     const sel = getZoneSelection(zone);
     if (sel.anchor === sel.head) return;
@@ -1391,7 +1398,7 @@ export function mountEditor(
   });
 
   const commitFloatDragTransaction = (drag: ActiveFloatDragState): boolean => {
-    if (isTimeTravelScrubbing || !drag.moved) return false;
+    if (isTimeTravelScrubbing || !drag.moved || engine.getState().doc.attrs.readOnly) return false;
     const curState = engine.getState();
     const owner = findOwningParagraphForFloat(curState.doc, drag.floatId);
     if (!owner?.para.attrs.floatingObstacles) return false;
@@ -1879,7 +1886,12 @@ export function mountEditor(
     lastPointerClientY = e.clientY;
 
     // Interactive float selection & drag (ONLY in active body zone, never in subflow or read-only scrub)
-    if (e.button === 0 && getActiveZone() === "body" && !isTimeTravelScrubbing) {
+    if (
+      e.button === 0 &&
+      getActiveZone() === "body" &&
+      !isTimeTravelScrubbing &&
+      !engine.getState().doc.attrs.readOnly
+    ) {
       const mapped = mapPointerClientToStage(e.clientX, e.clientY);
       const page = engine.getLayout().pages[mapped.pageIndex];
       if (page) {
@@ -2526,6 +2538,7 @@ export function mountEditor(
     suppressTimeTravelRecording = true;
     try {
       engine.restoreFullSnapshot(liveSnapshot);
+      subflowManager.setHostDocument(liveSnapshot.state.doc);
     } finally {
       suppressTimeTravelRecording = false;
     }
@@ -2796,6 +2809,9 @@ export function mountEditor(
     getActiveZone,
     getFormatPainterMode: () => formatPainterMode,
     clickFormatPainter: () => {
+      if (engine.getState().doc.attrs.readOnly || getActiveDoc().attrs.readOnly) {
+        return formatPainterMode;
+      }
       if (formatPainterMode === "inactive") {
         const zone = getActiveZone();
         const sel = getZoneSelection(zone);
@@ -2811,6 +2827,9 @@ export function mountEditor(
       return formatPainterMode;
     },
     doubleClickFormatPainter: () => {
+      if (engine.getState().doc.attrs.readOnly || getActiveDoc().attrs.readOnly) {
+        return formatPainterMode;
+      }
       if (formatPainterMode === "inactive") {
         const zone = getActiveZone();
         const sel = getZoneSelection(zone);
@@ -2910,7 +2929,12 @@ export function mountEditor(
       readonly trackRevisions?: boolean;
     }): EngineStateSnapshot => {
       const nextState = engine.setDocumentFlags(flags);
-      subflowManager.setHostDocument(nextState.doc);
+      if (flags.readOnly === true) {
+        if (formatPainterMode !== "inactive") {
+          formatPainterMode = stepFormatPainterStatechart(formatPainterMode, "escape_key").nextMode;
+        }
+        activeFloatDrag = null;
+      }
       const patchDocAttrs = (doc: DocumentNode): DocumentNode => ({
         ...doc,
         attrs: {
@@ -2925,6 +2949,7 @@ export function mountEditor(
           ...timeTravelLog.baseline,
           doc: patchDocAttrs(timeTravelLog.baseline.doc),
         },
+        frames: patchRootGovernanceFlagsInStepPairs(timeTravelLog.frames, flags),
         cursorState: {
           ...timeTravelLog.cursorState,
           doc: isTimeTravelScrubbing ? patchDocAttrs(timeTravelLog.cursorState.doc) : nextState.doc,
@@ -2947,6 +2972,9 @@ export function mountEditor(
           },
         };
       }
+      subflowManager.setHostDocument(
+        isTimeTravelScrubbing ? liveSnapshot.state.doc : nextState.doc,
+      );
       render();
       notifySubscribers();
       options.onChange?.();
