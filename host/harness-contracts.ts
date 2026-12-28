@@ -169,6 +169,8 @@ export interface MountedCanvasDiagnostic {
   readonly heightPx: number;
   readonly dpr: number;
   readonly visible: boolean;
+  readonly lineBoxInkRatio?: number;
+  readonly marginBgRatio?: number;
 }
 
 export interface CaretScreenRect {

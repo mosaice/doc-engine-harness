@@ -1,5 +1,7 @@
 import {
   type AnnotationTable,
+  createDocument,
+  createParagraph,
   type DocumentNode,
   validateDocumentInvariants,
 } from "../../l0-model/index.ts";
@@ -26,7 +28,7 @@ import {
   type SendableBatch,
   type WireStepEnvelope,
 } from "../../l7-collab/index.ts";
-import type { HeaderFooterCatalog } from "../../l8-layout/header-footer.ts";
+import type { HeaderFooterCatalog, HeaderFooterSlotKey } from "../../l8-layout/header-footer.ts";
 import { CanonicalJsonCodec } from "../codecs/canonical-json-codec.ts";
 import type { CanonicalDocBundle } from "../codecs/types.ts";
 import type { CollabTransport } from "./types.ts";
@@ -84,6 +86,23 @@ export type BroadcastWireMessage =
       readonly term: number;
       readonly clientId: string;
       readonly fromVersion: number;
+    }
+  | {
+      readonly kind: "SUBFLOW_PROPOSE";
+      readonly term: number;
+      readonly clientId: string;
+      readonly reqId: string;
+      readonly zoneId: HeaderFooterSlotKey;
+      readonly sectionIndex?: number;
+      readonly baseVersion: number;
+      readonly steps: readonly Step[];
+    }
+  | {
+      readonly kind: "SUBFLOW_COMMIT";
+      readonly term: number;
+      readonly zoneId: HeaderFooterSlotKey;
+      readonly sectionIndex?: number;
+      readonly envelopes: readonly WireStepEnvelope[];
     };
 
 export interface BroadcastMessageBus {
@@ -135,6 +154,18 @@ interface PendingProposalRecord {
   readonly steps: readonly Step[];
 }
 
+interface SubflowZoneSequencerState {
+  collab: CollabClientState;
+  doc: DocumentNode;
+  leaderDoc: DocumentNode;
+  leaderVersion: number;
+  retainedLog: WireStepEnvelope[];
+}
+
+function subflowMapKey(sectionIndex: number, zoneId: HeaderFooterSlotKey): string {
+  return `${sectionIndex}:${zoneId}`;
+}
+
 /**
  * Pure ECMAScript deterministic multi-tab OT sequencer & fenced election state machine.
  * Zero DOM/Browser globals — hosts wrap `BroadcastChannel` and Web Locks into `{ bus, lease }`.
@@ -167,6 +198,15 @@ export class BroadcastSequencerCore implements CollabTransport {
   private readonly unsubscribeBus: () => void;
   private readonly unsubscribeLease?: () => void;
   private readonly commitListeners = new Set<(envelopes: readonly WireStepEnvelope[]) => void>();
+  private readonly subflowCommitListeners = new Set<
+    (
+      zoneId: HeaderFooterSlotKey,
+      sectionIndex: number,
+      envelopes: readonly WireStepEnvelope[],
+      doc: DocumentNode,
+      version: number,
+    ) => void
+  >();
   private readonly snapshotListeners = new Set<
     (bundle: CanonicalDocBundle, committedVersion: number) => void
   >();
@@ -176,6 +216,7 @@ export class BroadcastSequencerCore implements CollabTransport {
   private doc: DocumentNode;
   private annotations: AnnotationTable;
   private subflows?: HeaderFooterCatalog;
+  private readonly subflowZones = new Map<string, SubflowZoneSequencerState>();
   private selection: CanonicalSelection;
   private collab: CollabClientState;
   private nodeMode: SequencerNodeMode = "LIVE";
@@ -286,6 +327,233 @@ export class BroadcastSequencerCore implements CollabTransport {
     return () => {
       this.commitListeners.delete(listener);
     };
+  }
+
+  public onSubflowCommit(
+    listener: (
+      zoneId: HeaderFooterSlotKey,
+      sectionIndex: number,
+      envelopes: readonly WireStepEnvelope[],
+      doc: DocumentNode,
+      version: number,
+    ) => void,
+  ): () => void {
+    this.subflowCommitListeners.add(listener);
+    return () => {
+      this.subflowCommitListeners.delete(listener);
+    };
+  }
+
+  public getSubflows(): HeaderFooterCatalog | undefined {
+    return this.subflows;
+  }
+
+  public getSubflowZoneVersion(zoneId: HeaderFooterSlotKey, sectionIndex = 0): number {
+    return this.subflowZones.get(subflowMapKey(sectionIndex, zoneId))?.collab.version ?? 0;
+  }
+
+  public getSubflowZoneDoc(
+    zoneId: HeaderFooterSlotKey,
+    sectionIndex = 0,
+  ): DocumentNode | undefined {
+    const tracked = this.subflowZones.get(subflowMapKey(sectionIndex, zoneId));
+    if (tracked) return tracked.doc;
+    return this.subflows?.sections[sectionIndex]?.slots?.[zoneId];
+  }
+
+  private getOrCreateSubflowZone(
+    sectionIndex: number,
+    zoneId: HeaderFooterSlotKey,
+  ): SubflowZoneSequencerState {
+    const key = subflowMapKey(sectionIndex, zoneId);
+    const existing = this.subflowZones.get(key);
+    if (existing) return existing;
+
+    const initialDoc =
+      this.subflows?.sections[sectionIndex]?.slots?.[zoneId] ?? createDocument([createParagraph()]);
+    const created: SubflowZoneSequencerState = {
+      collab: createCollabClientState(this.clientId, 0),
+      doc: initialDoc,
+      leaderDoc: initialDoc,
+      leaderVersion: 0,
+      retainedLog: [],
+    };
+    this.subflowZones.set(key, created);
+    return created;
+  }
+
+  private writeSubflowCatalogSlot(
+    sectionIndex: number,
+    zoneId: HeaderFooterSlotKey,
+    doc: DocumentNode,
+  ): void {
+    const prevSections = this.subflows?.sections ?? [];
+    const nextSections = [...prevSections];
+    while (nextSections.length <= sectionIndex) {
+      nextSections.push({});
+    }
+    const target = nextSections[sectionIndex] ?? {};
+    nextSections[sectionIndex] = {
+      ...target,
+      slots: {
+        ...target.slots,
+        [zoneId]: doc,
+      },
+    };
+    this.subflows = { sections: nextSections };
+  }
+
+  /**
+   * Applies local L5 atomic steps to a Header/Footer subflow zone and broadcasts
+   * them scoped strictly to `(sectionIndex, zoneId)` so body OT offsets are never shifted.
+   */
+  public applyAndProposeSubflowSteps(
+    zoneId: HeaderFooterSlotKey,
+    steps: readonly Step[],
+    sectionIndex = 0,
+  ): void {
+    if (this.disposed || steps.length === 0) return;
+    const zone = this.getOrCreateSubflowZone(sectionIndex, zoneId);
+    const beforeState: KernelDocState = { doc: zone.doc, annotations: [] };
+    let working = beforeState;
+    for (const step of steps) {
+      working = applyStep(working, step);
+    }
+    const prevVersion = zone.collab.version;
+    zone.collab = recordLocalCollabSteps(zone.collab, beforeState, steps);
+    zone.doc = working.doc;
+    this.writeSubflowCatalogSlot(sectionIndex, zoneId, working.doc);
+
+    const reqId = `${this.clientId}_sf_${this.nextReqSeq}`;
+    this.nextReqSeq += 1;
+    const msg: Extract<BroadcastWireMessage, { kind: "SUBFLOW_PROPOSE" }> = {
+      kind: "SUBFLOW_PROPOSE",
+      term: this.maxSeenTerm,
+      clientId: this.clientId,
+      reqId,
+      zoneId,
+      sectionIndex,
+      baseVersion: prevVersion,
+      steps,
+    };
+    if (this.isLeader && this.nodeMode === "LIVE") {
+      this.handleLeaderSubflowProposal(msg);
+    } else {
+      this.bus.publish(msg);
+    }
+  }
+
+  private handleLeaderSubflowProposal(
+    msg: Extract<BroadcastWireMessage, { kind: "SUBFLOW_PROPOSE" }>,
+  ): void {
+    if (!this.isLeader || this.nodeMode !== "LIVE") return;
+    const sectionIndex = msg.sectionIndex ?? 0;
+    const dedupKey = `sf:${sectionIndex}:${msg.zoneId}:${msg.clientId}:${msg.reqId}`;
+    if (!this.rememberProposalKey(dedupKey)) return;
+
+    const zone = this.getOrCreateSubflowZone(sectionIndex, msg.zoneId);
+    let stepsToApply: readonly Step[] = msg.steps;
+    if (msg.baseVersion < zone.leaderVersion) {
+      const missing = zone.retainedLog.filter((e) => e.version > msg.baseVersion);
+      let frontier = new Mapping();
+      for (const env of missing) {
+        frontier = frontier.appendMap(getStepMap(env.step));
+      }
+      let working: KernelDocState = { doc: zone.leaderDoc, annotations: [] };
+      const rebased: Step[] = [];
+      for (const step of msg.steps) {
+        const origMap = getStepMap(step);
+        const mapped = rebaseStep(step, frontier, working.doc);
+        if (!mapped) {
+          frontier = prependRollbackToFrontier(frontier, origMap.invert());
+          continue;
+        }
+        const cand = applyStep(working, mapped);
+        if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
+          frontier = prependRollbackToFrontier(frontier, origMap.invert());
+          continue;
+        }
+        working = cand;
+        rebased.push(mapped);
+        frontier = prependRollbackToFrontier(frontier, origMap.invert(), getStepMap(mapped));
+      }
+      stepsToApply = rebased;
+    } else if (msg.baseVersion > zone.leaderVersion) {
+      return;
+    }
+
+    if (stepsToApply.length === 0) return;
+    let candidate: KernelDocState = { doc: zone.leaderDoc, annotations: [] };
+    for (const step of stepsToApply) {
+      candidate = applyStep(candidate, step);
+    }
+    if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
+      return;
+    }
+
+    const envelopes: WireStepEnvelope[] = [];
+    for (const step of stepsToApply) {
+      zone.leaderVersion += 1;
+      const env: WireStepEnvelope = {
+        version: zone.leaderVersion,
+        clientId: msg.clientId,
+        step,
+      };
+      zone.retainedLog.push(env);
+      if (zone.retainedLog.length > this.maxRetainedSteps) {
+        zone.retainedLog.splice(0, zone.retainedLog.length - this.maxRetainedSteps);
+      }
+      envelopes.push(env);
+    }
+    zone.leaderDoc = candidate.doc;
+    this.writeSubflowCatalogSlot(sectionIndex, msg.zoneId, candidate.doc);
+
+    if (this.onLeaderPersistDraft) {
+      this.onLeaderPersistDraft(
+        {
+          doc: this.leaderCanonicalState.doc,
+          annotations: this.leaderCanonicalState.annotations,
+          ...(this.subflows !== undefined ? { subflows: this.subflows } : {}),
+        },
+        this.leaderCommittedVersion,
+        this.maxSeenTerm,
+      );
+    }
+
+    this.applyIncomingSubflowCommit(sectionIndex, msg.zoneId, envelopes);
+    this.bus.publish({
+      kind: "SUBFLOW_COMMIT",
+      term: this.maxSeenTerm,
+      zoneId: msg.zoneId,
+      sectionIndex,
+      envelopes,
+    });
+  }
+
+  private applyIncomingSubflowCommit(
+    sectionIndex: number,
+    zoneId: HeaderFooterSlotKey,
+    envelopes: readonly WireStepEnvelope[],
+  ): void {
+    if (envelopes.length === 0) return;
+    const zone = this.getOrCreateSubflowZone(sectionIndex, zoneId);
+    const fresh = envelopes.filter((e) => e.version > zone.collab.version);
+    if (fresh.length === 0) return;
+
+    const dummySel = commitSelectionWrite(zone.doc, { kind: "text", anchor: 0, head: 0 }, "init");
+    const res = receiveAuthoritativeSteps(
+      zone.collab,
+      { doc: zone.doc, annotations: [] },
+      dummySel,
+      fresh,
+    );
+    zone.collab = res.collab;
+    zone.doc = res.doc;
+    this.writeSubflowCatalogSlot(sectionIndex, zoneId, res.doc);
+
+    for (const listener of this.subflowCommitListeners) {
+      listener(zoneId, sectionIndex, fresh, res.doc, res.collab.version);
+    }
   }
 
   public onSnapshot(
@@ -617,6 +885,7 @@ export class BroadcastSequencerCore implements CollabTransport {
     this.annotations = bundle.annotations;
     if (bundle.subflows !== undefined) {
       this.subflows = bundle.subflows;
+      this.subflowZones.clear();
     }
     this.collab = createCollabClientState(this.clientId, committedVersion);
     this.selection = commitSelectionWrite(this.doc, { kind: "text", anchor: 0, head: 0 }, "init");
@@ -820,6 +1089,24 @@ export class BroadcastSequencerCore implements CollabTransport {
         return;
       }
       this.applyIncomingCommit(msg.envelopes);
+      return;
+    }
+
+    if (msg.kind === "SUBFLOW_PROPOSE") {
+      if (this.isLeader && this.nodeMode === "LIVE") {
+        this.handleLeaderSubflowProposal(msg);
+      }
+      return;
+    }
+
+    if (msg.kind === "SUBFLOW_COMMIT") {
+      if (msg.term > this.maxSeenTerm) {
+        this.maxSeenTerm = msg.term;
+      }
+      if (this.nodeMode === "SYNCING") {
+        return;
+      }
+      this.applyIncomingSubflowCommit(msg.sectionIndex ?? 0, msg.zoneId, msg.envelopes);
     }
   }
 
@@ -836,6 +1123,7 @@ export class BroadcastSequencerCore implements CollabTransport {
       this.isLeader = false;
     }
     this.commitListeners.clear();
+    this.subflowCommitListeners.clear();
     this.snapshotListeners.clear();
   }
 }

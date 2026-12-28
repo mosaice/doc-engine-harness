@@ -1,3 +1,4 @@
+import { type DefaultTreeAdapterTypes, parseFragment, serialize } from "parse5";
 import {
   type BlockNode,
   createAtom,
@@ -11,19 +12,27 @@ import {
 import {
   buildParagraphFromInlines,
   buildTableFromRowInputs,
-  decodeHtmlEntities,
-  escapeHtmlFull,
   mergeAdjacentTextInlines,
   type ParsedTableRowInput,
 } from "./types.ts";
 
-interface HtmlToken {
-  readonly kind: "open" | "close" | "self_close" | "text";
-  readonly tag?: string;
-  readonly text?: string;
-}
+type ChildNode = DefaultTreeAdapterTypes.ChildNode;
+type ElementNode = DefaultTreeAdapterTypes.Element;
+type TextNode = DefaultTreeAdapterTypes.TextNode;
+type DocumentFragmentNode = DefaultTreeAdapterTypes.DocumentFragment;
 
-const SELF_CLOSING_TAGS = new Set(["br"]);
+const DROPPED_SUBTREE_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+  "noscript",
+  "template",
+  "svg",
+  "math",
+]);
+
 const ALLOWED_TAGS = new Set([
   "p",
   "div",
@@ -51,105 +60,55 @@ const ALLOWED_TAGS = new Set([
   "td",
 ]);
 
-/**
- * Strips dangerous containers (`<script>`, `<style>`, HTML comments), event handler attrs (`on*`),
- * and `javascript:` URLs using pure ECMAScript (zero DOM dependency).
- */
-function stripDangerousHtml(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "")
-    .replace(/<script\b[^>]*\/?>/gi, "")
-    .replace(/<style\b[^>]*\/?>/gi, "");
+const XHTML_NS = "http://www.w3.org/1999/xhtml" as ElementNode["namespaceURI"];
+
+function isElement(node: ChildNode): node is ElementNode {
+  return "tagName" in node;
 }
 
-function sanitizeAttributes(attrChunk: string): string {
-  // Purely strip on* handlers and javascript: URLs (we don't retain arbitrary attributes in the AST)
-  return attrChunk
-    .replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/javascript\s*:/gi, "");
+function isTextNode(node: ChildNode): node is TextNode {
+  return node.nodeName === "#text";
 }
 
-function tokenizeHtml(raw: string): HtmlToken[] {
-  const cleaned = stripDangerousHtml(raw);
-  const tokens: HtmlToken[] = [];
-  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)(\/?)>/g;
-  let lastIndex = 0;
-  let match = tagRe.exec(cleaned);
+function mapTagToMark(tag: string): MarkType | null {
+  if (tag === "b" || tag === "strong") return "bold";
+  if (tag === "i" || tag === "em") return "italic";
+  if (tag === "u") return "underline";
+  return null;
+}
 
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      const text = cleaned.slice(lastIndex, match.index);
-      if (text.length > 0) {
-        tokens.push({ kind: "text", text });
-      }
-    }
-    const full = match[0];
-    const tag = match[1]!.toLowerCase();
-    const attrs = match[2] ?? "";
-    const selfClose = match[3] === "/" || SELF_CLOSING_TAGS.has(tag);
-    sanitizeAttributes(attrs);
+function activeMarksArray(marks: ReadonlySet<MarkType>): MarkType[] {
+  const out: MarkType[] = [];
+  if (marks.has("bold")) out.push("bold");
+  if (marks.has("italic")) out.push("italic");
+  if (marks.has("underline")) out.push("underline");
+  return out;
+}
 
-    if (ALLOWED_TAGS.has(tag)) {
-      if (full.startsWith("</")) {
-        tokens.push({ kind: "close", tag });
-      } else if (selfClose) {
-        tokens.push({ kind: "self_close", tag });
-      } else {
-        tokens.push({ kind: "open", tag });
-      }
-    }
-    lastIndex = match.index + full.length;
-    match = tagRe.exec(cleaned);
-  }
-
-  if (lastIndex < cleaned.length) {
-    tokens.push({ kind: "text", text: cleaned.slice(lastIndex) });
-  }
-  return tokens;
+function isHeadingTag(tag: string): boolean {
+  return (
+    tag === "h1" || tag === "h2" || tag === "h3" || tag === "h4" || tag === "h5" || tag === "h6"
+  );
 }
 
 /**
- * Pure zero-DOM HTML fragment sanitizer & parser.
+ * Pure AST-based HTML fragment sanitizer & parser powered by `parse5`.
+ * Completely drops `<script>`, `<style>`, comments, and all attributes (`on*`, `javascript:`, etc.)
+ * at the AST level with zero regex HTML parsing.
  */
 export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
   if (typeof html !== "string" || html.trim().length === 0) {
     return [buildParagraphFromInlines([])];
   }
 
-  const tokens = tokenizeHtml(html);
+  const fragment = parseFragment(html);
   const blocks: BlockNode[] = [];
-  const markStack: MarkType[] = [];
   const listStack: number[] = [];
 
   let activeParaAttrs: ParagraphAttrs | null = null;
   let activeInlines: InlineNode[] = [];
 
-  let inTable = false;
-  let tableRows: ParsedTableRowInput[] = [];
-  let activeRowCells: { inlines: InlineNode[]; isHeader: boolean }[] | null = null;
-  let activeCellIsHeader = false;
-  let activeCellInlines: InlineNode[] | null = null;
-
-  const currentMarks = (): MarkType[] => {
-    const set = new Set<MarkType>(markStack);
-    const out: MarkType[] = [];
-    if (set.has("bold")) out.push("bold");
-    if (set.has("italic")) out.push("italic");
-    if (set.has("underline")) out.push("underline");
-    return out;
-  };
-
-  const pushInline = (node: InlineNode): void => {
-    if (activeCellInlines !== null) {
-      activeCellInlines.push(node);
-    } else {
-      activeInlines.push(node);
-    }
-  };
-
-  const flushParagraph = (): void => {
+  const flushTopParagraph = (): void => {
     const merged = mergeAdjacentTextInlines(activeInlines);
     if (activeParaAttrs !== null || merged.length > 0) {
       blocks.push(buildParagraphFromInlines(merged, activeParaAttrs ?? {}));
@@ -158,188 +117,251 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
     activeInlines = [];
   };
 
-  const flushCell = (): void => {
-    if (activeCellInlines !== null && activeRowCells !== null) {
-      activeRowCells.push({
-        inlines: [...mergeAdjacentTextInlines(activeCellInlines)],
-        isHeader: activeCellIsHeader,
-      });
-    }
-    activeCellInlines = null;
-    activeCellIsHeader = false;
-  };
-
-  const flushRow = (): void => {
-    flushCell();
-    if (activeRowCells !== null && activeRowCells.length > 0) {
-      tableRows.push({
-        isHeader: activeRowCells.some((c) => c.isHeader),
-        cells: activeRowCells.map((c) => ({ inlines: c.inlines })),
-      });
-    }
-    activeRowCells = null;
-  };
-
-  const flushTable = (): void => {
-    flushRow();
-    const table = buildTableFromRowInputs(tableRows);
-    if (table) blocks.push(table);
-    tableRows = [];
-    inTable = false;
-  };
-
-  const mapTagToMark = (tag: string): MarkType | null => {
-    if (tag === "b" || tag === "strong") return "bold";
-    if (tag === "i" || tag === "em") return "italic";
-    if (tag === "u") return "underline";
-    return null;
-  };
-
-  for (const tok of tokens) {
-    if (tok.kind === "text") {
-      const decoded = decodeHtmlEntities(tok.text ?? "");
-      if (decoded.length === 0) continue;
-      // Ignore pure formatting whitespace between block/table tags
-      if (
-        /^\s+$/.test(decoded) &&
-        activeParaAttrs === null &&
-        activeCellInlines === null &&
-        inTable
-      ) {
-        continue;
-      }
-      if (/^\s+$/.test(decoded) && activeParaAttrs === null && activeInlines.length === 0) {
-        continue;
-      }
-      pushInline(createText(decoded, currentMarks()));
-      continue;
-    }
-
-    const tag = tok.tag!;
-    const mark = mapTagToMark(tag);
-    if (mark) {
-      if (tok.kind === "open") {
-        markStack.push(mark);
-      } else if (tok.kind === "close") {
-        const idx = markStack.lastIndexOf(mark);
-        if (idx !== -1) markStack.splice(idx, 1);
-      }
-      continue;
-    }
-
-    if (tag === "br") {
-      pushInline(createAtom("hard_break"));
-      continue;
-    }
-
-    if (tag === "ul" || tag === "ol") {
-      if (tok.kind === "open") {
-        flushParagraph();
-        listStack.push(tag === "ul" ? 1 : 2);
-      } else if (tok.kind === "close") {
-        flushParagraph();
-        listStack.pop();
-      }
-      continue;
-    }
-
-    if (tag === "table") {
-      if (tok.kind === "open") {
-        flushParagraph();
-        inTable = true;
-        tableRows = [];
-      } else if (tok.kind === "close") {
-        flushTable();
-      }
-      continue;
-    }
-
-    if (inTable && tag === "tr") {
-      if (tok.kind === "open") {
-        flushRow();
-        activeRowCells = [];
-      } else if (tok.kind === "close") {
-        flushRow();
-      }
-      continue;
-    }
-
-    if (inTable && (tag === "th" || tag === "td")) {
-      if (tok.kind === "open") {
-        flushCell();
-        if (activeRowCells === null) activeRowCells = [];
-        activeCellIsHeader = tag === "th";
-        activeCellInlines = [];
-      } else if (tok.kind === "close") {
-        flushCell();
-      }
-      continue;
-    }
-
-    if (tag === "p" || tag === "div" || tag === "li" || /^h[1-6]$/.test(tag)) {
-      if (tok.kind === "open") {
-        flushParagraph();
-        if (tag === "li") {
-          activeParaAttrs = { listNumId: listStack[listStack.length - 1] ?? 1 };
-        } else if (/^h[1-6]$/.test(tag)) {
-          activeParaAttrs = { outlineLevel: Number(tag[1]) };
-        } else {
-          activeParaAttrs = {};
+  const collectInlineChildren = (
+    nodes: readonly ChildNode[],
+    marks: Set<MarkType>,
+    target: InlineNode[],
+  ): void => {
+    for (const node of nodes) {
+      if (isTextNode(node)) {
+        if (node.value.length > 0) {
+          target.push(createText(node.value, activeMarksArray(marks)));
         }
-      } else if (tok.kind === "close") {
-        flushParagraph();
+        continue;
+      }
+      if (!isElement(node)) continue; // Drops comments, doctypes, etc.
+      const tag = node.tagName.toLowerCase();
+      if (DROPPED_SUBTREE_TAGS.has(tag)) continue;
+
+      if (tag === "br") {
+        target.push(createAtom("hard_break"));
+        continue;
+      }
+
+      const mark = mapTagToMark(tag);
+      if (mark) {
+        const had = marks.has(mark);
+        marks.add(mark);
+        collectInlineChildren(node.childNodes, marks, target);
+        if (!had) marks.delete(mark);
+        continue;
+      }
+
+      // Allowed or unknown inline wrappers: recurse into children, discard tag & all attributes.
+      collectInlineChildren(node.childNodes, marks, target);
+    }
+  };
+
+  const collectTableRows = (nodes: readonly ChildNode[], outRows: ParsedTableRowInput[]): void => {
+    for (const node of nodes) {
+      if (!isElement(node)) continue;
+      const tag = node.tagName.toLowerCase();
+      if (DROPPED_SUBTREE_TAGS.has(tag)) continue;
+      if (tag === "thead" || tag === "tbody" || tag === "tfoot") {
+        collectTableRows(node.childNodes, outRows);
+        continue;
+      }
+      if (tag === "tr") {
+        const cells: { inlines: InlineNode[]; isHeader: boolean }[] = [];
+        for (const child of node.childNodes) {
+          if (!isElement(child)) continue;
+          const cTag = child.tagName.toLowerCase();
+          if (cTag === "th" || cTag === "td") {
+            const cellInlines: InlineNode[] = [];
+            collectInlineChildren(child.childNodes, new Set<MarkType>(), cellInlines);
+            cells.push({
+              inlines: [...mergeAdjacentTextInlines(cellInlines)],
+              isHeader: cTag === "th",
+            });
+          }
+        }
+        if (cells.length > 0) {
+          outRows.push({
+            isHeader: cells.some((c) => c.isHeader),
+            cells: cells.map((c) => ({ inlines: c.inlines })),
+          });
+        }
       }
     }
-  }
+  };
 
-  if (inTable) flushTable();
-  flushParagraph();
+  const walkBlockChildren = (nodes: readonly ChildNode[], marks: Set<MarkType>): void => {
+    for (const node of nodes) {
+      if (isTextNode(node)) {
+        const value = node.value;
+        if (value.length === 0) continue;
+        if (value.trim().length === 0 && activeParaAttrs === null && activeInlines.length === 0) {
+          continue;
+        }
+        activeInlines.push(createText(value, activeMarksArray(marks)));
+        continue;
+      }
+
+      if (!isElement(node)) continue; // Drops comments, etc.
+      const tag = node.tagName.toLowerCase();
+      if (DROPPED_SUBTREE_TAGS.has(tag)) continue;
+
+      if (!ALLOWED_TAGS.has(tag)) {
+        // Unwrap unknown non-dangerous elements (e.g., <a>, <span>) and discard attributes.
+        walkBlockChildren(node.childNodes, marks);
+        continue;
+      }
+
+      if (tag === "br") {
+        activeInlines.push(createAtom("hard_break"));
+        continue;
+      }
+
+      const mark = mapTagToMark(tag);
+      if (mark) {
+        const had = marks.has(mark);
+        marks.add(mark);
+        collectInlineChildren(node.childNodes, marks, activeInlines);
+        if (!had) marks.delete(mark);
+        continue;
+      }
+
+      if (tag === "ul" || tag === "ol") {
+        flushTopParagraph();
+        listStack.push(tag === "ul" ? 1 : 2);
+        walkBlockChildren(node.childNodes, marks);
+        listStack.pop();
+        flushTopParagraph();
+        continue;
+      }
+
+      if (tag === "table") {
+        flushTopParagraph();
+        const rows: ParsedTableRowInput[] = [];
+        collectTableRows(node.childNodes, rows);
+        const table = buildTableFromRowInputs(rows);
+        if (table) blocks.push(table);
+        continue;
+      }
+
+      if (tag === "li" || tag === "p" || tag === "div" || isHeadingTag(tag)) {
+        flushTopParagraph();
+        const attrs: ParagraphAttrs =
+          tag === "li"
+            ? { listNumId: listStack[listStack.length - 1] ?? 1 }
+            : isHeadingTag(tag)
+              ? { outlineLevel: Number(tag[1]) }
+              : {};
+        activeParaAttrs = attrs;
+        collectInlineChildren(node.childNodes, new Set<MarkType>(marks), activeInlines);
+        flushTopParagraph();
+        continue;
+      }
+
+      walkBlockChildren(node.childNodes, marks);
+    }
+  };
+
+  walkBlockChildren(fragment.childNodes, new Set<MarkType>());
+  flushTopParagraph();
   return blocks.length > 0 ? blocks : [buildParagraphFromInlines([])];
 }
 
-function serializeInlineToHtml(node: InlineNode): string {
-  if (node.kind === "hard_break") return "<br>";
-  if (node.kind === "page_number") return "{PAGE}";
-  if (node.kind === "num_pages") return "{NUMPAGES}";
-  if (node.kind !== "text") return "";
+function makeTextNode(value: string, parentNode: DocumentFragmentNode | ElementNode): TextNode {
+  return {
+    nodeName: "#text",
+    value,
+    parentNode,
+  };
+}
 
-  let out = escapeHtmlFull(node.text);
-  if (node.marks.includes("underline")) out = `<u>${out}</u>`;
-  if (node.marks.includes("italic")) out = `<i>${out}</i>`;
-  if (node.marks.includes("bold")) out = `<b>${out}</b>`;
+function makeElement(
+  tagName: string,
+  parentNode: DocumentFragmentNode | ElementNode,
+  buildChildren?: (el: ElementNode) => ChildNode[],
+): ElementNode {
+  const el: ElementNode = {
+    nodeName: tagName,
+    tagName,
+    attrs: [],
+    namespaceURI: XHTML_NS,
+    childNodes: [],
+    parentNode,
+  };
+  if (buildChildren) {
+    el.childNodes = buildChildren(el);
+  }
+  return el;
+}
+
+function inlineNodeToAst(node: InlineNode, parent: ElementNode): ChildNode | null {
+  if (node.kind === "hard_break") {
+    return makeElement("br", parent);
+  }
+  if (node.kind === "page_number") {
+    return makeTextNode("{PAGE}", parent);
+  }
+  if (node.kind === "num_pages") {
+    return makeTextNode("{NUMPAGES}", parent);
+  }
+  if (node.kind !== "text") return null;
+
+  let current: ChildNode = makeTextNode(node.text, parent);
+  const wrap = (tag: string): void => {
+    const wrapper = makeElement(tag, parent);
+    current.parentNode = wrapper;
+    wrapper.childNodes = [current];
+    current = wrapper;
+  };
+  if (node.marks.includes("underline")) wrap("u");
+  if (node.marks.includes("italic")) wrap("i");
+  if (node.marks.includes("bold")) wrap("b");
+  return current;
+}
+
+function paragraphChildrenToAst(p: ParagraphNode, parent: ElementNode): ChildNode[] {
+  const out: ChildNode[] = [];
+  for (const child of p.children) {
+    const astNode = inlineNodeToAst(child, parent);
+    if (astNode) out.push(astNode);
+  }
   return out;
 }
 
-function serializeParagraphInnerHtml(p: ParagraphNode): string {
-  return p.children.map(serializeInlineToHtml).join("");
+function tableToAst(table: TableNode, parent: DocumentFragmentNode): ElementNode {
+  return makeElement("table", parent, (tableEl) =>
+    table.children.map((row) =>
+      makeElement("tr", tableEl, (trEl) => {
+        const cellTag = row.attrs.isHeader ? "th" : "td";
+        return row.children.map((cell) =>
+          makeElement(cellTag, trEl, (cellEl) => {
+            const nodes: ChildNode[] = [];
+            cell.children.forEach((blk, bIdx) => {
+              if (bIdx > 0) {
+                nodes.push(makeElement("br", cellEl));
+              }
+              if (blk.kind === "paragraph") {
+                nodes.push(...paragraphChildrenToAst(blk, cellEl));
+              }
+            });
+            return nodes;
+          }),
+        );
+      }),
+    ),
+  );
 }
 
-function serializeTableToHtml(table: TableNode): string {
-  const rowsHtml = table.children
-    .map((row) => {
-      const tag = row.attrs.isHeader ? "th" : "td";
-      const cellsHtml = row.children
-        .map((cell) => {
-          const inner = cell.children
-            .map((blk) => (blk.kind === "paragraph" ? serializeParagraphInnerHtml(blk) : ""))
-            .join("<br>");
-          return `<${tag}>${inner}</${tag}>`;
-        })
-        .join("");
-      return `<tr>${cellsHtml}</tr>`;
-    })
-    .join("");
-  return `<table>${rowsHtml}</table>`;
-}
-
+/**
+ * Serializes L0 blocks into an HTML fragment using `parse5.serialize`
+ * so all escaping is 100% spec-compliant.
+ */
 export function serializeBlocksToHtmlFragment(blocks: readonly BlockNode[]): string {
-  const parts: string[] = [];
-  let i = 0;
+  const fragment: DocumentFragmentNode = {
+    nodeName: "#document-fragment",
+    childNodes: [],
+  };
 
+  let i = 0;
   while (i < blocks.length) {
     const blk = blocks[i]!;
     if (blk.kind === "table") {
-      parts.push(serializeTableToHtml(blk));
+      fragment.childNodes.push(tableToAst(blk, fragment));
       i += 1;
       continue;
     }
@@ -347,25 +369,28 @@ export function serializeBlocksToHtmlFragment(blocks: readonly BlockNode[]): str
     if (blk.attrs.listNumId === 1 || blk.attrs.listNumId === 2) {
       const listNumId = blk.attrs.listNumId;
       const listTag = listNumId === 1 ? "ul" : "ol";
-      const items: string[] = [];
+      const items: ParagraphNode[] = [];
       while (i < blocks.length) {
         const cur = blocks[i]!;
         if (cur.kind !== "paragraph" || cur.attrs.listNumId !== listNumId) break;
-        items.push(`<li>${serializeParagraphInnerHtml(cur)}</li>`);
+        items.push(cur);
         i += 1;
       }
-      parts.push(`<${listTag}>${items.join("")}</${listTag}>`);
+      fragment.childNodes.push(
+        makeElement(listTag, fragment, (listEl) =>
+          items.map((item) =>
+            makeElement("li", listEl, (liEl) => paragraphChildrenToAst(item, liEl)),
+          ),
+        ),
+      );
       continue;
     }
 
     const level = blk.attrs.outlineLevel;
-    if (level !== undefined && level >= 1 && level <= 6) {
-      parts.push(`<h${level}>${serializeParagraphInnerHtml(blk)}</h${level}>`);
-    } else {
-      parts.push(`<p>${serializeParagraphInnerHtml(blk)}</p>`);
-    }
+    const tag = level !== undefined && level >= 1 && level <= 6 ? `h${level}` : "p";
+    fragment.childNodes.push(makeElement(tag, fragment, (el) => paragraphChildrenToAst(blk, el)));
     i += 1;
   }
 
-  return parts.join("");
+  return serialize(fragment);
 }
