@@ -1,15 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  contentSize,
-  createDocument,
-  createParagraph,
-  createText,
-} from "../../src/l0-model/index.ts";
-import {
   buildWpAnchorXml as barrelBuildWpAnchorXml,
   normalizeInboundFloatingOrWatermark as barrelNormalizeInbound,
   reconcileInboundDependencies as barrelReconcileDeps,
-} from "../../src/l1-input/index.ts";
+} from "../../src/adapters/ooxml-dialect/index.ts";
 import {
   buildWpAnchorXml,
   EMU_PER_POINT,
@@ -20,7 +14,13 @@ import {
   validateWpAnchorInput,
   type WrapMode,
   withSectionWatermarkMetadata,
-} from "../../src/l1-input/ooxml-vml-anticorruption.ts";
+} from "../../src/adapters/ooxml-dialect/ooxml-vml-anticorruption.ts";
+import {
+  contentSize,
+  createDocument,
+  createParagraph,
+  createText,
+} from "../../src/l0-model/index.ts";
 
 describe("OOXML/VML Anti-Corruption & Sole wp:anchor Constructor (Domain 07 & 08)", () => {
   describe("Legacy VML watermark & unit normalization", () => {

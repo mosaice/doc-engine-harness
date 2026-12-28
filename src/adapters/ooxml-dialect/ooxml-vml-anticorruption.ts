@@ -1,5 +1,7 @@
-import antiCorruptionSpecJson from "../../spec/ooxml-vml-anticorruption.json" with { type: "json" };
-import type { DocumentNode } from "../l0-model/index.ts";
+import antiCorruptionSpecJson from "../../../spec/ooxml-vml-anticorruption.json" with {
+  type: "json",
+};
+import type { DocumentNode } from "../../l0-model/index.ts";
 
 export type RelativeFromH = "column" | "page" | "margin" | "character";
 export type RelativeFromV = "paragraph" | "page" | "margin" | "line";

@@ -11,9 +11,26 @@ module.exports = {
     {
       name: "no-src-to-outer-harness",
       severity: "error",
-      comment: "Kernel layers (src/) must never import workbench, tests, or scripts.",
+      comment: "Kernel layers (src/) must never import workbench, host, tests, or scripts.",
       from: { path: "^src/" },
-      to: { path: "^(workbench|tests|scripts)/" }
+      to: { path: "^(workbench|host|tests|scripts)/" }
+    },
+    {
+      name: "no-kernel-to-adapters",
+      severity: "error",
+      comment: "Strict inward dependency: kernel layers (L0..L9) must never import src/adapters/.",
+      from: { path: "^src/l[0-9]-" },
+      to: { path: "^src/adapters/" }
+    },
+    {
+      name: "adapters-deps",
+      severity: "error",
+      comment: "src/adapters/ may only depend on pure kernel primitives, dependency-reconciliation, header-footer, and spec/.",
+      from: { path: "^src/adapters/" },
+      to: {
+        pathNot:
+          "^(src/adapters/|src/l0-model/|src/l1-input/dependency-reconciliation\\.ts$|src/l2-selection/|src/l5-step/|src/l7-collab/|src/l8-layout/header-footer\\.ts$|spec/)"
+      }
     },
     {
       name: "kernel-no-node-builtins",

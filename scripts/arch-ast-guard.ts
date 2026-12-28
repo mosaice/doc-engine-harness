@@ -24,13 +24,14 @@ const FORBIDDEN_L9_DIMENSION_PROPS = new Set([
   "annotations",
 ]);
 
-const SOLE_WP_ANCHOR_FILE = "src/l1-input/ooxml-vml-anticorruption.ts";
+const SOLE_WP_ANCHOR_FILE = "src/adapters/ooxml-dialect/ooxml-vml-anticorruption.ts";
 
 const FORBIDDEN_PLATFORM_GLOBALS_L0_L8 = new Set([
   "window",
   "document",
   "navigator",
   "localStorage",
+  "DOMParser",
   "HTMLElement",
   "HTMLCanvasElement",
   "process",
@@ -76,7 +77,7 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
     }
 
     const isL9 = relFile.startsWith("src/l9-view/");
-    const isPureLayer = /^src\/l[02345678]-/.test(relFile);
+    const isPureLayer = /^src\/(l[02345678]-|adapters\/)/.test(relFile);
 
     const inspectBranchCondition = (cond: ts.Expression): void => {
       const checkNode = (n: ts.Node): void => {

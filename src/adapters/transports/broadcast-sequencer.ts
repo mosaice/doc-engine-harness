@@ -1,0 +1,825 @@
+import {
+  type AnnotationTable,
+  type DocumentNode,
+  validateDocumentInvariants,
+} from "../../l0-model/index.ts";
+import {
+  type CanonicalSelection,
+  commitSelectionWrite,
+  mapSelectionThroughMapping,
+} from "../../l2-selection/index.ts";
+import {
+  applyStep,
+  getStepMap,
+  type KernelDocState,
+  Mapping,
+  rebaseStep,
+  type Step,
+  type StepMap,
+} from "../../l5-step/index.ts";
+import {
+  type CollabClientState,
+  type CollabReceiveResult,
+  createCollabClientState,
+  receiveAuthoritativeSteps,
+  recordLocalCollabSteps,
+  type SendableBatch,
+  type WireStepEnvelope,
+} from "../../l7-collab/index.ts";
+import { CanonicalJsonCodec } from "../codecs/canonical-json-codec.ts";
+import type { CanonicalDocBundle } from "../codecs/types.ts";
+import type { CollabTransport } from "./types.ts";
+
+export type SequencerNodeMode = "LIVE" | "SYNCING" | "ELECTING";
+
+export type BroadcastWireMessage =
+  | {
+      readonly kind: "LEADER_CLAIM";
+      readonly term: number;
+      readonly leaderId: string;
+      readonly knownVersion: number;
+    }
+  | {
+      readonly kind: "PEER_STATE";
+      readonly term: number;
+      readonly peerId: string;
+      readonly committedVersion: number;
+      readonly canonicalJson: string;
+    }
+  | {
+      readonly kind: "LEADER_READY";
+      readonly term: number;
+      readonly leaderId: string;
+      readonly committedVersion: number;
+    }
+  | {
+      readonly kind: "PROPOSE";
+      readonly term: number;
+      readonly clientId: string;
+      readonly reqId: string;
+      readonly baseVersion: number;
+      readonly steps: readonly Step[];
+    }
+  | {
+      readonly kind: "COMMIT";
+      readonly term: number;
+      readonly envelopes: readonly WireStepEnvelope[];
+    }
+  | {
+      readonly kind: "JOIN_REQ";
+      readonly term: number;
+      readonly clientId: string;
+    }
+  | {
+      readonly kind: "SNAPSHOT";
+      readonly term: number;
+      readonly targetClientId: string;
+      readonly committedVersion: number;
+      readonly canonicalJson: string;
+    }
+  | {
+      readonly kind: "GAP_REQ";
+      readonly term: number;
+      readonly clientId: string;
+      readonly fromVersion: number;
+    };
+
+export interface BroadcastMessageBus {
+  publish(msg: BroadcastWireMessage): void;
+  subscribe(listener: (msg: BroadcastWireMessage) => void): () => void;
+}
+
+export interface LeaderLeaseProvider {
+  tryAcquire(clientId: string): boolean;
+  release(clientId: string): void;
+  isHeldBy(clientId: string): boolean;
+  onLeaseChange?(listener: (isLeader: boolean) => void): () => void;
+}
+
+export interface BroadcastSequencerOptions {
+  readonly clientId: string;
+  readonly initialState: KernelDocState;
+  readonly initialVersion?: number;
+  readonly bus: BroadcastMessageBus;
+  readonly lease: LeaderLeaseProvider;
+  /** Set to 0 (default) for immediate synchronous election settle in deterministic tests. */
+  readonly settleMs?: number;
+  /** Maximum number of envelopes retained in leader ring buffer for rebasing & GAP_REQ recovery. */
+  readonly maxRetainedSteps?: number;
+  /** Start as a late-joining peer (`SYNCING`, sends `JOIN_REQ` immediately). */
+  readonly lateJoin?: boolean;
+  /** Invoked ONLY by the active leader when a committed version advances. */
+  readonly onLeaderPersistDraft?: (
+    bundle: CanonicalDocBundle,
+    committedVersion: number,
+    term: number,
+  ) => void;
+  /** Invoked when a late-joining or gapped peer hydrates from a leader snapshot. */
+  readonly onSnapshotHydrated?: (bundle: CanonicalDocBundle, committedVersion: number) => void;
+  /** Optional observer invoked whenever local state updates from remote commits. */
+  readonly onStateChanged?: (
+    state: KernelDocState,
+    selection: CanonicalSelection,
+    version: number,
+    receiveResult?: CollabReceiveResult,
+  ) => void;
+}
+
+interface PendingProposalRecord {
+  readonly reqId: string;
+  readonly clientId: string;
+  readonly baseVersion: number;
+  readonly steps: readonly Step[];
+}
+
+function prependRollbackToFrontier(
+  frontier: Mapping,
+  rollbackMap: StepMap,
+  rebasedMap?: StepMap,
+): Mapping {
+  const shiftedMirrors = new Map<number, number>();
+  for (const [k, v] of frontier.mirrors) {
+    shiftedMirrors.set(k + 1, v + 1);
+  }
+  if (rebasedMap) {
+    const rebasedIdx = frontier.maps.length + 1;
+    shiftedMirrors.set(0, rebasedIdx);
+    return new Mapping([rollbackMap, ...frontier.maps, rebasedMap], shiftedMirrors);
+  }
+  return new Mapping([rollbackMap, ...frontier.maps], shiftedMirrors);
+}
+
+/**
+ * Pure ECMAScript deterministic multi-tab OT sequencer & fenced election state machine.
+ * Zero DOM/Browser globals — hosts wrap `BroadcastChannel` and Web Locks into `{ bus, lease }`.
+ */
+export class BroadcastSequencerCore implements CollabTransport {
+  public readonly transportId: string;
+  public readonly mode = "broadcast_tab" as const;
+  public readonly clientId: string;
+
+  private readonly bus: BroadcastMessageBus;
+  private readonly lease: LeaderLeaseProvider;
+  private readonly settleMs: number;
+  private readonly maxRetainedSteps: number;
+  private readonly onLeaderPersistDraft?: (
+    bundle: CanonicalDocBundle,
+    committedVersion: number,
+    term: number,
+  ) => void;
+  private readonly onSnapshotHydrated?: (
+    bundle: CanonicalDocBundle,
+    committedVersion: number,
+  ) => void;
+  private readonly onStateChanged?: (
+    state: KernelDocState,
+    selection: CanonicalSelection,
+    version: number,
+    receiveResult?: CollabReceiveResult,
+  ) => void;
+
+  private readonly unsubscribeBus: () => void;
+  private readonly unsubscribeLease?: () => void;
+  private readonly commitListeners = new Set<(envelopes: readonly WireStepEnvelope[]) => void>();
+  private readonly snapshotListeners = new Set<
+    (bundle: CanonicalDocBundle, committedVersion: number) => void
+  >();
+
+  // Client replica state
+  private doc: DocumentNode;
+  private annotations: AnnotationTable;
+  private selection: CanonicalSelection;
+  private collab: CollabClientState;
+  private nodeMode: SequencerNodeMode = "LIVE";
+  private disposed = false;
+
+  // Fenced election state
+  private maxSeenTerm = 0;
+  private activeLeaderId: string | null = null;
+  private isLeader = false;
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private bestCandidateState: { version: number; canonicalJson: string } | null = null;
+
+  // Leader-only sequencer state
+  private leaderCanonicalState: KernelDocState;
+  private leaderCommittedVersion = 0;
+  private retainedLog: WireStepEnvelope[] = [];
+  private readonly seenProposalKeys = new Set<string>();
+  private readonly seenProposalOrder: string[] = [];
+
+  // Late-join & gap recovery state
+  private syncBuffer: WireStepEnvelope[] = [];
+  private pendingProposals = new Map<string, PendingProposalRecord>();
+  private nextReqSeq = 1;
+
+  public constructor(options: BroadcastSequencerOptions) {
+    this.clientId = options.clientId;
+    this.transportId = `broadcast:${options.clientId}`;
+    this.bus = options.bus;
+    this.lease = options.lease;
+    this.settleMs = options.settleMs ?? 0;
+    this.maxRetainedSteps = options.maxRetainedSteps ?? 500;
+    if (options.onLeaderPersistDraft) {
+      this.onLeaderPersistDraft = options.onLeaderPersistDraft;
+    }
+    if (options.onSnapshotHydrated) {
+      this.onSnapshotHydrated = options.onSnapshotHydrated;
+    }
+    if (options.onStateChanged) {
+      this.onStateChanged = options.onStateChanged;
+    }
+
+    const initVer = options.initialVersion ?? 0;
+    this.doc = options.initialState.doc;
+    this.annotations = options.initialState.annotations;
+    this.selection = commitSelectionWrite(this.doc, { kind: "text", anchor: 0, head: 0 }, "init");
+    this.collab = createCollabClientState(this.clientId, initVer);
+    this.leaderCanonicalState = options.initialState;
+    this.leaderCommittedVersion = initVer;
+
+    this.unsubscribeBus = this.bus.subscribe((msg) => this.handleMessage(msg));
+    if (this.lease.onLeaseChange) {
+      this.unsubscribeLease = this.lease.onLeaseChange((isOwner) => {
+        if (this.disposed) return;
+        if (isOwner) {
+          this.campaignForLeader();
+        } else if (this.isLeader) {
+          this.stepDown();
+        }
+      });
+    }
+
+    if (options.lateJoin) {
+      this.requestJoin();
+    }
+  }
+
+  public getMode(): SequencerNodeMode {
+    return this.nodeMode;
+  }
+
+  public getTerm(): number {
+    return this.maxSeenTerm;
+  }
+
+  public getActiveLeaderId(): string | null {
+    return this.activeLeaderId;
+  }
+
+  public getIsLeader(): boolean {
+    return this.isLeader;
+  }
+
+  public getVersion(): number {
+    return this.collab.version;
+  }
+
+  public getLeaderCommittedVersion(): number {
+    return this.leaderCommittedVersion;
+  }
+
+  public getState(): KernelDocState {
+    return { doc: this.doc, annotations: this.annotations };
+  }
+
+  public getUnconfirmedCount(): number {
+    return this.collab.unconfirmed.length;
+  }
+
+  public getSelection(): CanonicalSelection {
+    return this.selection;
+  }
+
+  public onCommit(listener: (envelopes: readonly WireStepEnvelope[]) => void): () => void {
+    this.commitListeners.add(listener);
+    return () => {
+      this.commitListeners.delete(listener);
+    };
+  }
+
+  public onSnapshot(
+    listener: (bundle: CanonicalDocBundle, committedVersion: number) => void,
+  ): () => void {
+    this.snapshotListeners.add(listener);
+    return () => {
+      this.snapshotListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Attempts to acquire the leader lease and runs fenced election (`LEADER_CLAIM` -> `PEER_STATE` -> `LEADER_READY`).
+   */
+  public campaignForLeader(): boolean {
+    if (this.disposed) return false;
+    if (!this.lease.tryAcquire(this.clientId)) {
+      return false;
+    }
+
+    this.maxSeenTerm += 1;
+    const electionTerm = this.maxSeenTerm;
+    this.isLeader = true;
+    this.activeLeaderId = this.clientId;
+    this.nodeMode = "ELECTING";
+    this.bestCandidateState = {
+      version: Math.max(this.leaderCommittedVersion, this.collab.version),
+      canonicalJson: CanonicalJsonCodec.serialize({
+        doc: this.doc,
+        annotations: this.annotations,
+      }),
+    };
+
+    this.bus.publish({
+      kind: "LEADER_CLAIM",
+      term: electionTerm,
+      leaderId: this.clientId,
+      knownVersion: this.bestCandidateState.version,
+    });
+
+    if (this.settleMs <= 0) {
+      this.finalizeElection(electionTerm);
+    } else {
+      if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+      this.settleTimer = setTimeout(() => {
+        this.settleTimer = null;
+        this.finalizeElection(electionTerm);
+      }, this.settleMs);
+    }
+    return true;
+  }
+
+  private finalizeElection(electionTerm: number): void {
+    if (this.disposed || !this.isLeader || electionTerm !== this.maxSeenTerm) return;
+
+    const best = this.bestCandidateState;
+    this.bestCandidateState = null;
+
+    if (best && best.version > this.leaderCommittedVersion) {
+      const hydrated = CanonicalJsonCodec.deserialize(best.canonicalJson);
+      this.leaderCanonicalState = { doc: hydrated.doc, annotations: hydrated.annotations };
+      this.leaderCommittedVersion = best.version;
+      this.retainedLog = [];
+      this.syncReplicaToSnapshot(hydrated, best.version);
+    } else {
+      this.leaderCanonicalState = { doc: this.doc, annotations: this.annotations };
+      this.leaderCommittedVersion = Math.max(this.leaderCommittedVersion, this.collab.version);
+    }
+
+    this.nodeMode = "LIVE";
+
+    // Notify everyone that the new leader is open for traffic
+    this.bus.publish({
+      kind: "LEADER_READY",
+      term: electionTerm,
+      leaderId: this.clientId,
+      committedVersion: this.leaderCommittedVersion,
+    });
+
+    // If this newly promoted leader still has unconfirmed local steps, sequence them now
+    this.reproposeUnconfirmedSteps();
+  }
+
+  public stepDown(): void {
+    if (this.settleTimer !== null) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+    this.isLeader = false;
+    this.bestCandidateState = null;
+    if (this.activeLeaderId === this.clientId) {
+      this.activeLeaderId = null;
+    }
+    if (this.nodeMode === "ELECTING") {
+      this.nodeMode = "LIVE";
+    }
+    this.lease.release(this.clientId);
+  }
+
+  /**
+   * Transitions this tab into `SYNCING`, buffers incoming `COMMIT`s, and requests a leader `SNAPSHOT`.
+   */
+  public requestJoin(): void {
+    if (this.disposed) return;
+    this.nodeMode = "SYNCING";
+    this.syncBuffer = [];
+    this.bus.publish({
+      kind: "JOIN_REQ",
+      term: this.maxSeenTerm,
+      clientId: this.clientId,
+    });
+  }
+
+  /**
+   * Applies local L5 atomic steps on this tab and proposes them to the active leader.
+   */
+  public applyAndProposeLocalSteps(
+    steps: readonly Step[],
+    nextSelection?: CanonicalSelection,
+  ): void {
+    if (this.disposed || steps.length === 0) return;
+    const beforeState: KernelDocState = { doc: this.doc, annotations: this.annotations };
+    let working = beforeState;
+    let mapping = new Mapping();
+    for (const step of steps) {
+      working = applyStep(working, step);
+      mapping = mapping.appendMap(getStepMap(step));
+    }
+
+    const prevVersion = this.collab.version;
+    this.collab = recordLocalCollabSteps(this.collab, beforeState, steps);
+    this.doc = working.doc;
+    this.annotations = working.annotations;
+    this.selection = nextSelection ?? mapSelectionThroughMapping(this.doc, this.selection, mapping);
+
+    this.sendSteps({
+      baseVersion: prevVersion,
+      clientId: this.clientId,
+      steps,
+    });
+  }
+
+  public sendSteps(batch: SendableBatch): void {
+    if (this.disposed || batch.steps.length === 0) return;
+    const reqId = `${this.clientId}_req_${this.nextReqSeq}`;
+    this.nextReqSeq += 1;
+
+    const record: PendingProposalRecord = {
+      reqId,
+      clientId: batch.clientId,
+      baseVersion: batch.baseVersion,
+      steps: batch.steps,
+    };
+    this.pendingProposals.set(reqId, record);
+
+    const msg: BroadcastWireMessage = {
+      kind: "PROPOSE",
+      term: this.maxSeenTerm,
+      clientId: batch.clientId,
+      reqId,
+      baseVersion: batch.baseVersion,
+      steps: batch.steps,
+    };
+
+    if (this.isLeader && this.nodeMode === "LIVE") {
+      this.handleLeaderProposal(msg);
+    } else {
+      this.bus.publish(msg);
+    }
+  }
+
+  private reproposeUnconfirmedSteps(): void {
+    if (this.collab.unconfirmed.length === 0) return;
+    const steps = this.collab.unconfirmed.map((u) => u.step);
+    const reqId = `${this.clientId}_reprop_${this.nextReqSeq}`;
+    this.nextReqSeq += 1;
+    const msg: BroadcastWireMessage = {
+      kind: "PROPOSE",
+      term: this.maxSeenTerm,
+      clientId: this.clientId,
+      reqId,
+      baseVersion: this.collab.version,
+      steps,
+    };
+    if (this.isLeader && this.nodeMode === "LIVE") {
+      this.handleLeaderProposal(msg);
+    } else {
+      this.bus.publish(msg);
+    }
+  }
+
+  private recordRetainedEnvelope(env: WireStepEnvelope): void {
+    this.retainedLog.push(env);
+    if (this.retainedLog.length > this.maxRetainedSteps) {
+      this.retainedLog.splice(0, this.retainedLog.length - this.maxRetainedSteps);
+    }
+  }
+
+  private rememberProposalKey(key: string): boolean {
+    if (this.seenProposalKeys.has(key)) return false;
+    this.seenProposalKeys.add(key);
+    this.seenProposalOrder.push(key);
+    const maxDedup = this.maxRetainedSteps * 4;
+    if (this.seenProposalOrder.length > maxDedup) {
+      const oldest = this.seenProposalOrder.shift();
+      if (oldest !== undefined) this.seenProposalKeys.delete(oldest);
+    }
+    return true;
+  }
+
+  private handleLeaderProposal(msg: Extract<BroadcastWireMessage, { kind: "PROPOSE" }>): void {
+    if (!this.isLeader || this.nodeMode !== "LIVE") return;
+    const dedupKey = `${msg.clientId}:${msg.reqId}`;
+    if (!this.rememberProposalKey(dedupKey)) {
+      return;
+    }
+
+    let stepsToApply: readonly Step[] = msg.steps;
+    if (msg.baseVersion < this.leaderCommittedVersion) {
+      const earliestRetained =
+        this.retainedLog.length > 0
+          ? this.retainedLog[0]!.version - 1
+          : this.leaderCommittedVersion;
+      if (msg.baseVersion < earliestRetained) {
+        // Proposal base version predates retained ring buffer: send snapshot so peer re-syncs cleanly
+        this.sendSnapshotToPeer(msg.clientId);
+        return;
+      }
+      const missing = this.retainedLog.filter((e) => e.version > msg.baseVersion);
+      let frontier = new Mapping();
+      for (const env of missing) {
+        frontier = frontier.appendMap(getStepMap(env.step));
+      }
+      let working = this.leaderCanonicalState;
+      const rebased: Step[] = [];
+      for (const step of msg.steps) {
+        const origMap = getStepMap(step);
+        const mapped = rebaseStep(step, frontier, working.doc);
+        if (!mapped) {
+          frontier = prependRollbackToFrontier(frontier, origMap.invert());
+          continue;
+        }
+        const cand = applyStep(working, mapped);
+        if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
+          frontier = prependRollbackToFrontier(frontier, origMap.invert());
+          continue;
+        }
+        working = cand;
+        rebased.push(mapped);
+        frontier = prependRollbackToFrontier(frontier, origMap.invert(), getStepMap(mapped));
+      }
+      stepsToApply = rebased;
+    } else if (msg.baseVersion > this.leaderCommittedVersion) {
+      return;
+    }
+
+    if (stepsToApply.length === 0) return;
+
+    let candidate = this.leaderCanonicalState;
+    for (const step of stepsToApply) {
+      candidate = applyStep(candidate, step);
+    }
+    if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
+      return;
+    }
+
+    const envelopes: WireStepEnvelope[] = [];
+    for (const step of stepsToApply) {
+      this.leaderCommittedVersion += 1;
+      const env: WireStepEnvelope = {
+        version: this.leaderCommittedVersion,
+        clientId: msg.clientId,
+        step,
+      };
+      this.recordRetainedEnvelope(env);
+      envelopes.push(env);
+    }
+    this.leaderCanonicalState = candidate;
+
+    // ONLY the active leader persists draft autosaves!
+    if (this.onLeaderPersistDraft) {
+      this.onLeaderPersistDraft(
+        { doc: candidate.doc, annotations: candidate.annotations },
+        this.leaderCommittedVersion,
+        this.maxSeenTerm,
+      );
+    }
+
+    const commitMsg: BroadcastWireMessage = {
+      kind: "COMMIT",
+      term: this.maxSeenTerm,
+      envelopes,
+    };
+    this.applyIncomingCommit(envelopes);
+    this.bus.publish(commitMsg);
+  }
+
+  private sendSnapshotToPeer(targetClientId: string): void {
+    const canonicalJson = CanonicalJsonCodec.serialize({
+      doc: this.leaderCanonicalState.doc,
+      annotations: this.leaderCanonicalState.annotations,
+    });
+    this.bus.publish({
+      kind: "SNAPSHOT",
+      term: this.maxSeenTerm,
+      targetClientId,
+      committedVersion: this.leaderCommittedVersion,
+      canonicalJson,
+    });
+  }
+
+  private syncReplicaToSnapshot(bundle: CanonicalDocBundle, committedVersion: number): void {
+    this.doc = bundle.doc;
+    this.annotations = bundle.annotations;
+    this.collab = createCollabClientState(this.clientId, committedVersion);
+    this.selection = commitSelectionWrite(this.doc, { kind: "text", anchor: 0, head: 0 }, "init");
+    this.pendingProposals.clear();
+    if (this.onSnapshotHydrated) {
+      this.onSnapshotHydrated(bundle, committedVersion);
+    }
+    for (const listener of this.snapshotListeners) {
+      listener(bundle, committedVersion);
+    }
+    if (this.onStateChanged) {
+      this.onStateChanged(
+        { doc: this.doc, annotations: this.annotations },
+        this.selection,
+        this.collab.version,
+      );
+    }
+  }
+
+  private applyIncomingCommit(envelopes: readonly WireStepEnvelope[]): void {
+    if (envelopes.length === 0) return;
+
+    const fresh = envelopes.filter((e) => e.version > this.collab.version);
+    if (fresh.length === 0) return;
+
+    // Detect intermediate gap on live follower -> request GAP_REQ
+    const first = fresh[0]!;
+    if (!this.isLeader && first.version > this.collab.version + 1) {
+      this.bus.publish({
+        kind: "GAP_REQ",
+        term: this.maxSeenTerm,
+        clientId: this.clientId,
+        fromVersion: this.collab.version + 1,
+      });
+      return;
+    }
+
+    const res = receiveAuthoritativeSteps(
+      this.collab,
+      { doc: this.doc, annotations: this.annotations },
+      this.selection,
+      fresh,
+    );
+    this.collab = res.collab;
+    this.doc = res.doc;
+    this.annotations = res.annotations;
+    this.selection = res.selection;
+
+    if (this.collab.unconfirmed.length === 0) {
+      this.pendingProposals.clear();
+    }
+
+    for (const listener of this.commitListeners) {
+      listener(fresh);
+    }
+    if (this.onStateChanged) {
+      this.onStateChanged(
+        { doc: this.doc, annotations: this.annotations },
+        this.selection,
+        this.collab.version,
+        res,
+      );
+    }
+  }
+
+  private handleMessage(msg: BroadcastWireMessage): void {
+    if (this.disposed) return;
+
+    // Late-join requests are always answered by the active LIVE leader regardless of requester's initial term
+    if (msg.kind === "JOIN_REQ") {
+      if (this.isLeader && this.nodeMode === "LIVE" && msg.clientId !== this.clientId) {
+        this.sendSnapshotToPeer(msg.clientId);
+      }
+      return;
+    }
+
+    // Fenced term check: drop stale-term messages from deposed leaders / lagged peers
+    if (msg.term < this.maxSeenTerm) {
+      return;
+    }
+
+    if (msg.kind === "LEADER_CLAIM") {
+      if (msg.leaderId === this.clientId) return;
+      if (msg.term > this.maxSeenTerm) {
+        this.maxSeenTerm = msg.term;
+        if (this.isLeader) {
+          this.stepDown();
+        }
+      }
+      this.activeLeaderId = msg.leaderId;
+      // Reply with our current committed version + serialized canonical state so new leader can adopt highest state
+      const canonicalJson = CanonicalJsonCodec.serialize({
+        doc: this.doc,
+        annotations: this.annotations,
+      });
+      this.bus.publish({
+        kind: "PEER_STATE",
+        term: msg.term,
+        peerId: this.clientId,
+        committedVersion: this.collab.version,
+        canonicalJson,
+      });
+      return;
+    }
+
+    if (msg.kind === "PEER_STATE") {
+      if (this.isLeader && this.nodeMode === "ELECTING" && msg.term === this.maxSeenTerm) {
+        if (!this.bestCandidateState || msg.committedVersion > this.bestCandidateState.version) {
+          this.bestCandidateState = {
+            version: msg.committedVersion,
+            canonicalJson: msg.canonicalJson,
+          };
+        }
+      }
+      return;
+    }
+
+    if (msg.kind === "LEADER_READY") {
+      if (msg.term > this.maxSeenTerm) {
+        this.maxSeenTerm = msg.term;
+      }
+      this.activeLeaderId = msg.leaderId;
+      if (msg.leaderId !== this.clientId) {
+        if (this.isLeader) this.stepDown();
+        if (this.nodeMode === "LIVE") {
+          // Re-propose any unconfirmed local steps under the new term
+          this.reproposeUnconfirmedSteps();
+        }
+      }
+      return;
+    }
+
+    if (msg.kind === "PROPOSE") {
+      if (this.isLeader && this.nodeMode === "LIVE") {
+        this.handleLeaderProposal(msg);
+      }
+      return;
+    }
+
+    if (msg.kind === "GAP_REQ") {
+      if (!this.isLeader || this.nodeMode !== "LIVE") return;
+      const earliest =
+        this.retainedLog.length > 0
+          ? this.retainedLog[0]!.version
+          : this.leaderCommittedVersion + 1;
+      if (msg.fromVersion < earliest) {
+        this.sendSnapshotToPeer(msg.clientId);
+      } else {
+        const missing = this.retainedLog.filter((e) => e.version >= msg.fromVersion);
+        if (missing.length > 0) {
+          this.bus.publish({
+            kind: "COMMIT",
+            term: this.maxSeenTerm,
+            envelopes: missing,
+          });
+        }
+      }
+      return;
+    }
+
+    if (msg.kind === "SNAPSHOT") {
+      if (msg.targetClientId !== this.clientId) return;
+      if (msg.term > this.maxSeenTerm) this.maxSeenTerm = msg.term;
+      const hydrated = CanonicalJsonCodec.deserialize(msg.canonicalJson);
+      this.syncReplicaToSnapshot(hydrated, msg.committedVersion);
+
+      const buffered = this.syncBuffer
+        .filter((e) => e.version > msg.committedVersion)
+        .sort((a, b) => a.version - b.version);
+      this.syncBuffer = [];
+      this.nodeMode = "LIVE";
+
+      // Deduplicate buffered envelopes by version and replay sequentially
+      const deduped: WireStepEnvelope[] = [];
+      let lastV = msg.committedVersion;
+      for (const env of buffered) {
+        if (env.version > lastV) {
+          deduped.push(env);
+          lastV = env.version;
+        }
+      }
+      if (deduped.length > 0) {
+        this.applyIncomingCommit(deduped);
+      }
+      return;
+    }
+
+    if (msg.kind === "COMMIT") {
+      if (msg.term > this.maxSeenTerm) {
+        this.maxSeenTerm = msg.term;
+      }
+      if (this.nodeMode === "SYNCING") {
+        this.syncBuffer.push(...msg.envelopes);
+        return;
+      }
+      this.applyIncomingCommit(msg.envelopes);
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    if (this.settleTimer !== null) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+    this.unsubscribeBus();
+    this.unsubscribeLease?.();
+    if (this.isLeader) {
+      this.lease.release(this.clientId);
+      this.isLeader = false;
+    }
+    this.commitListeners.clear();
+    this.snapshotListeners.clear();
+  }
+}

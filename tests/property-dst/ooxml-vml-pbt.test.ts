@@ -11,7 +11,7 @@ import {
   type RelativeFromH,
   type RelativeFromV,
   type WrapMode,
-} from "../../src/l1-input/ooxml-vml-anticorruption.ts";
+} from "../../src/adapters/ooxml-dialect/ooxml-vml-anticorruption.ts";
 
 const arbRelH = fc.constantFrom<RelativeFromH>(...(specJson.relativeFromH as RelativeFromH[]));
 const arbRelV = fc.constantFrom<RelativeFromV>(...(specJson.relativeFromV as RelativeFromV[]));
