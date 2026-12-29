@@ -20,7 +20,60 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Playwright Chromium & system dependencies
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            pnpm exec playwright install --with-deps chromium
+          else
+            pnpm exec playwright install-deps chromium
+          fi
       - name: Run L0 + L1 Harness Gate (with capability-test enforcement)
         run: node scripts/gate.ts --force full --changed-from origin/main
       - name: Run Architectural Guardrail Mutation Self-Tests
         run: pnpm run test:arch
+
+  dv-clone-scan:
+    runs-on: ubuntu-latest
+    env:
+      DV_VERSION: v0.4.3
+      DV_ASSET: dv-x86_64-unknown-linux-gnu.tar.gz
+      DV_SHA256: 6e01b8b8a34ce89aee538140bb8be36e5b4ffcbf9d0ab4c461f28247f361d528
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install dv (mosaice/divergence Linux x86_64 binary)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "${RUNNER_TEMP}/${DV_ASSET}" \
+            "https://github.com/mosaice/divergence/releases/download/${DV_VERSION}/${DV_ASSET}"
+          echo "${DV_SHA256}  ${RUNNER_TEMP}/${DV_ASSET}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${DV_ASSET}" -C "${RUNNER_TEMP}"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "${RUNNER_TEMP}/dv" "$HOME/.local/bin/dv"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/dv" --version
+      - name: Install scip-typescript
+        run: |
+          set -euo pipefail
+          npm install -g @sourcegraph/scip-typescript
+          scip-typescript --version
+      - name: Run dv semantic clone scan
+        run: |
+          set -euo pipefail
+          trap 'rm -f index.scip' EXIT
+          scip-typescript index --output index.scip
+          dv scan --index index.scip
+          dv report
