@@ -4,6 +4,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   root: ".",
+  base: "./",
   plugins: [react(), tailwindcss()],
   build: {
     outDir: "dist",
