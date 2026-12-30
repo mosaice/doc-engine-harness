@@ -320,6 +320,16 @@ interface SubflowZoneSequencerState {
   retainedLog: WireStepEnvelope[];
 }
 
+type ProposalSequenceOutcome =
+  | { readonly status: "noop" }
+  | { readonly status: "needs_snapshot" }
+  | {
+      readonly status: "committed";
+      readonly nextState: KernelDocState;
+      readonly nextVersion: number;
+      readonly envelopes: readonly WireStepEnvelope[];
+    };
+
 function subflowMapKey(sectionIndex: number, zoneId: HeaderFooterSlotKey): string {
   return `${sectionIndex}:${zoneId}`;
 }
@@ -610,81 +620,29 @@ export class BroadcastSequencerCore implements CollabTransport {
     if (!this.rememberProposalKey(dedupKey)) return;
 
     const zone = this.getOrCreateSubflowZone(sectionIndex, msg.zoneId);
-    let stepsToApply: readonly Step[] = msg.steps;
-    if (msg.baseVersion < zone.leaderVersion) {
-      const missing = zone.retainedLog.filter((e) => e.version > msg.baseVersion);
-      let frontier = new Mapping();
-      for (const env of missing) {
-        frontier = frontier.appendMap(getStepMap(env.step));
-      }
-      let working: KernelDocState = { doc: zone.leaderDoc, annotations: [] };
-      const rebased: Step[] = [];
-      for (const step of msg.steps) {
-        const origMap = getStepMap(step);
-        const mapped = rebaseStep(step, frontier, working.doc);
-        if (!mapped) {
-          frontier = prependRollbackToFrontier(frontier, origMap.invert());
-          continue;
-        }
-        const cand = applyStep(working, mapped);
-        if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
-          frontier = prependRollbackToFrontier(frontier, origMap.invert());
-          continue;
-        }
-        working = cand;
-        rebased.push(mapped);
-        frontier = prependRollbackToFrontier(frontier, origMap.invert(), getStepMap(mapped));
-      }
-      stepsToApply = rebased;
-    } else if (msg.baseVersion > zone.leaderVersion) {
-      return;
-    }
+    const outcome = this.sequenceLeaderProposal({
+      currentState: { doc: zone.leaderDoc, annotations: [] },
+      currentVersion: zone.leaderVersion,
+      retainedLog: zone.retainedLog,
+      clientId: msg.clientId,
+      baseVersion: msg.baseVersion,
+      steps: msg.steps,
+      checkHistoryGap: false,
+    });
+    if (outcome.status !== "committed") return;
 
-    if (stepsToApply.length === 0) return;
-    let candidate: KernelDocState = { doc: zone.leaderDoc, annotations: [] };
-    for (const step of stepsToApply) {
-      candidate = applyStep(candidate, step);
-    }
-    if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
-      return;
-    }
+    zone.leaderVersion = outcome.nextVersion;
+    zone.leaderDoc = outcome.nextState.doc;
+    this.writeSubflowCatalogSlot(sectionIndex, msg.zoneId, outcome.nextState.doc);
+    this.persistLeaderDraft();
 
-    const envelopes: WireStepEnvelope[] = [];
-    for (const step of stepsToApply) {
-      zone.leaderVersion += 1;
-      const env: WireStepEnvelope = {
-        version: zone.leaderVersion,
-        clientId: msg.clientId,
-        step,
-      };
-      zone.retainedLog.push(env);
-      if (zone.retainedLog.length > this.maxRetainedSteps) {
-        zone.retainedLog.splice(0, zone.retainedLog.length - this.maxRetainedSteps);
-      }
-      envelopes.push(env);
-    }
-    zone.leaderDoc = candidate.doc;
-    this.writeSubflowCatalogSlot(sectionIndex, msg.zoneId, candidate.doc);
-
-    if (this.onLeaderPersistDraft) {
-      this.onLeaderPersistDraft(
-        {
-          doc: this.leaderCanonicalState.doc,
-          annotations: this.leaderCanonicalState.annotations,
-          ...(this.subflows !== undefined ? { subflows: this.subflows } : {}),
-        },
-        this.leaderCommittedVersion,
-        this.maxSeenTerm,
-      );
-    }
-
-    this.applyIncomingSubflowCommit(sectionIndex, msg.zoneId, envelopes);
+    this.applyIncomingSubflowCommit(sectionIndex, msg.zoneId, outcome.envelopes);
     this.bus.publish({
       kind: "SUBFLOW_COMMIT",
       term: this.maxSeenTerm,
       zoneId: msg.zoneId,
       sectionIndex,
-      envelopes,
+      envelopes: outcome.envelopes,
     });
   }
 
@@ -912,11 +870,118 @@ export class BroadcastSequencerCore implements CollabTransport {
     });
   }
 
-  private recordRetainedEnvelope(env: WireStepEnvelope): void {
-    this.retainedLog.push(env);
-    if (this.retainedLog.length > this.maxRetainedSteps) {
-      this.retainedLog.splice(0, this.retainedLog.length - this.maxRetainedSteps);
+  private appendRetainedEnvelope(log: WireStepEnvelope[], env: WireStepEnvelope): void {
+    log.push(env);
+    if (log.length > this.maxRetainedSteps) {
+      log.splice(0, log.length - this.maxRetainedSteps);
     }
+  }
+
+  private persistLeaderDraft(): void {
+    // ONLY the active leader persists draft autosaves!
+    if (!this.onLeaderPersistDraft) return;
+    this.onLeaderPersistDraft(
+      {
+        doc: this.leaderCanonicalState.doc,
+        annotations: this.leaderCanonicalState.annotations,
+        ...(this.subflows !== undefined ? { subflows: this.subflows } : {}),
+      },
+      this.leaderCommittedVersion,
+      this.maxSeenTerm,
+    );
+  }
+
+  /**
+   * Shared authoritative leader proposal sequencing loop (used for both body and subflow proposals):
+   * rebases stale proposals against `retainedLog`, validates document invariants fail-closed,
+   * assigns monotonic sequence versions, and appends envelopes to the bounded ring buffer.
+   */
+  private sequenceLeaderProposal(params: {
+    readonly currentState: KernelDocState;
+    readonly currentVersion: number;
+    readonly retainedLog: WireStepEnvelope[];
+    readonly clientId: string;
+    readonly baseVersion: number;
+    readonly steps: readonly Step[];
+    readonly checkHistoryGap: boolean;
+  }): ProposalSequenceOutcome {
+    const {
+      currentState,
+      currentVersion,
+      retainedLog,
+      clientId,
+      baseVersion,
+      steps,
+      checkHistoryGap,
+    } = params;
+
+    let stepsToApply: readonly Step[] = steps;
+    if (baseVersion < currentVersion) {
+      if (checkHistoryGap) {
+        const earliestRetained =
+          retainedLog.length > 0 ? retainedLog[0]!.version - 1 : currentVersion;
+        if (baseVersion < earliestRetained) {
+          // Proposal base version predates retained ring buffer: peer must re-sync via snapshot
+          return { status: "needs_snapshot" };
+        }
+      }
+      const missing = retainedLog.filter((e) => e.version > baseVersion);
+      let frontier = new Mapping();
+      for (const env of missing) {
+        frontier = frontier.appendMap(getStepMap(env.step));
+      }
+      let working = currentState;
+      const rebased: Step[] = [];
+      for (const step of steps) {
+        const origMap = getStepMap(step);
+        const mapped = rebaseStep(step, frontier, working.doc);
+        if (!mapped) {
+          frontier = prependRollbackToFrontier(frontier, origMap.invert());
+          continue;
+        }
+        const cand = applyStep(working, mapped);
+        if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
+          frontier = prependRollbackToFrontier(frontier, origMap.invert());
+          continue;
+        }
+        working = cand;
+        rebased.push(mapped);
+        frontier = prependRollbackToFrontier(frontier, origMap.invert(), getStepMap(mapped));
+      }
+      stepsToApply = rebased;
+    } else if (baseVersion > currentVersion) {
+      return { status: "noop" };
+    }
+
+    if (stepsToApply.length === 0) return { status: "noop" };
+
+    let candidate = currentState;
+    for (const step of stepsToApply) {
+      candidate = applyStep(candidate, step);
+    }
+    if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
+      return { status: "noop" };
+    }
+
+    let nextVersion = currentVersion;
+    const envelopes: WireStepEnvelope[] = [];
+    for (const step of stepsToApply) {
+      nextVersion += 1;
+      const env: WireStepEnvelope = {
+        version: nextVersion,
+        clientId,
+        step,
+      };
+      this.appendRetainedEnvelope(retainedLog, env);
+      envelopes.push(env);
+    }
+
+    return {
+      status: "committed",
+      nextState: candidate,
+      nextVersion,
+      envelopes,
+    };
   }
 
   private rememberProposalKey(key: string): boolean {
@@ -938,87 +1003,31 @@ export class BroadcastSequencerCore implements CollabTransport {
       return;
     }
 
-    let stepsToApply: readonly Step[] = msg.steps;
-    if (msg.baseVersion < this.leaderCommittedVersion) {
-      const earliestRetained =
-        this.retainedLog.length > 0
-          ? this.retainedLog[0]!.version - 1
-          : this.leaderCommittedVersion;
-      if (msg.baseVersion < earliestRetained) {
-        // Proposal base version predates retained ring buffer: send snapshot so peer re-syncs cleanly
-        this.sendSnapshotToPeer(msg.clientId);
-        return;
-      }
-      const missing = this.retainedLog.filter((e) => e.version > msg.baseVersion);
-      let frontier = new Mapping();
-      for (const env of missing) {
-        frontier = frontier.appendMap(getStepMap(env.step));
-      }
-      let working = this.leaderCanonicalState;
-      const rebased: Step[] = [];
-      for (const step of msg.steps) {
-        const origMap = getStepMap(step);
-        const mapped = rebaseStep(step, frontier, working.doc);
-        if (!mapped) {
-          frontier = prependRollbackToFrontier(frontier, origMap.invert());
-          continue;
-        }
-        const cand = applyStep(working, mapped);
-        if (validateDocumentInvariants(cand.doc, cand.annotations).length > 0) {
-          frontier = prependRollbackToFrontier(frontier, origMap.invert());
-          continue;
-        }
-        working = cand;
-        rebased.push(mapped);
-        frontier = prependRollbackToFrontier(frontier, origMap.invert(), getStepMap(mapped));
-      }
-      stepsToApply = rebased;
-    } else if (msg.baseVersion > this.leaderCommittedVersion) {
+    const outcome = this.sequenceLeaderProposal({
+      currentState: this.leaderCanonicalState,
+      currentVersion: this.leaderCommittedVersion,
+      retainedLog: this.retainedLog,
+      clientId: msg.clientId,
+      baseVersion: msg.baseVersion,
+      steps: msg.steps,
+      checkHistoryGap: true,
+    });
+    if (outcome.status === "needs_snapshot") {
+      this.sendSnapshotToPeer(msg.clientId);
       return;
     }
+    if (outcome.status !== "committed") return;
 
-    if (stepsToApply.length === 0) return;
-
-    let candidate = this.leaderCanonicalState;
-    for (const step of stepsToApply) {
-      candidate = applyStep(candidate, step);
-    }
-    if (validateDocumentInvariants(candidate.doc, candidate.annotations).length > 0) {
-      return;
-    }
-
-    const envelopes: WireStepEnvelope[] = [];
-    for (const step of stepsToApply) {
-      this.leaderCommittedVersion += 1;
-      const env: WireStepEnvelope = {
-        version: this.leaderCommittedVersion,
-        clientId: msg.clientId,
-        step,
-      };
-      this.recordRetainedEnvelope(env);
-      envelopes.push(env);
-    }
-    this.leaderCanonicalState = candidate;
-
-    // ONLY the active leader persists draft autosaves!
-    if (this.onLeaderPersistDraft) {
-      this.onLeaderPersistDraft(
-        {
-          doc: candidate.doc,
-          annotations: candidate.annotations,
-          ...(this.subflows !== undefined ? { subflows: this.subflows } : {}),
-        },
-        this.leaderCommittedVersion,
-        this.maxSeenTerm,
-      );
-    }
+    this.leaderCommittedVersion = outcome.nextVersion;
+    this.leaderCanonicalState = outcome.nextState;
+    this.persistLeaderDraft();
 
     const commitMsg: BroadcastWireMessage = {
       kind: "COMMIT",
       term: this.maxSeenTerm,
-      envelopes,
+      envelopes: outcome.envelopes,
     };
-    this.applyIncomingCommit(envelopes);
+    this.applyIncomingCommit(outcome.envelopes);
     this.bus.publish(commitMsg);
   }
 

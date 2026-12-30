@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   CanvasTextMeasurer,
   type ClipboardDataLike,
+  type ClipboardFileLike,
+  type ClipboardItemLike,
   type ClipboardPastePayload,
   type ClipboardSerializeResult,
   createBrowserBroadcastBus,
@@ -13,11 +15,26 @@ import {
   PointerSelectionController,
   type ResolvedFontStyle,
   type SurfaceZone,
+  sanitizeInboundHtml,
   type TextareaLike,
   type TextareaStyleLike,
 } from "../../host/index.ts";
-import { createDocument, createParagraph, createText } from "../../src/l0-model/index.ts";
-import { DocumentEngineCoordinator } from "../../src/l1-input/index.ts";
+import {
+  normalizeClipboardPastePayload,
+  sanitizeHtmlFragment,
+} from "../../src/adapters/codecs/index.ts";
+import {
+  createAtom,
+  createDocument,
+  createParagraph,
+  createText,
+  validateDocumentInvariants,
+} from "../../src/l0-model/index.ts";
+import {
+  type ClipboardPasteOutcome,
+  DocumentEngineCoordinator,
+  UNIFIED_IMAGE_MAX_BYTES,
+} from "../../src/l1-input/index.ts";
 import { breakParagraphIntoLines } from "../../src/l8-layout/index.ts";
 
 class FakeTextarea implements TextareaLike {
@@ -78,12 +95,28 @@ class FakeTextarea implements TextareaLike {
 
 class FakeClipboardData implements ClipboardDataLike {
   public readonly store = new Map<string, string>();
+  public files: ClipboardFileLike[] = [];
+  public items: ClipboardItemLike[] = [];
   public getData(format: string): string {
     return this.store.get(format) ?? "";
   }
   public setData(format: string, data: string): void {
     this.store.set(format, data);
   }
+}
+
+function makeFakeClipboardFile(
+  bytes: Uint8Array,
+  name: string,
+  type: string,
+  sizeOverride?: number,
+): ClipboardFileLike {
+  return {
+    name,
+    type,
+    size: sizeOverride ?? bytes.byteLength,
+    arrayBuffer: async () => new Uint8Array(bytes).buffer,
+  };
 }
 
 describe("CanvasTextMeasurer", () => {
@@ -367,6 +400,186 @@ describe("ImeClipboardBridge", () => {
     expect(pasted[0]?.plainText).toBe("Safe");
     expect(pasted[0]?.html).not.toContain("<script");
     expect(pasted[0]?.html).not.toContain("onclick");
+    expect(sanitizeInboundHtml).toBe(sanitizeHtmlFragment);
+
+    bridge.destroy();
+  });
+
+  it("streams clipboardData.files and clipboardData.items bytes into Stage 3 magic-byte sniffer and 20MB ledger", async () => {
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const validSvg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const fakePng = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00]); // MZ header disguised as .png
+
+    const engine = new DocumentEngineCoordinator(
+      createDocument([createParagraph([createText("Before ")])]),
+    );
+    engine.setSelection({ kind: "text", anchor: 8, head: 8 });
+
+    const textarea = new FakeTextarea();
+    const outcomes: ClipboardPasteOutcome[] = [];
+    let resolveNextPaste: (() => void) | null = null;
+    const waitNextPaste = (): Promise<void> =>
+      new Promise((resolve) => {
+        resolveNextPaste = resolve;
+      });
+
+    const bridge = new ImeClipboardBridge({
+      textarea,
+      handlers: {
+        onCompositionStart: () => {},
+        onCompositionUpdate: () => {},
+        onCompositionEnd: () => {},
+        onInsertText: () => {},
+        onKeyAction: () => {},
+        onCopy: () => null,
+        onCut: () => {},
+        onPaste: (payload) => {
+          const normalized = normalizeClipboardPastePayload(payload);
+          outcomes.push(engine.paste(normalized));
+          resolveNextPaste?.();
+          resolveNextPaste = null;
+        },
+      },
+    });
+
+    // 1) Valid PNG via clipboardData.files (also present in items to ensure zero duplication)
+    const pngFile = makeFakeClipboardFile(validPng, "shot.png", "image/png");
+    const pngData = new FakeClipboardData();
+    pngData.files = [pngFile];
+    pngData.items = [{ kind: "file", type: "image/png", getAsFile: () => pngFile }];
+    const p1 = waitNextPaste();
+    textarea.emit("paste", { clipboardData: pngData, preventDefault: () => {} });
+    await p1;
+
+    const out1 = outcomes[0];
+    expect(out1?.status).toBe("committed");
+    if (out1?.status === "committed") {
+      expect(out1.ledger.size).toBe(1);
+      const rec = [...out1.ledger.values()][0];
+      expect(rec?.status).toBe("committed");
+      expect(rec?.format).toBe("png");
+    }
+    expect(validateDocumentInvariants(engine.getState().doc, [])).toEqual([]);
+
+    // 2) Valid SVG via clipboardData.items only -> commits with hasPngFallbackReceipt: true
+    const svgFile = makeFakeClipboardFile(validSvg, "diagram.svg", "image/svg+xml");
+    const svgData = new FakeClipboardData();
+    svgData.items = [{ kind: "file", type: "image/svg+xml", getAsFile: () => svgFile }];
+    const p2 = waitNextPaste();
+    textarea.emit("paste", { clipboardData: svgData, preventDefault: () => {} });
+    await p2;
+
+    const out2 = outcomes[1];
+    expect(out2?.status).toBe("committed");
+    if (out2?.status === "committed") {
+      const rec = [...out2.ledger.values()][0];
+      expect(rec?.format).toBe("svg");
+      expect(rec?.hasPngFallbackReceipt).toBe(true);
+    }
+
+    // 3) Spoofed .png (bad magic bytes) on normal caret -> placeholder_failed with RESOURCE_MAGIC_MIME_UNSUPPORTED
+    const fakeData = new FakeClipboardData();
+    fakeData.files = [makeFakeClipboardFile(fakePng, "spoofed.png", "image/png")];
+    const p3 = waitNextPaste();
+    textarea.emit("paste", { clipboardData: fakeData, preventDefault: () => {} });
+    await p3;
+
+    const out3 = outcomes[2];
+    expect(out3?.status).toBe("committed");
+    if (out3?.status === "committed") {
+      const rec = [...out3.ledger.values()][0];
+      expect(rec?.status).toBe("placeholder_failed");
+      expect(rec?.failureReasonCode).toBe("RESOURCE_MAGIC_MIME_UNSUPPORTED");
+    }
+
+    // 4) Overwriting an existing selected inline_image (NodeSelection) with spoofed .png OR >20MB rejects & preserves original!
+    const imgDoc = createDocument([
+      createParagraph([createAtom("inline_image", { refId: "existing_img" })]),
+    ]);
+    engine.loadDocumentState(imgDoc, []);
+    engine.setSelection({ kind: "node", pos: 1 });
+    expect(engine.getState().selection.kind).toBe("node");
+
+    const badOverwriteData = new FakeClipboardData();
+    badOverwriteData.files = [makeFakeClipboardFile(fakePng, "spoof.png", "image/png")];
+    const p4 = waitNextPaste();
+    textarea.emit("paste", { clipboardData: badOverwriteData, preventDefault: () => {} });
+    await p4;
+
+    const out4 = outcomes[3];
+    expect(out4?.status).toBe("rejected");
+    if (out4?.status === "rejected") {
+      expect(out4.denialCode).toBe("RESOURCE_MAGIC_MIME_UNSUPPORTED");
+    }
+
+    // 5) >20MB file triggers RESOURCE_TOO_LARGE_20MB without OOMing on declared size
+    const hugeOverwriteData = new FakeClipboardData();
+    hugeOverwriteData.files = [
+      makeFakeClipboardFile(
+        new Uint8Array(0),
+        "huge.png",
+        "image/png",
+        UNIFIED_IMAGE_MAX_BYTES + 1,
+      ),
+    ];
+    const p5 = waitNextPaste();
+    textarea.emit("paste", { clipboardData: hugeOverwriteData, preventDefault: () => {} });
+    await p5;
+
+    const out5 = outcomes[4];
+    expect(out5?.status).toBe("rejected");
+    if (out5?.status === "rejected") {
+      expect(out5.denialCode).toBe("RESOURCE_TOO_LARGE_20MB");
+    }
+
+    // Original inline_image remained intact across both rejected overwrites
+    const p0 = engine.getState().doc.children[0];
+    expect(p0?.kind).toBe("paragraph");
+    if (p0?.kind === "paragraph") {
+      expect(p0.children[0]?.kind).toBe("inline_image");
+      if (p0.children[0]?.kind === "inline_image") {
+        expect(p0.children[0].attrs.refId).toBe("existing_img");
+      }
+    }
+
+    // 6) Stale async file paste is dropped when superseded by a newer paste
+    let resolveSlowFile!: (buf: ArrayBuffer) => void;
+    const slowFile: ClipboardFileLike = {
+      name: "slow.png",
+      type: "image/png",
+      size: validPng.byteLength,
+      arrayBuffer: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          resolveSlowFile = resolve;
+        }),
+    };
+    const slowData = new FakeClipboardData();
+    slowData.files = [slowFile];
+    const supersededPayloads: ClipboardPastePayload[] = [];
+    const raceTextarea = new FakeTextarea();
+    const raceBridge = new ImeClipboardBridge({
+      textarea: raceTextarea,
+      handlers: {
+        onCompositionStart: () => {},
+        onCompositionUpdate: () => {},
+        onCompositionEnd: () => {},
+        onInsertText: () => {},
+        onKeyAction: () => {},
+        onCopy: () => null,
+        onCut: () => {},
+        onPaste: (payload) => supersededPayloads.push(payload),
+      },
+    });
+    raceTextarea.emit("paste", { clipboardData: slowData, preventDefault: () => {} });
+    const newerTextData = new FakeClipboardData();
+    newerTextData.setData("text/plain", "newer");
+    raceTextarea.emit("paste", { clipboardData: newerTextData, preventDefault: () => {} });
+    resolveSlowFile(new Uint8Array(validPng).buffer);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(supersededPayloads).toHaveLength(1);
+    expect(supersededPayloads[0]?.plainText).toBe("newer");
+    raceBridge.destroy();
 
     bridge.destroy();
   });

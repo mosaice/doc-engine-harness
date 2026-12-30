@@ -1,8 +1,8 @@
-import type { SendableBatch, WireStepEnvelope } from "../../l7-collab/index.ts";
-import type { CollabTransport } from "./types.ts";
+import type { CollabTransport } from "../../src/adapters/transports/types.ts";
+import type { SendableBatch, WireStepEnvelope } from "../../src/l7-collab/index.ts";
 
 /**
- * In-memory single-user transport that immediately confirms submitted batches.
+ * In-memory single-user transport test helper that immediately confirms submitted batches.
  */
 export class StandaloneTransport implements CollabTransport {
   public readonly transportId: string;

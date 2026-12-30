@@ -327,6 +327,11 @@ export function validateCanonicalBundle(raw: unknown): CanonicalDocBundle {
 export function isSafeHref(url: string): boolean {
   const trimmed = url.trim();
   if (trimmed.length === 0) return false;
+  // Block ASCII control characters / obfuscated schemes (e.g. `java\tscript:`)
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
   if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
   return /^(?:https?|mailto):/i.test(trimmed);
 }

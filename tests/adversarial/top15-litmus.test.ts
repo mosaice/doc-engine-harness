@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseHtmlClipboardFragment } from "../../src/adapters/codecs/index.ts";
 import {
   DEFAULT_SECTION_PROPS,
   type DocumentNode,
@@ -12,13 +13,12 @@ import {
   stepFormatPainterStatechart,
 } from "../../src/l1-input/index.ts";
 import {
-  asUtf8ByteOffset,
   commitSelectionWrite,
   FocusOwnerStatechart,
   type SelectionCandidate,
-  utf16OffsetFromUtf8Bytes,
 } from "../../src/l2-selection/index.ts";
 import { buildTaggedDoc, tatom, tcell, tp, trow, tsec, ttable } from "../helpers/doc-dsl.ts";
+import { asUtf8ByteOffset, utf16OffsetFromUtf8Bytes } from "../helpers/utf8-encoding.ts";
 
 function countEmptyTextLeaves(doc: DocumentNode): number {
   let count = 0;
@@ -442,6 +442,7 @@ describe("Top-15 Adversarial Litmus Suite", () => {
       const htmlOut = engine.paste({
         privateJson: "{broken-json",
         html: "<p>From HTML</p>",
+        htmlParser: parseHtmlClipboardFragment,
         plainText: "From Plain",
       });
       expect(htmlOut.status).toBe("committed");
