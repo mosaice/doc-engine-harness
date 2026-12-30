@@ -43,12 +43,12 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | Interactive Paged Editor & Architecture Lab UI (mounts `mountEditor`) | `workbench/App.tsx` + `workbench/components/` + `workbench/live-sync.ts` |
 | Pluggable codecs (`CanonicalJsonCodec`, `MarkdownCodec`, `HtmlClipboardCodec`) | `src/adapters/codecs/` |
 | Zero-backend multi-tab OT sequencer (`BroadcastSequencerCore`) | `src/adapters/transports/broadcast-sequencer.ts` |
-| Embeddable browser runtime host (`mountEditor`, `CanvasTextMeasurer`, IME/Clipboard/Pointer) | `host/` |
+| Embeddable browser runtime host (`mountEditor`, `ViewportPool`, `PagePainter`, `CaretImeCoordinator`, `FloatInteractionController`, `CanvasTextMeasurer`) | `host/` |
 
 ## Hard Prohibitions (Enforced by Compiler & `pnpm gate`)
 
-1. **No DAG or layer violations**: `.dependency-cruiser.cjs` blocks circular imports, platform APIs in `L0-L8`, `L6/L7 -> L3/L4` imports, and `L9 -> L0/L2/L4/L5` imports.
-2. **No gate bypasses**: Never forge Branded Types (`CanonicalSelection`, `SealedTransaction`) via `as unknown as` or double casts (`scripts/arch-ast-guard.ts` fails immediately).
+1. **No DAG or layer violations**: `.dependency-cruiser.cjs` blocks circular imports, platform APIs in `L0-L8`, `L6/L7 -> L3/L4`, `L9 -> L0/L2/L4/L5`, and `host/ -> L3-impl/L4/L5/L6-history/L7/Node/npm`.
+2. **No gate bypasses or shadow kernels**: Never forge Branded Types (`as any` / `as unknown as`) or suppress lint/TS in `src/` or `host/`; `scripts/arch-ast-guard.ts` (`G-HOST-NO-SHADOW-KERNEL`) blocks AST construction, `node.kind` walking, and hardcoded multi-mark logic in `host/`.
 3. **No UI domain usurpation**: `src/l9-view/` must only read `LayoutSnapshot` and `CommandStateSnapshot`; branching on editing model dimensions in `L9` is blocked by AST guard.
 4. **No duplicate rule tables**: Never hardcode element kind sets or denial string literals outside `spec/*.json`.
 5. **No capability change without tests**: Modifying `src/` or `spec/` without updating `tests/` fails `pnpm gate` (`--check-capability-tests`).

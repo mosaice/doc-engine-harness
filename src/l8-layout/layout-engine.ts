@@ -17,6 +17,7 @@ import {
   hitTestBidiFragments,
   layoutLineVisualFragments,
   queryBidiCaretX,
+  stepVisualCaret,
 } from "./bidi.ts";
 import {
   type BreakToken,
@@ -1416,4 +1417,79 @@ export function resolveTextUnitRange(
     from: paraContentStart + matched.from,
     to: paraContentStart + matched.to,
   };
+}
+
+/**
+ * Steps a caret horizontally in visual order across BiDi lines inside `layout`.
+ * Returns `null` when the caret line has no RTL/BiDi runs or does not move visually,
+ * allowing callers to fall back to logical horizontal stepping (`stepHorizontalPosFallback`).
+ */
+export function stepVisualHorizontalInLayout(
+  layout: LayoutSnapshot,
+  currentPos: number,
+  currentAffinity: "backward" | "forward",
+  arrow: "left" | "right",
+): { readonly pos: number; readonly affinity: "backward" | "forward" } | null {
+  for (const page of layout.pages) {
+    const delta = resolveEffectivePageTokenDelta(layout, page.pageIndex);
+    for (const line of page.lines) {
+      const lineFrom = line.posFrom + delta;
+      const lineTo = line.posTo + delta;
+      if (currentPos < lineFrom || currentPos > lineTo) continue;
+
+      const hasBidi = line.fragments.some((f) => (f.bidiLevel ?? 0) > 0);
+      if (!hasBidi) return null;
+
+      const visualFrags: BidiVisualFragment[] = line.fragments.map((f) => ({
+        kind: f.kind,
+        text: f.text,
+        marks: f.marks,
+        posFrom: f.posFrom + delta,
+        posTo: f.posTo + delta,
+        x: f.x,
+        y: f.y,
+        width: f.width,
+        height: f.height,
+        isDynamicField: f.isDynamicField,
+        bidiLevel: f.bidiLevel ?? 0,
+        direction: (f.bidiLevel ?? 0) % 2 === 1 ? "rtl" : "ltr",
+      }));
+      const stepped = stepVisualCaret(visualFrags, lineFrom, currentPos, currentAffinity, arrow);
+      if (stepped.pos !== currentPos || stepped.affinity !== currentAffinity) {
+        return { pos: stepped.pos, affinity: stepped.affinity };
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes the page-local horizontal X coordinate for `modelPos` within a single `LineBox`,
+ * accounting for reused-page `pageDelta` and optional `TextMeasurer` prefix metrics.
+ */
+export function computeLinePosX(
+  line: LineBox,
+  modelPos: number,
+  pageDelta: number,
+  measurer?: TextMeasurer,
+): number {
+  const localPos = modelPos - pageDelta;
+  if (localPos <= line.posFrom) return line.x;
+  if (localPos >= line.posTo) {
+    const last = line.fragments[line.fragments.length - 1];
+    return last ? last.x + last.width : line.x;
+  }
+  for (const frag of line.fragments) {
+    if (localPos <= frag.posFrom) return frag.x;
+    if (localPos <= frag.posTo) {
+      if (measurer && frag.kind === "text") {
+        return measureFragmentOffsetX(frag, localPos - frag.posFrom, measurer);
+      }
+      const span = Math.max(1, frag.posTo - frag.posFrom);
+      const ratio = (localPos - frag.posFrom) / span;
+      return frag.x + frag.width * ratio;
+    }
+  }
+  return line.x + line.width;
 }

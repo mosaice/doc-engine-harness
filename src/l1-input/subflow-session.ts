@@ -10,6 +10,7 @@ import {
   createText,
   type DocumentNode,
   type InlineNode,
+  type MarkSet,
 } from "../l0-model/index.ts";
 import {
   commitSelectionWrite,
@@ -24,6 +25,7 @@ import {
   type DenialCode,
   evaluateCommandStates,
   executeCommand,
+  planFormatPainterMarkCommands,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
 import {
@@ -798,5 +800,32 @@ export class HeaderFooterSubflowSessionManager {
       committedOwnerSectionIndex: shouldCommit ? ownerSectionIndex : null,
       committedSlotKey: shouldCommit ? slotKey : null,
     };
+  }
+
+  /**
+   * Synchronizes the active subflow selection's inline marks with `targetMarks`
+   * using L3 `planFormatPainterMarkCommands` (zero hardcoded mark names in hosts).
+   */
+  public applySubflowFormatPainterMarks(targetMarks: MarkSet): readonly SubflowCommandOutcome[] {
+    if (
+      !this.activeSession ||
+      this.hostDoc.attrs.readOnly ||
+      this.activeSession.state.doc.attrs.readOnly
+    ) {
+      return [];
+    }
+    const sel = this.activeSession.state.selection;
+    if (sel.anchor === sel.head) return [];
+    const cmds = planFormatPainterMarkCommands(
+      this.activeSession.state.doc,
+      sel.anchor,
+      sel.head,
+      targetMarks,
+    );
+    const outcomes: SubflowCommandOutcome[] = [];
+    for (const cmd of cmds) {
+      outcomes.push(this.dispatchSubflowCommand(cmd));
+    }
+    return outcomes;
   }
 }
