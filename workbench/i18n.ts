@@ -158,7 +158,7 @@ const ZH = {
     statusReusedSuffix: "后缀复用（===）",
     cellTip: "第 {page} 页：{status} · {lines} 行 · {floats} 个浮图；点击跳转到该页",
     waistTitle: "事务窄腰检查器（L4 → L5）",
-    waistSubtitle: "每次修改先在 L4 仲裁校验，再拆成 L5 的原子步骤；下面是三阶段校验与步骤明细",
+    waistSubtitle: "每次修改先在 L4 仲裁校验，再拆成 L5 的原子步骤；下面是准入校验与两阶段封存明细",
     txBadge: "事务 #{seq} · 来源：{origin} · 区域：{zone}",
     originLocal: "本地输入",
     originRemote: "协同远端",
@@ -514,7 +514,7 @@ const EN: UiCopy = {
     cellTip: "Page {page}: {status} · {lines} lines · {floats} floats; click to jump there",
     waistTitle: "Transaction Narrow Waist (L4 → L5)",
     waistSubtitle:
-      "Each edit is admitted at L4, then becomes L5 atomic steps; below are the 3 seal stages and the steps",
+      "Each edit is admitted at L4, then becomes L5 atomic steps; below are the admission + 2 seal stages and the steps",
     txBadge: "tx #{seq} · from {origin} · zone {zone}",
     originLocal: "local",
     originRemote: "remote",

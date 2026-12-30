@@ -116,7 +116,7 @@ Architectural drift in document editors usually starts by conflating two distinc
 ### `L9` & `L1` (`src/l9-view/` & `src/l1-input/`): Pure View Placement & Staged Input Pipeline
 - **`L9` Pure View Projection**:
   - `computePageViewPlacements`: Implements whitespace cropping (`hidePageWhitespace`) via `canonicalVisibleBounds` and cumulative `displayOffsetY` without touching `L8` pagination.
-  - `paintFormOfCaret`: Projects a collapsed section-carrier caret onto the trailing edge of the previous visible line without mutating model selection.
+  - `paintFormOfCaret`: Translates L8 caret geometry through L9 `PlacementStack` (`canonicalVisibleBounds` whitespace crop + `displayOffsetY`) into exact canvas screen coordinates without mutating model selection.
   - `projectToolbarViewModel`: Pure projection over `CommandStateSnapshot` with zero domain branching (enforced by AST guard `G-L9-NO-DOMAIN-BRANCH`).
 - **`L1` Input & Session Orchestration**:
   - `executeInboundPastePipeline`: Five-stage clipboard pipeline (target writability admission → private-format fallback to HTML/plain text → magic-byte + 20 MB resource ledger → bidirectional bookmark/dependency reconciliation → single sealed transaction).

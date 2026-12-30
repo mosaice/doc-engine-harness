@@ -17,6 +17,7 @@ pnpm run dev    # http://localhost:5179
 ## What You Can Try
 
 - **Edit on paged HiDPI canvas**: Click the page and type with CJK IME composition, drag selection, `Ctrl/⌘+A`, and `Ctrl/⌘+Z`. A virtualized `<canvas>` pool (`<= 10` canvases at `dpr=2`) keeps long documents responsive.
+- **Rich formatting, Text Color & Format Painter**: Toggle bold/italic/underline, pick parameterized **Text Color** swatches (or reset to default ink) on selections or collapsed carets, and copy styles across paragraphs with the Format Painter.
 - **Cross-page tables & sections**: Insert 2D merged tables (`rowSpan`/`colSpan`) with repeating headers, or split portrait/landscape sections with independent margins.
 - **Header/footer subflows & dynamic fields**: Double-click top or bottom page margins to edit headers/footers with `linkToPrevious` inheritance and live `{PAGE}` / `{NUMPAGES}` atoms (two-step Backspace delete guard).
 - **Floating wrap obstacles**: Drag wrap boxes and watch text reflow live, with single-step undo.
@@ -36,14 +37,14 @@ Runtime events flow in a unidirectional loop (`L1 → L2/L3 → L4 → L5 → L6
 | L1 | `src/l1-input/` | Pointer + `hitTest`, IME isolation, 5-stage clipboard pipeline, format painter |
 | L2 | `src/l2-selection/` | `ResolvedPos`, branded `CanonicalSelection`, sole `commitSelectionWrite` gate |
 | L3 | `src/l3-commands/` | Command chains, unified `routeSelectionRemoval`, `CommandStateSnapshot` |
-| L4 | `src/l4-arbitration/` | Command admission and bounded 3-stage `sealTransaction` |
+| L4 | `src/l4-arbitration/` | Command admission and bounded 2-stage `sealTransaction` |
 | L5 | `src/l5-step/` | Narrow algebraic waist: `Replace` / `Attr` / `Mark` / `AnnotationStep` + `StepMap` |
 | L6 | `src/l6-history/` | Inverse-step stack, coalescing identity, collaborative selective undo |
 | L7 | `src/l7-collab/` | Authoritative OT rebase with structural invariant checks |
 | L8 | `src/l8-layout/` | `BreakToken` dual-tree pagination, float warm-start, `PageBox ===` reuse |
 | L9 | `src/l9-view/` | Whitespace crop placement, `paintFormOf`, read-only toolbar view model |
 
-Key compile-time rules: `L5` imports only `L0`; `L6` and `L7` cannot import `L3` or `L4`; `L9` cannot import `L0`, `L2`, `L4`, or `L5`.
+Key compile-time rules: `L5` imports only `L0`; `L6` and `L7` cannot import `L3` or `L4`; `L9` cannot import `L0`, `L2`, `L4`, or `L5`; and `host/` is isolated as a thin browser shell (`host-boundary-isolation` + AST guard `G-HOST-NO-SHADOW-KERNEL` blocking shadow AST construction, tree walking, or hardcoded multi-mark logic).
 
 For embedding with `mountEditor`, built-in codecs (`.docjson`, GFM Markdown, sanitized HTML), and custom sync transports, see [`docs/05-extension-and-harness-guide.md`](docs/05-extension-and-harness-guide.md).
 
@@ -73,6 +74,12 @@ REQUIRE_DV=1 node scripts/gate.ts --force deep
 # Production static build (relative base "./")
 pnpm exec vite build
 ```
+
+## Contributing & PR Workflow
+
+- **`main` is protected**: Direct pushes to `main` are blocked. Create a feature branch and open a pull request using `.github/pull_request_template.md`.
+- **Required CI checks**: Every PR must pass both `gate` (L0 + L1 harness gate with capability-test enforcement, Playwright E2E, and `pnpm run test:arch`) and `dv-clone-scan` (SCIP + `dv` semantic clone scan).
+- **Local pre-push guard**: Enable the repository hooks once per clone with `git config core.hooksPath .githooks`. `.githooks/pre-push` blocks accidental pushes to `main` before running `node scripts/gate.ts`.
 
 ## Documentation
 

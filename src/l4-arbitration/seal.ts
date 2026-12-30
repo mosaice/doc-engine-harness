@@ -34,7 +34,7 @@ export interface SealedTransactionPayload {
 
 /**
  * Compile-time Branded SealedTransaction.
- * Proves that a local command draft passed through L4's bounded 3-stage post-fixer (`sealTransaction`)
+ * Proves that a local command draft passed through L4's bounded 2-stage post-fixer (`sealTransaction`)
  * and satisfied all L0 Schema & Annotation invariants before entering L6/L7/L8.
  */
 export type SealedTransaction = Brand<SealedTransactionPayload, "SealedTransaction">;

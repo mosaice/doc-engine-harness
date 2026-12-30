@@ -121,3 +121,19 @@ Adding a user-facing formatting or structural capability without violating singl
 | Codecs | [`src/adapters/codecs/canonical-json-codec.ts`](../src/adapters/codecs/canonical-json-codec.ts), [`src/adapters/codecs/markdown-codec.ts`](../src/adapters/codecs/markdown-codec.ts), [`src/adapters/codecs/html-clipboard-codec.ts`](../src/adapters/codecs/html-clipboard-codec.ts) | Preserve structured marks across `.docjson`, Markdown, and HTML clipboard while sharing allowlist sanitizers (`isSafeCssColor`, `isSafeHref`) in [`src/adapters/codecs/types.ts`](../src/adapters/codecs/types.ts). |
 | Workbench UI & Test IDs | [`host/test-ids.ts`](../host/test-ids.ts), [`workbench/toolbar-defs.ts`](../workbench/toolbar-defs.ts), [`workbench/components/FormattingToolbar.tsx`](../workbench/components/FormattingToolbar.tsx), [`workbench/i18n.ts`](../workbench/i18n.ts), [`workbench/step-copy.ts`](../workbench/step-copy.ts) | Place the control inside an existing toolbar group with a floating popover so top chrome height does not grow; bind `preventBlur` so selection stays intact; localize labels, tooltips, denial copy, and Architecture Lab step descriptions in both `zh` and `en`. |
 | Verification | [`tests/unit/text-color-and-audit-hardening.test.ts`](../tests/unit/text-color-and-audit-hardening.test.ts), [`e2e/deep-text-color-extension.spec.ts`](../e2e/deep-text-color-extension.spec.ts) | Cover runtime payload rejection, Undo/Redo, collapsed-caret clear, Format Painter, subflows, and codecs in unit tests, then verify real composited canvas RGB channels (plus hidden-canvas negative control and toolbar geometry) in Chromium Playwright with zero `waitForTimeout`. |
+
+---
+
+## 6. PR Workflow, Branch Protection & Pre-Push Hooks
+
+- **`main` Branch Ruleset**: Direct pushes to `main` are prohibited. All changes must be developed on a feature branch and merged through a pull request following [`.github/pull_request_template.md`](../.github/pull_request_template.md).
+- **Required CI Jobs (`.github/workflows/ci.yml`)**:
+  - `gate`: Runs `node scripts/gate.ts --force full --changed-from origin/main` (Biome, `tsc --noEmit`, `dependency-cruiser`, AST guard, unit/adversarial/PBT/DST tests, capability-test enforcement, and real Chromium Playwright E2E) plus `pnpm run test:arch`.
+  - `dv-clone-scan`: Indexes TypeScript with `scip-typescript` and runs `dv scan` + `dv report` to catch semantic code duplication.
+- **Local Pre-Push Guard (`.githooks/pre-push`)**:
+  - Activate repository hooks once per clone:
+    ```sh
+    git config core.hooksPath .githooks
+    ```
+  - Before running `node scripts/gate.ts`, `.githooks/pre-push` inspects push targets and rejects direct pushes to `refs/heads/main` (or `refs/heads/master`) immediately so you do not wait through a full gate run only to be rejected by the remote Ruleset.
+  - Emergency override: `ALLOW_PUSH_MAIN=1 git push ...` bypasses only the local `main` target check (the gate still runs, and the reason must be documented in the PR).

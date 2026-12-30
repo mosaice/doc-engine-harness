@@ -27,7 +27,7 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | Document tree, flat token addressing, Branded receipts | `src/l0-model/` |
 | Closed atomic steps (`Replace`/`Attr`/`Mark`/`Annotation`) & `StepMap` | `src/l5-step/` |
 | Canonical selection & sole write gate `commitSelectionWrite` | `src/l2-selection/` |
-| Admission check & 3-stage bounded `sealTransaction` | `src/l4-arbitration/` |
+| Admission check & 2-stage bounded `sealTransaction` | `src/l4-arbitration/` |
 | Command chains, `routeSelectionRemoval`, `evaluateCommandStates` | `src/l3-commands/` |
 | Step-branch Undo/Redo & coalescing identity | `src/l6-history/` |
 | Authoritative OT rebase & selective collaborative Undo | `src/l7-collab/` |
@@ -54,3 +54,4 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 4. **No duplicate rule tables**: Never hardcode element kind sets or denial string literals outside `spec/*.json`.
 5. **No capability change without tests**: Modifying `src/` or `spec/` without updating `tests/` fails `pnpm gate` (`--check-capability-tests`).
 6. **Honest verification**: Never claim unrun checks passed; `scripts/gate.ts` marks missing optional tools (`dv`, `scip-typescript`) as `unverified`.
+7. **No direct push to `main`**: All changes must land via a feature branch + PR passing CI `gate` and `dv-clone-scan` (enable local guard via `git config core.hooksPath .githooks`).
