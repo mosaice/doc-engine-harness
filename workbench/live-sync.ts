@@ -13,9 +13,7 @@ import {
   type BroadcastMessageBus as SequencerBus,
   type LeaderLeaseProvider as SequencerLease,
 } from "../src/adapters/transports/index.ts";
-import { type DocumentNode, nodeSize } from "../src/l0-model/index.ts";
-import { Slice } from "../src/l5-step/index.ts";
-import type { HeaderFooterCatalog, HeaderFooterSlotKey } from "../src/l8-layout/index.ts";
+import { buildSubflowSyncReplaceSteps } from "../src/l1-input/index.ts";
 
 export const DRAFT_STORAGE_KEY = "docengine-editor-draft-v1";
 const BROADCAST_CHANNEL_NAME = "docengine-live-room-v1";
@@ -290,22 +288,11 @@ export class LiveSyncController {
     const nextJson = JSON.stringify(nextDoc.children);
     if (this.lastSyncedSubflowJson.get(key) === nextJson) return;
 
-    const prevDoc: DocumentNode | undefined = this.sequencer.getSubflowZoneDoc(
-      active.slotKey,
-      active.ownerSectionIndex,
-    );
-    const prevEnd = prevDoc ? prevDoc.children.reduce((sum, b) => sum + nodeSize(b), 0) : 2;
+    const prevDoc = this.sequencer.getSubflowZoneDoc(active.slotKey, active.ownerSectionIndex);
     this.lastSyncedSubflowJson.set(key, nextJson);
     this.sequencer.applyAndProposeSubflowSteps(
       active.slotKey,
-      [
-        {
-          kind: "replace",
-          from: 0,
-          to: prevEnd,
-          slice: new Slice(nextDoc.children, 0, 0),
-        },
-      ],
+      buildSubflowSyncReplaceSteps(prevDoc, nextDoc),
       active.ownerSectionIndex,
     );
   }
@@ -371,7 +358,7 @@ export class LiveSyncController {
     });
 
     this.unsubSubflowCommit = this.sequencer.onSubflowCommit(
-      (zoneId: HeaderFooterSlotKey, sectionIndex: number, envelopes, doc: DocumentNode) => {
+      (zoneId, sectionIndex, envelopes, doc) => {
         const key = `${sectionIndex}:${zoneId}`;
         this.lastSyncedSubflowJson.set(key, JSON.stringify(doc.children));
         const subflowMgr = editor.getSubflowManager();
@@ -387,26 +374,7 @@ export class LiveSyncController {
           return;
         }
         editor.enqueueRemoteSyncPacket(() => {
-          const prevCatalog = subflowMgr.getCatalog();
-          const nextSections = prevCatalog.sections.slice();
-          while (nextSections.length <= sectionIndex) {
-            nextSections.push({});
-          }
-          const target = nextSections[sectionIndex] ?? {};
-          nextSections[sectionIndex] = {
-            ...target,
-            slots: {
-              ...target.slots,
-              [zoneId]: doc,
-            },
-          };
-          const nextCatalog: HeaderFooterCatalog = {
-            ...(prevCatalog.oddAndEvenPages !== undefined
-              ? { oddAndEvenPages: prevCatalog.oddAndEvenPages }
-              : {}),
-            sections: nextSections,
-          };
-          subflowMgr.loadHostState(engine.getState().doc, nextCatalog);
+          subflowMgr.applyRemoteSubflowSlot(sectionIndex, zoneId, doc, engine.getState().doc);
         });
         this.emit();
       },

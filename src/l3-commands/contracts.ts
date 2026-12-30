@@ -20,6 +20,10 @@ export interface CommandStateSnapshot {
   readonly revision: number;
   readonly activeSectionOrientation: "portrait" | "landscape";
   readonly activeTextColor: string | null;
+  readonly activeHeadingLevel: number;
+  readonly activeParagraphAlign: "left" | "center" | "right";
+  readonly activeListNumId: number | null;
+  readonly selectionEmpty: boolean;
   readonly selectionSummary: string;
   readonly items: Readonly<Record<CommandId, CommandEvaluationItem>>;
 }

@@ -386,7 +386,7 @@ describe("Phase 3: Native Table Width Mode (px), Forward Sectioning & Parameteri
     const ops = planFormatPainterMarkOperations(doc, 8, 14, sourceMarks);
     expect(ops.length).toBeGreaterThanOrEqual(4);
 
-    const fpState = applyFormatPainterMarks(
+    const fpRes = applyFormatPainterMarks(
       {
         revision: 0,
         doc,
@@ -395,17 +395,26 @@ describe("Phase 3: Native Table Width Mode (px), Forward Sectioning & Parameteri
       },
       sourceMarks,
     );
-    expect(extractMarksAtPos(fpState.nextState.doc, 9)).toEqual(canonicalizeMarks(sourceMarks));
+    expect(fpRes.status).toBe("executed");
+    if (fpRes.status === "executed") {
+      expect(fpRes.transaction.steps.length).toBeGreaterThanOrEqual(4);
+      expect(extractMarksAtPos(fpRes.nextState.doc, 9)).toEqual(canonicalizeMarks(sourceMarks));
+    }
 
-    // Subflow FormatPainter also applies parameterized marks
+    // Subflow FormatPainter also applies parameterized marks in a single undoable step
     const subflows = new HeaderFooterSubflowSessionManager(doc);
     expect(subflows.openSubflowSession(0, "header").opened).toBe(true);
     subflows.setSubflowSelection({ kind: "text", anchor: 1, head: 5 });
-    const subOutcomes = subflows.applySubflowFormatPainterMarks(["bold", red]);
-    expect(subOutcomes.length).toBeGreaterThanOrEqual(2);
+    const subOutcome = subflows.applySubflowFormatPainterMarks(["bold", red]);
+    expect(subOutcome.status).toBe("executed");
+    if (subOutcome.status === "executed") {
+      expect(subOutcome.transaction.steps.length).toBeGreaterThanOrEqual(2);
+    }
     expect(extractMarksAtPos(subflows.getActiveSession()!.state.doc, 2)).toEqual(
       canonicalizeMarks(["bold", red]),
     );
+    expect(subflows.undoSubflow()).toBe(true);
+    expect(extractMarksAtPos(subflows.getActiveSession()!.state.doc, 2)).toEqual([]);
   });
 
   it("converges concurrent parameterized MarkSteps across OT rebase and selective undo", () => {

@@ -78,6 +78,7 @@ export interface MountedDocumentEditor {
   getSubflowManager(): HeaderFooterSubflowSessionManager;
   getMeasurer(): CanvasTextMeasurer;
   getActiveZone(): SurfaceZone;
+  getCaretPageIndex(): number;
   getFormatPainterMode(): FormatPainterMode;
   clickFormatPainter(): FormatPainterMode;
   doubleClickFormatPainter(): FormatPainterMode;
@@ -519,6 +520,7 @@ export function mountEditor(
     getSubflowManager: () => subflowManager,
     getMeasurer: () => measurer,
     getActiveZone,
+    getCaretPageIndex: () => engine.getCaretPageIndex(),
     getFormatPainterMode: () => formatPainter.getMode(),
     clickFormatPainter: () => triggerFormatPainter("toolbar_single_click"),
     doubleClickFormatPainter: () => triggerFormatPainter("toolbar_double_click"),

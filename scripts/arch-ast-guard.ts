@@ -38,6 +38,9 @@ const HOST_FORBIDDEN_SHADOW_KERNEL_SYMBOLS = new Set([
 
 const HOST_MARK_LITERALS = new Set<string>(MARK_ORDER);
 
+// Explicitly exempt sample document preset builder from shadow-kernel AST constructor checks.
+const WORKBENCH_SHADOW_KERNEL_EXEMPT = new Set<string>(["workbench/templates.ts"]);
+
 const FORBIDDEN_L9_DIMENSION_PROPS = new Set([
   "nodeKind",
   "selectionKind",
@@ -78,6 +81,7 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
   const files = [
     ...collectTsFiles(path.join(rootDir, "src")),
     ...collectTsFiles(path.join(rootDir, "host")),
+    ...collectTsFiles(path.join(rootDir, "workbench")),
   ];
   const violations: GuardViolation[] = [];
 
@@ -90,11 +94,15 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
     const lineOf = (pos: number): number => sf.getLineAndCharacterOfPosition(pos).line + 1;
 
     const isHost = relFile.startsWith("host/");
+    const isWorkbench = relFile.startsWith("workbench/");
+    const isWorkbenchShadowChecked = isWorkbench && !WORKBENCH_SHADOW_KERNEL_EXEMPT.has(relFile);
+    const isOuterShellShadowChecked = isHost || isWorkbenchShadowChecked;
+    const shadowRuleName = isHost ? "G-HOST-NO-SHADOW-KERNEL" : "G-WORKBENCH-NO-SHADOW-KERNEL";
     const isL9 = relFile.startsWith("src/l9-view/");
     const isPureLayer = /^src\/(l[02345678]-|adapters\/)/.test(relFile);
-    const scopeLabel = isHost ? "host/" : "kernel src/";
+    const scopeLabel = isHost ? "host/" : isWorkbench ? "workbench/" : "kernel src/";
 
-    // 1) Ban all directive suppressions in src/ and host/
+    // 1) Ban all directive suppressions in src/, host/, and workbench/
     const suppressionRegex = /@(?:ts-ignore|ts-expect-error)|biome-ignore|eslint-disable/g;
     let suppressionMatch = suppressionRegex.exec(sourceText);
     while (suppressionMatch !== null) {
@@ -125,7 +133,7 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
     const hostHardcodedMarks = new Map<string, number>();
 
     const visit = (node: ts.Node): void => {
-      // 2) Ban `as any` and `as unknown as T` double-cast Brand forgery in src/ and host/
+      // 2) Ban `as any` and `as unknown as T` double-cast Brand forgery in src/, host/, and workbench/
       if (ts.isAsExpression(node)) {
         if (node.type.kind === ts.SyntaxKind.AnyKeyword) {
           violations.push({
@@ -158,7 +166,7 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
         }
       }
 
-      // 4) Single-source spec guard: ban ad-hoc array literals enumerating >=2 element kinds in src/ and host/
+      // 4) Single-source spec guard: ban ad-hoc array literals enumerating >=2 element kinds in src/, host/, and workbench/
       if (ts.isArrayLiteralExpression(node)) {
         const matchedKinds = node.elements.filter(
           (el): el is ts.StringLiteral =>
@@ -192,17 +200,17 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
         }
       }
 
-      // 6) Host anti-shadow-kernel guard: keep host/ a thin browser shell with zero AST construction,
+      // 6) Host & Workbench anti-shadow-kernel guard: keep outer browser shells free of AST construction,
       //    direct L3-L7 kernel mutation calls, L0 node.kind tree-walking, or hardcoded multi-mark logic.
-      if (isHost) {
+      if (isOuterShellShadowChecked) {
         if (ts.isImportSpecifier(node)) {
           const imported = (node.propertyName ?? node.name).text;
           if (HOST_FORBIDDEN_SHADOW_KERNEL_SYMBOLS.has(imported)) {
             violations.push({
-              rule: "G-HOST-NO-SHADOW-KERNEL",
+              rule: shadowRuleName,
               file: relFile,
               line: lineOf(node.getStart()),
-              message: `host/ must not import kernel constructor/mutator '${imported}'. Route document logic through src/ layers.`,
+              message: `${scopeLabel} must not import kernel constructor/mutator '${imported}'. Route document logic through src/ layers.`,
             });
           }
         }
@@ -215,10 +223,10 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
               : null;
           if (calleeName !== null && HOST_FORBIDDEN_SHADOW_KERNEL_SYMBOLS.has(calleeName)) {
             violations.push({
-              rule: "G-HOST-NO-SHADOW-KERNEL",
+              rule: shadowRuleName,
               file: relFile,
               line: lineOf(node.getStart()),
-              message: `host/ must not call kernel constructor/mutator '${calleeName}()'. Route document logic through src/ layers.`,
+              message: `${scopeLabel} must not call kernel constructor/mutator '${calleeName}()'. Route document logic through src/ layers.`,
             });
           }
         }
@@ -235,10 +243,10 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
               HOST_FORBIDDEN_AST_ELEMENT_KINDS.has(clause.expression.text)
             ) {
               violations.push({
-                rule: "G-HOST-NO-SHADOW-KERNEL",
+                rule: shadowRuleName,
                 file: relFile,
                 line: lineOf(clause.getStart()),
-                message: `host/ must not switch on L0 AST element kind 'case "${clause.expression.text}"'. Move tree traversal into src/l0-model/ or src/adapters/codecs/.`,
+                message: `${scopeLabel} must not switch on L0 AST element kind 'case "${clause.expression.text}"'. Move tree traversal into src/l0-model/ or src/adapters/codecs/.`,
               });
             }
           }
@@ -257,10 +265,10 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
               HOST_FORBIDDEN_AST_ELEMENT_KINDS.has(lit.text)
             ) {
               violations.push({
-                rule: "G-HOST-NO-SHADOW-KERNEL",
+                rule: shadowRuleName,
                 file: relFile,
                 line: lineOf(node.getStart()),
-                message: `host/ must not walk or branch on L0 AST element kind '.kind === "${lit.text}"'. Move tree traversal into src/l0-model/ or src/adapters/codecs/.`,
+                message: `${scopeLabel} must not walk or branch on L0 AST element kind '.kind === "${lit.text}"'. Move tree traversal into src/l0-model/ or src/adapters/codecs/.`,
               });
             }
           };
@@ -288,14 +296,14 @@ export function runArchAstGuard(rootDir: string): GuardViolation[] {
 
     visit(sf);
 
-    if (isHost && hostHardcodedMarks.size >= 2) {
+    if (isOuterShellShadowChecked && hostHardcodedMarks.size >= 2) {
       const marksList = [...hostHardcodedMarks.keys()].sort();
       const firstLine = Math.min(...hostHardcodedMarks.values());
       violations.push({
-        rule: "G-HOST-NO-SHADOW-KERNEL",
+        rule: shadowRuleName,
         file: relFile,
         line: firstLine,
-        message: `host/ must not hardcode multi-mark branching (${marksList.map((m) => `"${m}"`).join(", ")}). Delegate mark logic to src/l0-model/, src/l3-commands/, or src/l8-layout/resolveFragmentFontSpec.`,
+        message: `${scopeLabel} must not hardcode multi-mark branching (${marksList.map((m) => `"${m}"`).join(", ")}). Delegate mark logic to src/l0-model/, src/l3-commands/, or src/l8-layout/resolveFragmentFontSpec.`,
       });
     }
   }

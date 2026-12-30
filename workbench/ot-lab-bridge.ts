@@ -6,14 +6,13 @@ import type {
   RebaseDeliveryRecord,
 } from "../host/index.ts";
 import {
-  createDocument,
-  createParagraph,
-  createText,
+  CollabNetworkSandbox,
   type DocumentNode,
   extractPlainText,
-} from "../src/l0-model/index.ts";
-import { formatStepSummary, type Step } from "../src/l5-step/index.ts";
-import { CollabNetworkSandbox, type OutboundDeliveryResult } from "../src/l7-collab/index.ts";
+  type OutboundDeliveryResult,
+  summarizeStepsForTrace,
+} from "../src/l1-input/index.ts";
+import { buildOtLabPresetDocument } from "./templates.ts";
 
 export type OtLabPeerKey = "A" | "B";
 
@@ -26,31 +25,15 @@ function toPeerKey(clientId: string): OtLabPeerKey {
   return clientId === PEER_CLIENT_IDS.A ? "A" : "B";
 }
 
-function summarizeSteps(steps: readonly Step[], label?: string): string {
-  if (steps.length === 0) return label ?? "noop";
-  const first = formatStepSummary(steps[0]!);
-  if (steps.length === 1) return label ? `${label} (${first})` : first;
-  return `${label ?? first} (+${steps.length - 1} more)`;
-}
-
-function createPreset1Document(): DocumentNode {
-  return createDocument([
-    createParagraph([createText("Concurrent OT Convergence Lab", ["bold"])], { outlineLevel: 1 }),
-    createParagraph([
-      createText(
-        "Collaborative OT converges concurrent formatting and text edits cleanly across peers.",
-      ),
-    ]),
-  ]);
-}
-
-function createPreset2Document(): DocumentNode {
-  return createDocument([
-    createParagraph([createText("Selective Collaborative Undo Lab", ["bold"])], {
-      outlineLevel: 1,
-    }),
-    createParagraph([createText("Shared Document — Peer A and Peer B edit concurrently.")]),
-  ]);
+function summarizeSteps(
+  steps: Parameters<typeof summarizeStepsForTrace>[0],
+  label?: string,
+): string {
+  const summaries = summarizeStepsForTrace(steps);
+  if (summaries.length === 0) return label ?? "noop";
+  const first = summaries[0]!.description;
+  if (summaries.length === 1) return label ? `${label} (${first})` : first;
+  return `${label ?? first} (+${summaries.length - 1} more)`;
 }
 
 /**
@@ -73,7 +56,7 @@ export class DualCanvasOtLabBridge {
   private cachedSnapshot: InterceptableSyncSnapshot;
 
   public constructor(initialDoc?: DocumentNode) {
-    const doc = initialDoc ?? createPreset1Document();
+    const doc = initialDoc ?? buildOtLabPresetDocument("concurrent_format_and_insert");
     this.sandbox = new CollabNetworkSandbox({ doc, annotations: [] }, [
       PEER_CLIENT_IDS.A,
       PEER_CLIENT_IDS.B,
@@ -156,7 +139,7 @@ export class DualCanvasOtLabBridge {
     if (!this.peerA || !this.peerB) return;
 
     if (presetId === "concurrent_format_and_insert") {
-      const doc = createPreset1Document();
+      const doc = buildOtLabPresetDocument("concurrent_format_and_insert");
       this.resetWithDocument(doc);
       // Paragraph 2 starts at pos 32 ("Concurrent OT Convergence Lab" = 29 chars + 2 open/close = 31, para2 open = 31, text starts at 32)
       // Peer A toggles Bold on "concurrent formatting"
@@ -171,7 +154,7 @@ export class DualCanvasOtLabBridge {
     }
 
     // Preset 2: Concurrent Edits + Selective Undo Peer A
-    const doc = createPreset2Document();
+    const doc = buildOtLabPresetDocument("concurrent_edit_selective_undo");
     this.resetWithDocument(doc);
     // Paragraph 1 = "Selective Collaborative Undo Lab" (32 chars -> size 34), para 2 text starts at 35
     const bodyStart = 35;

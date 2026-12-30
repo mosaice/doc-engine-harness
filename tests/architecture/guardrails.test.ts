@@ -7,6 +7,7 @@ import { runArchAstGuard } from "../../scripts/arch-ast-guard.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const DEPCRUISE_BIN = path.join(REPO_ROOT, "node_modules/.bin/depcruise");
+const DEPCRUISE_TEST_TIMEOUT_MS = 20_000;
 
 function copyProjectSnapshotToTemp(): string {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-mut-"));
@@ -41,7 +42,7 @@ function runDepcruise(tmpDir: string): { status: number; output: string } {
   try {
     const stdout = execFileSync(
       DEPCRUISE_BIN,
-      ["src", "host", "--config", ".dependency-cruiser.cjs", "--output-type", "err"],
+      ["src", "host", "workbench", "--config", ".dependency-cruiser.cjs", "--output-type", "err"],
       {
         cwd: tmpDir,
         encoding: "utf8",
@@ -59,7 +60,9 @@ function runDepcruise(tmpDir: string): { status: number; output: string } {
 }
 
 describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
-  it("baseline snapshot passes both depcruise DAG and AST guard with 0 violations", () => {
+  it("baseline snapshot passes both depcruise DAG and AST guard with 0 violations", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       const astViolations = runArchAstGuard(tmpDir);
       expect(astViolations).toEqual([]);
@@ -69,7 +72,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("1. catches l6-history-no-business-rules when l6-history imports l4-arbitration", () => {
+  it("1. catches l6-history-no-business-rules when l6-history imports l4-arbitration", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -82,7 +87,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("2. catches l7-collab-no-business-rules when l7-collab imports l3-commands", () => {
+  it("2. catches l7-collab-no-business-rules when l7-collab imports l3-commands", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -95,7 +102,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("3. catches l9-view-no-model-or-rule-usurpation when l9-view imports l0-model", () => {
+  it("3. catches l9-view-no-model-or-rule-usurpation when l9-view imports l0-model", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -108,7 +117,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("4. catches l5-step-hourglass-waist when l5-step imports l2-selection", () => {
+  it("4. catches l5-step-hourglass-waist when l5-step imports l2-selection", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -170,7 +181,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("10. catches no-kernel-to-adapters when l8-layout imports src/adapters", () => {
+  it("10. catches no-kernel-to-adapters when l8-layout imports src/adapters", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -183,7 +196,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("11. catches no-src-to-outer-harness when src/ imports host/", () => {
+  it("11. catches no-src-to-outer-harness when src/ imports host/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -196,7 +211,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("12. catches host-sdk-isolation when host/ imports workbench/", () => {
+  it("12. catches host-sdk-isolation when host/ imports workbench/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -225,7 +242,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("15. catches no-runtime-npm-deps-in-kernel when src/l0-model imports parse5", () => {
+  it("15. catches no-runtime-npm-deps-in-kernel when src/l0-model imports parse5", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -238,7 +257,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("16. allows src/adapters/codecs to import unified and parse5 while blocking unapproved npm deps", () => {
+  it("16. allows src/adapters/codecs to import unified and parse5 while blocking unapproved npm deps", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -298,7 +319,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("19. catches host-boundary-isolation when host/ directly imports L4/L5/L6-history/L7/L3", () => {
+  it("19. catches host-boundary-isolation when host/ directly imports L4/L5/L6-history/L7/L3", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -322,7 +345,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("20. catches host-no-node-builtins and host-no-npm-deps inside host/", () => {
+  it("20. catches host-no-node-builtins and host-no-npm-deps inside host/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -343,6 +368,121 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       const dep = runDepcruise(tmpDir);
       expect(dep.status).not.toBe(0);
       expect(dep.output).toContain("host-no-npm-deps");
+    });
+  });
+
+  it("21a. catches workbench-boundary-isolation when workbench/toolbar-defs.ts imports L0", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/toolbar-defs.ts",
+        'import { resolvePos } from "../src/l0-model/index.ts";\nexport const _mutWbL0 = resolvePos;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+  });
+
+  it("21b. catches workbench-boundary-isolation when workbench/live-sync.ts imports L5", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/live-sync.ts",
+        'import { Slice } from "../src/l5-step/index.ts";\nexport const _mutWbL5 = Slice;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+  });
+
+  it("21c. catches workbench-boundary-isolation when workbench/live-sync.ts imports L8", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/live-sync.ts",
+        'import { queryCaretGeometry } from "../src/l8-layout/index.ts";\nexport const _mutWbL8 = queryCaretGeometry;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+  });
+
+  it("21d. catches workbench-boundary-isolation when workbench/App.tsx imports L4", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/App.tsx",
+        'import { sealTransaction } from "../src/l4-arbitration/index.ts";\nexport const _mutWbL4 = sealTransaction;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+  });
+
+  it("22. catches workbench-no-node-builtins inside workbench/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/live-sync.ts",
+        'import fs from "node:fs";\nexport const _mutWbFs = fs;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-no-node-builtins");
+    });
+  });
+
+  it("23. catches G-WORKBENCH-NO-SHADOW-KERNEL, G-NO-SUPPRESSION, and G-NO-DOUBLE-CAST in workbench/ while exempting workbench/templates.ts only from shadow-kernel AST checks", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/toolbar-defs.ts",
+        [
+          "// @ts-ignore",
+          'import { createParagraph } from "../src/l0-model/index.ts";',
+          "export function _badWbShadow(node: { kind: string; marks: string[] }) {",
+          "  const x = node as unknown as string;",
+          '  if (node.kind === "paragraph") return createParagraph([]);',
+          '  if (node.marks.includes("bold") && node.marks.includes("italic")) return x;',
+          "  return null;",
+          "}",
+        ].join("\n"),
+      );
+      const violations = runArchAstGuard(tmpDir).filter(
+        (v) => v.file === "workbench/toolbar-defs.ts",
+      );
+      expect(violations.some((v) => v.rule === "G-NO-SUPPRESSION")).toBe(true);
+      expect(violations.some((v) => v.rule === "G-NO-DOUBLE-CAST")).toBe(true);
+      expect(
+        violations.filter((v) => v.rule === "G-WORKBENCH-NO-SHADOW-KERNEL").length,
+      ).toBeGreaterThanOrEqual(4);
+    });
+
+    // workbench/templates.ts is exempt from shadow-kernel AST construction, but NOT from suppression/double-cast bans
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/templates.ts",
+        "// @ts-expect-error\nexport const _badTplCast = {} as any;",
+      );
+      const violations = runArchAstGuard(tmpDir).filter((v) => v.file === "workbench/templates.ts");
+      expect(violations.some((v) => v.rule === "G-NO-SUPPRESSION")).toBe(true);
+      expect(violations.some((v) => v.rule === "G-NO-DOUBLE-CAST")).toBe(true);
+      expect(violations.some((v) => v.rule === "G-WORKBENCH-NO-SHADOW-KERNEL")).toBe(false);
     });
   });
 });

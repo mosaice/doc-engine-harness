@@ -11,6 +11,7 @@
 ```ts
 import { mountEditor } from "../host/index.ts";
 import { createDocument, createParagraph, createText } from "../src/l0-model/index.ts";
+import { projectToolbarViewModel } from "../src/l9-view/index.ts";
 
 const hostEl = document.getElementById("editor-stage")!;
 const editor = mountEditor(hostEl, {
@@ -20,9 +21,10 @@ const editor = mountEditor(hostEl, {
   ]),
   clientId: "app-client-1",
   onChange: () => {
-    const commandStates = editor.getCommandStates();
-    // Project toolbar state strictly from L3 CommandStateSnapshot
-    void commandStates;
+    const commandStates = editor.getEngine().getCommandStates();
+    // Project toolbar state strictly from L3 CommandStateSnapshot via L9
+    const toolbarViewModel = projectToolbarViewModel(commandStates);
+    void toolbarViewModel;
   },
 });
 ```
@@ -114,7 +116,7 @@ Adding a user-facing formatting or structural capability without violating singl
 | Spec & Denials | [`spec/commands-and-denials.json`](../spec/commands-and-denials.json) | Register command metadata (`set_mark`) and canonical denial codes (`INVALID_MARK_PAYLOAD`, `SECTION_BREAK_INSIDE_TABLE_FORBIDDEN`). Never duplicate rule tables in code. |
 | L0 Model | [`src/l0-model/marks.ts`](../src/l0-model/marks.ts) | Declare the mark type in `PARAMETERIZED_MARK_TYPES` / `MARK_ORDER`; reuse `isValidMark`, `normalizeMark`, `addMark`, and `removeMark` as the single schema contract. |
 | L2 Selection | [`src/l2-selection/selection.ts`](../src/l2-selection/selection.ts) | Keep pending collapsed-caret marks on `TextSelectionShape.storedMarks` (with `storedMarksExplicit` so clearing a mark at a caret overrides adjacent text marks without inserting empty leaves). |
-| L3 Commands & L4 Arbitration | [`src/l3-commands/contracts.ts`](../src/l3-commands/contracts.ts), [`src/l3-commands/commands.ts`](../src/l3-commands/commands.ts), [`src/l4-arbitration/admission.ts`](../src/l4-arbitration/admission.ts) | Validate runtime mark payloads via `isValidMark`, enforce admission identically in `evaluateCommandStates` and `executeCommand`, and expose read-only UI state (`activeTextColor`) on `CommandStateSnapshot`. Format Painter mark diffing stays in `planFormatPainterMarkOperations`. |
+| L3 Commands & L4 Arbitration | [`src/l3-commands/contracts.ts`](../src/l3-commands/contracts.ts), [`src/l3-commands/commands.ts`](../src/l3-commands/commands.ts), [`src/l4-arbitration/admission.ts`](../src/l4-arbitration/admission.ts) | Validate runtime mark payloads via `isValidMark`, enforce admission identically in `evaluateCommandStates` and `executeCommand`, and expose read-only UI state (`activeTextColor`, `activeHeadingLevel`, `activeParagraphAlign`, `activeListNumId`, `selectionEmpty`) on `CommandStateSnapshot`. Format Painter mark diffing and atomic single-transaction application stay in `planFormatPainterMarkOperations` / `applyFormatPainterMarks`. |
 | L5 Step & L6 History / L7 OT | [`src/l5-step/steps.ts`](../src/l5-step/steps.ts), [`src/l6-history/time-travel.ts`](../src/l6-history/time-travel.ts) | Compile edits down to closed `MarkStep` / `AttrStep` / `ReplaceStep` / `AnnotationStep` so Undo/Redo, OT rebase, and Time-Travel scrubbing work automatically with zero feature-specific branches. |
 | L8 Layout & Host Paint | [`src/l8-layout/primitives.ts`](../src/l8-layout/primitives.ts), [`host/page-painter.ts`](../host/page-painter.ts) | Resolve styling purely in `resolveFragmentFontSpec` (`color`, `backgroundColor`, `fontSizePx`, `fontFamily`); keep `host/page-painter.ts` a thin consumer of `ResolvedFontStyle` (no mark-name branching in `host/`). |
 | L9 View Projection | [`src/l9-view/index.ts`](../src/l9-view/index.ts) | Project read-only toolbar state (`projectTextColorViewModel(snapshot)`) strictly from `CommandStateSnapshot`—never import `l0-model` or branch on document structure in L9. |

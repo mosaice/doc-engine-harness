@@ -9,6 +9,7 @@ import {
   validateDocumentInvariants,
 } from "../../src/l0-model/index.ts";
 import {
+  buildSubflowSyncReplaceSteps,
   DocumentEngineCoordinator,
   type FormatPainterMode,
   HeaderFooterSubflowSessionManager,
@@ -23,6 +24,8 @@ import {
 } from "../../workbench/time-travel-bridge.ts";
 import {
   executeToolbarAction,
+  getCaretPageIndex,
+  getProjectedToolbarButton,
   resolveToolbarButtonState,
   TOOLBAR_GROUPS,
   type ToolbarActionContext,
@@ -63,6 +66,7 @@ function createHeadlessMountedEditor(clientId: string): MountedDocumentEditor {
     getSubflowManager: () => subflowManager,
     getMeasurer: () => DETERMINISTIC_TEXT_MEASURER as never,
     getActiveZone: () => subflowManager.getActiveSession()?.kind ?? "body",
+    getCaretPageIndex: () => engine.getCaretPageIndex(),
     getFormatPainterMode: () => fpMode,
     clickFormatPainter: () => {
       fpMode = stepFormatPainterStatechart(fpMode, "toolbar_single_click").nextMode;
@@ -372,5 +376,53 @@ describe("Workbench UI Bridges & Data-Driven Modules", () => {
 
     const trace = resolveLatestPipelineTrace(editor);
     expect(trace.pageTraces.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("wires toolbar heading/align/list/denial state through L9 projectToolbarViewModel & CommandStateSnapshot and exposes safe L1 subflow sync helpers", () => {
+    const editor = createHeadlessMountedEditor("l9_wiring_test");
+    const baseCtx: ToolbarActionContext = {
+      editor,
+      isTimeTravelReadOnly: false,
+      hideWhitespace: false,
+      onToggleHideWhitespace: () => {},
+      onOpenAnnotationBar: () => {},
+      onNotify: () => {},
+    };
+    const allItems = TOOLBAR_GROUPS.flatMap((g) => g.items);
+    const byKey = (key: string) => allItems.find((i) => i.testIdKey === key)!;
+
+    editor.setSelection({ kind: "text", anchor: 1, head: 1 });
+    editor.dispatch("set_heading_level", { level: 2 });
+    editor.dispatch("set_paragraph_align", { align: "center" });
+    editor.dispatch("toggle_list", { listNumId: 2 });
+
+    const snap = editor.getEngine().getCommandStates();
+    expect(snap.activeHeadingLevel).toBe(2);
+    expect(snap.activeParagraphAlign).toBe("center");
+    expect(snap.activeListNumId).toBe(2);
+    expect(snap.selectionEmpty).toBe(true);
+
+    // L9 projectToolbarViewModel projection matches CommandStateSnapshot
+    const boldVm = getProjectedToolbarButton(snap, "toggle_bold");
+    expect(boldVm?.disabled).toBe(false);
+    expect(resolveToolbarButtonState(byKey("heading_2"), snap, baseCtx).active).toBe(true);
+    expect(resolveToolbarButtonState(byKey("heading_0"), snap, baseCtx).active).toBe(false);
+    expect(resolveToolbarButtonState(byKey("align_center"), snap, baseCtx).active).toBe(true);
+    expect(resolveToolbarButtonState(byKey("list_ordered"), snap, baseCtx).active).toBe(true);
+    expect(resolveToolbarButtonState(byKey("add_comment"), snap, baseCtx).disabled).toBe(true);
+    expect(getCaretPageIndex(editor)).toBe(0);
+
+    // High-level L1 subflow sync helpers replace direct L0/L5/L8 construction in live-sync.ts
+    const prevDoc = createDocument([createParagraph([createText("Old header")])]);
+    const nextDoc = createDocument([createParagraph([createText("Synced header")])]);
+    const steps = buildSubflowSyncReplaceSteps(prevDoc, nextDoc);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.kind).toBe("replace");
+
+    const subMgr = editor.getSubflowManager();
+    subMgr.applyRemoteSubflowSlot(0, "header:default", nextDoc, editor.getEngine().getState().doc);
+    expect(extractPlainText(subMgr.getCatalog().sections[0]!.slots!["header:default"]!)).toBe(
+      "Synced header",
+    );
   });
 });

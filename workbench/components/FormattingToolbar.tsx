@@ -5,7 +5,7 @@ import {
   toolbarBtnTestId,
   toolbarGroupTestId,
 } from "../../host/index.ts";
-import type { CommandStateSnapshot } from "../../src/l3-commands/index.ts";
+import type { CommandStateSnapshot } from "../../src/l1-input/index.ts";
 import { formatCopy, type Locale, UI_COPY } from "../i18n.ts";
 import {
   applyTextColorAction,

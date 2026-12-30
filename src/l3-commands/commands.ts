@@ -918,6 +918,10 @@ export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateS
     revision: state.revision,
     activeSectionOrientation: govSection.props.orientation,
     activeTextColor,
+    activeHeadingLevel: activePara?.attrs.outlineLevel ?? 0,
+    activeParagraphAlign: activePara?.attrs.align ?? "left",
+    activeListNumId: activePara?.attrs.listNumId ?? null,
+    selectionEmpty: sel.empty,
     selectionSummary,
     items,
   };
@@ -1460,6 +1464,55 @@ const SIMPLE_MARK_TOGGLE_COMMAND: Readonly<Partial<Record<SimpleMarkType, Comman
 export interface PlannedFormatPainterCommand {
   readonly commandId: CommandId;
   readonly params?: CommandParams;
+  readonly markOp: {
+    readonly op: "add" | "remove";
+    readonly mark: Mark;
+  };
+}
+
+function collectMarkSetsInRange(doc: DocumentNode, from: number, to: number): MarkSet[] {
+  const sets: MarkSet[] = [];
+  const walkBlocks = (blocks: readonly BlockNode[], contentStart: number): void => {
+    let cursor = 0;
+    for (const block of blocks) {
+      const size = nodeSize(block);
+      const s = contentStart + cursor;
+      const e = s + size;
+      cursor += size;
+      if (e <= from || s >= to) continue;
+      if (block.kind === "paragraph") {
+        let ic = s + 1;
+        for (const child of block.children) {
+          const childSize = nodeSize(child);
+          const cs = ic;
+          const ce = ic + childSize;
+          ic = ce;
+          if (ce <= from || cs >= to) continue;
+          sets.push(canonicalizeMarks(child.marks));
+        }
+      } else if (block.kind === "table") {
+        let rc = s + 1;
+        for (const row of block.children) {
+          const rowSize = nodeSize(row);
+          const rs = rc;
+          const re = rc + rowSize;
+          rc = re;
+          if (re <= from || rs >= to) continue;
+          let cc = rs + 1;
+          for (const cell of row.children) {
+            const cellSize = nodeSize(cell);
+            const cs = cc;
+            const ce = cc + cellSize;
+            cc = ce;
+            if (ce <= from || cs >= to) continue;
+            walkBlocks(cell.children, cs + 1);
+          }
+        }
+      }
+    }
+  };
+  walkBlocks(doc.children, 0);
+  return sets;
 }
 
 /**
@@ -1473,26 +1526,49 @@ export function planFormatPainterMarkOperations(
   targetMarks: MarkSet,
 ): readonly PlannedFormatPainterCommand[] {
   if (from === to) return [];
-  const currentMarks = canonicalizeMarks(extractMarksAtPos(doc, Math.min(from, to)));
+  const lo = Math.min(from, to);
+  const hi = Math.max(from, to);
+  const rangeMarkSets = collectMarkSetsInRange(doc, lo, hi);
+  const effectiveSets =
+    rangeMarkSets.length > 0 ? rangeMarkSets : [canonicalizeMarks(extractMarksAtPos(doc, lo))];
   const normalizedTarget = canonicalizeMarks(targetMarks);
   const ops: PlannedFormatPainterCommand[] = [];
 
   for (const markType of MARK_ORDER) {
-    const cur = findMarkByType(currentMarks, markType);
     const tgt = findMarkByType(normalizedTarget, markType);
-    if (cur === undefined && tgt === undefined) continue;
-    if (cur !== undefined && tgt !== undefined && sameMark(cur, tgt)) continue;
-
+    const existingOfType = effectiveSets.map((ms) => findMarkByType(ms, markType));
     const toggleCmd = isSimpleMarkType(markType) ? SIMPLE_MARK_TOGGLE_COMMAND[markType] : undefined;
-    const curHasAttrs = cur !== undefined && getMarkAttrs(cur) !== undefined;
-    const tgtHasAttrs = tgt !== undefined && getMarkAttrs(tgt) !== undefined;
 
-    if (toggleCmd && !curHasAttrs && !tgtHasAttrs) {
-      ops.push({ commandId: toggleCmd });
-    } else if (tgt !== undefined) {
-      ops.push({ commandId: "set_mark", params: { mark: tgt, op: "add" } });
+    if (tgt !== undefined) {
+      const allMatchTarget = existingOfType.every((cur) => cur !== undefined && sameMark(cur, tgt));
+      if (allMatchTarget) continue;
+      const anyHasAttrs =
+        getMarkAttrs(tgt) !== undefined ||
+        existingOfType.some((cur) => cur !== undefined && getMarkAttrs(cur) !== undefined);
+      if (toggleCmd && !anyHasAttrs) {
+        ops.push({ commandId: toggleCmd, markOp: { op: "add", mark: tgt } });
+      } else {
+        ops.push({
+          commandId: "set_mark",
+          params: { mark: tgt, op: "add" },
+          markOp: { op: "add", mark: tgt },
+        });
+      }
     } else {
-      ops.push({ commandId: "set_mark", params: { mark: markType, op: "remove" } });
+      const anyPresent = existingOfType.some((cur) => cur !== undefined);
+      if (!anyPresent) continue;
+      const anyHasAttrs = existingOfType.some(
+        (cur) => cur !== undefined && getMarkAttrs(cur) !== undefined,
+      );
+      if (toggleCmd && !anyHasAttrs) {
+        ops.push({ commandId: toggleCmd, markOp: { op: "remove", mark: markType } });
+      } else {
+        ops.push({
+          commandId: "set_mark",
+          params: { mark: markType, op: "remove" },
+          markOp: { op: "remove", mark: markType },
+        });
+      }
     }
   }
   return ops;
@@ -1512,33 +1588,47 @@ export function planFormatPainterMarkCommands(
 }
 
 /**
- * Applies `targetMarks` (including parameterized marks) onto the active non-empty selection
- * by executing each required mark command through L3/L4 admission and sealing.
+ * Single authoritative L3 exit for Format Painter mark synchronization.
+ * Validates admission and mark payloads, computes the minimal set of `MarkStep`s required to align
+ * the active non-empty selection with `targetMarks`, and seals them into ONE atomic
+ * `SealedTransaction` so multi-mark Format Painter actions commit, replicate, and Undo/Redo in a
+ * single step.
  */
 export function applyFormatPainterMarks(
   state: EngineStateSnapshot,
   targetMarks: MarkSet,
-): {
-  readonly nextState: EngineStateSnapshot;
-  readonly outcomes: readonly CommandExecutionOutcome[];
-} {
-  if (state.doc.attrs.readOnly || state.selection.anchor === state.selection.head) {
-    return { nextState: state, outcomes: [] };
+): CommandExecutionOutcome {
+  const admission = evaluateCommandAdmission(state, "set_mark");
+  if (!admission.allowed) {
+    return denialResponse(admission.denialCode);
   }
-  const ops = planFormatPainterMarkOperations(
-    state.doc,
-    state.selection.anchor,
-    state.selection.head,
-    targetMarks,
-  );
-  let working = state;
-  const outcomes: CommandExecutionOutcome[] = [];
-  for (const op of ops) {
-    const outcome = executeCommand(working, op.commandId, op.params);
-    outcomes.push(outcome);
-    if (outcome.status === "executed" || outcome.status === "selection_only") {
-      working = outcome.nextState;
+  const { doc, selection } = state;
+  if (selection.empty || selection.anchor === selection.head) {
+    return { status: "noop", nextState: state };
+  }
+  for (const mark of targetMarks) {
+    if (!isValidMark(mark)) {
+      return denialResponse("INVALID_MARK_PAYLOAD");
     }
   }
-  return { nextState: working, outcomes };
+  const ops = planFormatPainterMarkOperations(doc, selection.from, selection.to, targetMarks);
+  if (ops.length === 0) {
+    return { status: "noop", nextState: state };
+  }
+  const draftSteps: Step[] = ops.map((op) => ({
+    kind: "mark",
+    op: op.markOp.op,
+    from: selection.from,
+    to: selection.to,
+    mark: normalizeMark(op.markOp.mark),
+  }));
+  const sealed = sealTransaction({
+    before: state,
+    commandId: "set_mark",
+    historyCoalesce: false,
+    draftSteps,
+  });
+  return sealed.ok
+    ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
+    : denialResponse(sealed.denialCode, sealed.diagnostic);
 }

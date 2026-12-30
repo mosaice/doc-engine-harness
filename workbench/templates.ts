@@ -987,3 +987,24 @@ export function buildTemplatePreset(id: TemplateId, locale: Locale = "zh"): Edit
       return makeAllElementsTemplate(locale);
   }
 }
+
+export function buildOtLabPresetDocument(
+  presetId: "concurrent_format_and_insert" | "concurrent_edit_selective_undo",
+): DocumentNode {
+  if (presetId === "concurrent_format_and_insert") {
+    return createDocument([
+      createParagraph([createText("Concurrent OT Convergence Lab", ["bold"])], { outlineLevel: 1 }),
+      createParagraph([
+        createText(
+          "Collaborative OT converges concurrent formatting and text edits cleanly across peers.",
+        ),
+      ]),
+    ]);
+  }
+  return createDocument([
+    createParagraph([createText("Selective Collaborative Undo Lab", ["bold"])], {
+      outlineLevel: 1,
+    }),
+    createParagraph([createText("Shared Document — Peer A and Peer B edit concurrently.")]),
+  ]);
+}

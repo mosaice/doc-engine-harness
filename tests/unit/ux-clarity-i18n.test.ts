@@ -64,6 +64,7 @@ function makeEditorStub(overrides: {
     clickFormatPainter: () => "single",
     doubleClickFormatPainter: () => "continuous",
     getActiveZone: overrides.activeZone ?? (() => "body"),
+    getCaretPageIndex: () => 0,
     getSubflowManager: () => ({ getActiveSession: () => null }),
     getEngine: () => ({
       getState: () => ({ doc, selection: { head: 1, anchor: 1, kind: "text" } }),
@@ -79,6 +80,12 @@ function makeSnapshot(
     Record<CommandId, boolean | { enabled: boolean; denialCode: string | null }>
   > = {},
   activeTextColor: string | null = null,
+  extra: Partial<
+    Pick<
+      CommandStateSnapshot,
+      "activeHeadingLevel" | "activeParagraphAlign" | "activeListNumId" | "selectionEmpty"
+    >
+  > = {},
 ): CommandStateSnapshot {
   const defaultItem = (id: string): CommandEvaluationItem => ({
     id: id as CommandId,
@@ -101,6 +108,10 @@ function makeSnapshot(
     revision: 1,
     activeSectionOrientation: "portrait",
     activeTextColor,
+    activeHeadingLevel: extra.activeHeadingLevel ?? 0,
+    activeParagraphAlign: extra.activeParagraphAlign ?? "left",
+    activeListNumId: extra.activeListNumId ?? null,
+    selectionEmpty: extra.selectionEmpty ?? true,
     selectionSummary: "",
     items: new Proxy({} as Record<CommandId, CommandEvaluationItem>, {
       get: (_target, prop: string) => resolve(prop),
@@ -561,27 +572,35 @@ describe("subflow forbidden commands and collapsed add_comment guard", () => {
   });
 
   it("disables add_comment when selection is collapsed and enables it when expanded", () => {
-    let selection = { head: 1, anchor: 1, kind: "text" as const };
     const doc = createDocument([createParagraph([createText("Hello world")])]);
     const editor = {
       getFormatPainterMode: () => "inactive",
       getActiveZone: () => "body",
+      getCaretPageIndex: () => 0,
       getSubflowManager: () => ({ getActiveSession: () => null }),
       getEngine: () => ({
-        getState: () => ({ doc, selection }),
+        getState: () => ({ doc, selection: { head: 1, anchor: 1, kind: "text" as const } }),
         getLayout: () => ({ pages: [{}] }),
       }),
     } as unknown as MountedDocumentEditor;
     const ctx = makeActionContext(editor, { locale: "zh" });
-    const snapshot = makeSnapshot();
 
-    const collapsed = resolveToolbarButtonState(itemByKey("add_comment"), snapshot, ctx, "zh");
+    const collapsed = resolveToolbarButtonState(
+      itemByKey("add_comment"),
+      makeSnapshot({}, null, { selectionEmpty: true }),
+      ctx,
+      "zh",
+    );
     expect(collapsed.disabled).toBe(true);
     expect(collapsed.denialCode).toBe("ANNOTATION_RANGE_INVALID");
     expect(collapsed.title).toContain("请先选中一段文字");
 
-    selection = { head: 5, anchor: 1, kind: "text" as const };
-    const expanded = resolveToolbarButtonState(itemByKey("add_comment"), snapshot, ctx, "zh");
+    const expanded = resolveToolbarButtonState(
+      itemByKey("add_comment"),
+      makeSnapshot({}, null, { selectionEmpty: false }),
+      ctx,
+      "zh",
+    );
     expect(expanded.disabled).toBe(false);
     expect(expanded.denialCode).toBeUndefined();
   });

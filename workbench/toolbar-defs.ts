@@ -1,13 +1,10 @@
 import type { MountedDocumentEditor } from "../host/index.ts";
-import { resolvePos } from "../src/l0-model/index.ts";
-import type {
-  CommandEvaluationItem,
-  CommandId,
-  CommandParams,
-  CommandStateSnapshot,
-} from "../src/l3-commands/index.ts";
-import { queryCaretGeometry } from "../src/l8-layout/index.ts";
-import { projectTextColorViewModel } from "../src/l9-view/index.ts";
+import type { CommandId, CommandParams, CommandStateSnapshot } from "../src/l1-input/index.ts";
+import {
+  projectTextColorViewModel,
+  projectToolbarViewModel,
+  type ToolbarButtonViewModel,
+} from "../src/l9-view/index.ts";
 import type { IconName } from "./components/icons.tsx";
 import type { Locale } from "./i18n.ts";
 import { describeDenial, formatCopy, UI_COPY } from "./i18n.ts";
@@ -49,7 +46,7 @@ export interface ToolbarButtonDescriptor {
     | "read_only"
     | "add_comment"
     | "add_bookmark";
-  readonly activeCheck?: (ctx: ToolbarActionContext) => boolean;
+  readonly activeCheck?: (ctx: ToolbarActionContext, snapshot: CommandStateSnapshot) => boolean;
   /**
    * True for buttons with a real two-state (pressed / not pressed) meaning whose pressed state
    * comes from the command snapshot (e.g. Bold, Italic) rather than `activeCheck`.
@@ -70,22 +67,33 @@ export interface ToolbarGroupDescriptor {
   readonly items: readonly ToolbarButtonDescriptor[];
 }
 
-function getActiveParagraphAttrs(editor: MountedDocumentEditor): {
-  readonly outlineLevel?: number;
-  readonly align?: "left" | "center" | "right";
-  readonly listNumId?: number;
-} {
-  const activeSub = editor.getSubflowManager().getActiveSession();
-  const state = activeSub ? activeSub.state : editor.getEngine().getState();
-  const $pos = resolvePos(state.doc, state.selection.head);
-  return $pos.parent.kind === "paragraph" ? $pos.parent.attrs : {};
+const projectedToolbarCache = new WeakMap<
+  CommandStateSnapshot,
+  ReadonlyMap<CommandId, ToolbarButtonViewModel>
+>();
+
+/**
+ * Projects `CommandStateSnapshot` through pure L9 `projectToolbarViewModel` and indexes
+ * the resulting `ToolbarButtonViewModel` list by `CommandId` (cached per immutable snapshot).
+ */
+export function getProjectedToolbarButton(
+  snapshot: CommandStateSnapshot,
+  commandId: CommandId,
+): ToolbarButtonViewModel | undefined {
+  let byId = projectedToolbarCache.get(snapshot);
+  if (!byId) {
+    const map = new Map<CommandId, ToolbarButtonViewModel>();
+    for (const vm of projectToolbarViewModel(snapshot)) {
+      map.set(vm.id, vm);
+    }
+    projectedToolbarCache.set(snapshot, map);
+    byId = map;
+  }
+  return byId.get(commandId);
 }
 
 export function getCaretPageIndex(editor: MountedDocumentEditor): number {
-  const engine = editor.getEngine();
-  const sel = engine.getState().selection;
-  const geom = queryCaretGeometry(engine.getLayout(), sel.head, sel.affinity, editor.getMeasurer());
-  return geom.pageIndex;
+  return editor.getCaretPageIndex();
 }
 
 const SHORTCUT_UNDO = "Ctrl/⌘+Z";
@@ -150,10 +158,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "set_heading_level",
         params: { level: 0 },
         kind: "command",
-        activeCheck: (ctx) => {
-          const lvl = getActiveParagraphAttrs(ctx.editor).outlineLevel;
-          return lvl === undefined || lvl === 0;
-        },
+        activeCheck: (_ctx, snapshot) => snapshot.activeHeadingLevel === 0,
       },
       {
         testIdKey: "heading_1",
@@ -164,7 +169,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "set_heading_level",
         params: { level: 1 },
         kind: "command",
-        activeCheck: (ctx) => getActiveParagraphAttrs(ctx.editor).outlineLevel === 1,
+        activeCheck: (_ctx, snapshot) => snapshot.activeHeadingLevel === 1,
       },
       {
         testIdKey: "heading_2",
@@ -175,7 +180,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "set_heading_level",
         params: { level: 2 },
         kind: "command",
-        activeCheck: (ctx) => getActiveParagraphAttrs(ctx.editor).outlineLevel === 2,
+        activeCheck: (_ctx, snapshot) => snapshot.activeHeadingLevel === 2,
       },
       {
         testIdKey: "toggle_bold",
@@ -229,7 +234,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "set_paragraph_align",
         params: { align: "left" },
         kind: "command",
-        activeCheck: (ctx) => (getActiveParagraphAttrs(ctx.editor).align ?? "left") === "left",
+        activeCheck: (_ctx, snapshot) => snapshot.activeParagraphAlign === "left",
       },
       {
         testIdKey: "align_center",
@@ -241,7 +246,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "set_paragraph_align",
         params: { align: "center" },
         kind: "command",
-        activeCheck: (ctx) => getActiveParagraphAttrs(ctx.editor).align === "center",
+        activeCheck: (_ctx, snapshot) => snapshot.activeParagraphAlign === "center",
       },
       {
         testIdKey: "align_right",
@@ -253,7 +258,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "set_paragraph_align",
         params: { align: "right" },
         kind: "command",
-        activeCheck: (ctx) => getActiveParagraphAttrs(ctx.editor).align === "right",
+        activeCheck: (_ctx, snapshot) => snapshot.activeParagraphAlign === "right",
       },
       {
         testIdKey: "list_bullet",
@@ -266,7 +271,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "toggle_list",
         params: { listNumId: 1 },
         kind: "command",
-        activeCheck: (ctx) => getActiveParagraphAttrs(ctx.editor).listNumId === 1,
+        activeCheck: (_ctx, snapshot) => snapshot.activeListNumId === 1,
       },
       {
         testIdKey: "list_ordered",
@@ -278,7 +283,7 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "toggle_list",
         params: { listNumId: 2 },
         kind: "command",
-        activeCheck: (ctx) => getActiveParagraphAttrs(ctx.editor).listNumId === 2,
+        activeCheck: (_ctx, snapshot) => snapshot.activeListNumId === 2,
       },
     ],
   },
@@ -531,8 +536,8 @@ export function resolveToolbarButtonState(
   ctx: ToolbarActionContext,
   locale: Locale = "en",
 ): ResolvedToolbarButtonState {
-  const cmdEntry: CommandEvaluationItem | undefined = item.commandId
-    ? snapshot.items[item.commandId]
+  const cmdVm: ToolbarButtonViewModel | undefined = item.commandId
+    ? getProjectedToolbarButton(snapshot, item.commandId)
     : undefined;
 
   let label = labelFor(item, locale);
@@ -546,7 +551,7 @@ export function resolveToolbarButtonState(
   }
 
   const toolbarCopy = UI_COPY[locale].toolbar;
-  const active = item.activeCheck ? item.activeCheck(ctx) : Boolean(cmdEntry?.active);
+  const active = item.activeCheck ? item.activeCheck(ctx, snapshot) : Boolean(cmdVm?.pressed);
   const tip = pick(locale, item.tipZh ?? item.labelZh ?? item.label, item.tipEn ?? item.label);
   const shortcutSuffix = item.shortcut
     ? formatCopy(toolbarCopy.shortcutSuffix, { shortcut: item.shortcut })
@@ -567,8 +572,10 @@ export function resolveToolbarButtonState(
     };
   }
 
+  const isReadOnly =
+    getProjectedToolbarButton(snapshot, "insert_text")?.denialCode === "READ_ONLY_DOCUMENT";
   if (
-    ctx.editor.getEngine().getState().doc.attrs.readOnly &&
+    isReadOnly &&
     (item.kind === "undo" || item.kind === "redo" || item.kind === "format_painter")
   ) {
     return {
@@ -614,30 +621,26 @@ export function resolveToolbarButtonState(
     }
   }
 
-  if (item.kind === "add_comment") {
-    const state = activeSubflow ? activeSubflow.state : ctx.editor.getEngine().getState();
-    if (state.selection.anchor === state.selection.head) {
-      const reason = describeDenial(locale, "ANNOTATION_RANGE_INVALID");
+  if (item.kind === "add_comment" && snapshot.selectionEmpty) {
+    const reason = describeDenial(locale, "ANNOTATION_RANGE_INVALID");
+    return {
+      active: false,
+      disabled: true,
+      title: formatCopy(toolbarCopy.titleUnavailable, { label, reason }),
+      label,
+      denialCode: "ANNOTATION_RANGE_INVALID",
+    };
+  }
+
+  if (cmdVm) {
+    if (cmdVm.disabled) {
+      const reason = describeDenial(locale, cmdVm.denialCode ?? undefined);
       return {
-        active: false,
+        active,
         disabled: true,
         title: formatCopy(toolbarCopy.titleUnavailable, { label, reason }),
         label,
-        denialCode: "ANNOTATION_RANGE_INVALID",
-      };
-    }
-  }
-
-  if (cmdEntry) {
-    const disabled = !cmdEntry.enabled;
-    if (disabled) {
-      const reason = describeDenial(locale, cmdEntry.denialCode ?? undefined);
-      return {
-        active,
-        disabled,
-        title: formatCopy(toolbarCopy.titleUnavailable, { label, reason }),
-        label,
-        ...(cmdEntry.denialCode ? { denialCode: cmdEntry.denialCode } : {}),
+        ...(cmdVm.denialCode ? { denialCode: cmdVm.denialCode } : {}),
       };
     }
     return { active, disabled: false, title: enabledTitle, label };

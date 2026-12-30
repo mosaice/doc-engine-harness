@@ -46,6 +46,25 @@ module.exports = {
       to: { dependencyTypes: ["npm", "npm-dev", "npm-optional", "npm-peer"] }
     },
     {
+      name: "workbench-boundary-isolation",
+      severity: "error",
+      comment: "workbench/ UI (except sample corpus builder workbench/templates.ts) must consume host/, src/l1-input/, src/l3-commands/contracts.ts, src/l9-view/, or src/adapters/ — never directly importing L0, L2, L3-impl, L4, L5, L6, L7, L8, or tests/.",
+      from: {
+        path: "^workbench/",
+        pathNot: "^workbench/templates\\.ts$"
+      },
+      to: {
+        path: "^(src/(l0-model/|l2-selection/|l3-commands/commands\\.ts$|l3-commands/index\\.ts$|l4-arbitration/|l5-step/|l6-history/|l7-collab/|l8-layout/)|tests/)"
+      }
+    },
+    {
+      name: "workbench-no-node-builtins",
+      severity: "error",
+      comment: "Browser workbench/ UI must not import Node built-in modules.",
+      from: { path: "^workbench/" },
+      to: { dependencyTypes: ["core"] }
+    },
+    {
       name: "no-kernel-to-adapters",
       severity: "error",
       comment: "Strict inward dependency: kernel layers (L0..L9) must never import src/adapters/.",
