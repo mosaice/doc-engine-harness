@@ -7,6 +7,7 @@ import { runArchAstGuard } from "../../scripts/arch-ast-guard.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const DEPCRUISE_BIN = path.join(REPO_ROOT, "node_modules/.bin/depcruise");
+const DEPCRUISE_TEST_TIMEOUT_MS = 20_000;
 
 function copyProjectSnapshotToTemp(): string {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-mut-"));
@@ -59,7 +60,9 @@ function runDepcruise(tmpDir: string): { status: number; output: string } {
 }
 
 describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
-  it("baseline snapshot passes both depcruise DAG and AST guard with 0 violations", () => {
+  it("baseline snapshot passes both depcruise DAG and AST guard with 0 violations", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       const astViolations = runArchAstGuard(tmpDir);
       expect(astViolations).toEqual([]);
@@ -69,7 +72,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("1. catches l6-history-no-business-rules when l6-history imports l4-arbitration", () => {
+  it("1. catches l6-history-no-business-rules when l6-history imports l4-arbitration", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -82,7 +87,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("2. catches l7-collab-no-business-rules when l7-collab imports l3-commands", () => {
+  it("2. catches l7-collab-no-business-rules when l7-collab imports l3-commands", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -95,7 +102,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("3. catches l9-view-no-model-or-rule-usurpation when l9-view imports l0-model", () => {
+  it("3. catches l9-view-no-model-or-rule-usurpation when l9-view imports l0-model", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -108,7 +117,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("4. catches l5-step-hourglass-waist when l5-step imports l2-selection", () => {
+  it("4. catches l5-step-hourglass-waist when l5-step imports l2-selection", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -170,7 +181,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("10. catches no-kernel-to-adapters when l8-layout imports src/adapters", () => {
+  it("10. catches no-kernel-to-adapters when l8-layout imports src/adapters", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -183,7 +196,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("11. catches no-src-to-outer-harness when src/ imports host/", () => {
+  it("11. catches no-src-to-outer-harness when src/ imports host/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -196,7 +211,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("12. catches host-sdk-isolation when host/ imports workbench/", () => {
+  it("12. catches host-sdk-isolation when host/ imports workbench/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -225,7 +242,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("15. catches no-runtime-npm-deps-in-kernel when src/l0-model imports parse5", () => {
+  it("15. catches no-runtime-npm-deps-in-kernel when src/l0-model imports parse5", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -238,7 +257,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("16. allows src/adapters/codecs to import unified and parse5 while blocking unapproved npm deps", () => {
+  it("16. allows src/adapters/codecs to import unified and parse5 while blocking unapproved npm deps", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -298,7 +319,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("19. catches host-boundary-isolation when host/ directly imports L4/L5/L6-history/L7/L3", () => {
+  it("19. catches host-boundary-isolation when host/ directly imports L4/L5/L6-history/L7/L3", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -322,7 +345,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("20. catches host-no-node-builtins and host-no-npm-deps inside host/", () => {
+  it("20. catches host-no-node-builtins and host-no-npm-deps inside host/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -346,7 +371,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("21. catches workbench-boundary-isolation when non-template workbench files import L0/L5/L8/L4", () => {
+  it("21a. catches workbench-boundary-isolation when workbench/toolbar-defs.ts imports L0", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -357,7 +384,11 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       expect(dep.status).not.toBe(0);
       expect(dep.output).toContain("workbench-boundary-isolation");
     });
+  });
 
+  it("21b. catches workbench-boundary-isolation when workbench/live-sync.ts imports L5", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -368,7 +399,11 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       expect(dep.status).not.toBe(0);
       expect(dep.output).toContain("workbench-boundary-isolation");
     });
+  });
 
+  it("21c. catches workbench-boundary-isolation when workbench/live-sync.ts imports L8", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -379,7 +414,11 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       expect(dep.status).not.toBe(0);
       expect(dep.output).toContain("workbench-boundary-isolation");
     });
+  });
 
+  it("21d. catches workbench-boundary-isolation when workbench/App.tsx imports L4", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
@@ -392,7 +431,9 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("22. catches workbench-no-node-builtins inside workbench/", () => {
+  it("22. catches workbench-no-node-builtins inside workbench/", {
+    timeout: DEPCRUISE_TEST_TIMEOUT_MS,
+  }, () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
         tmpDir,
