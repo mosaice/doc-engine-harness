@@ -33,10 +33,12 @@ jobs:
           else
             pnpm exec playwright install-deps chromium
           fi
-      - name: Run L0 + L1 Harness Gate (with capability-test enforcement)
-        run: node scripts/gate.ts --force full --changed-from origin/main
+      - name: Run L0 + L1 Harness Gate + Full Playwright E2E (with capability-test enforcement)
+        run: node scripts/gate.ts --force full --full-e2e --changed-from origin/main
       - name: Run Architectural Guardrail Mutation Self-Tests
         run: pnpm run test:arch
+      - name: Build Production Bundle (Vite)
+        run: pnpm exec vite build
 
   dv-clone-scan:
     runs-on: ubuntu-latest
@@ -70,10 +72,12 @@ jobs:
           set -euo pipefail
           npm install -g @sourcegraph/scip-typescript
           scip-typescript --version
-      - name: Run dv semantic clone scan
+      - name: Run dv semantic clone scan with deterministic baseline ratchet
         run: |
           set -euo pipefail
-          trap 'rm -f index.scip' EXIT
+          trap 'rm -f index.scip dv-report.json' EXIT
           scip-typescript index --output index.scip
           dv scan --index index.scip
           dv report
+          dv report --format json > dv-report.json
+          node scripts/check-dv-ratchet.ts --report dv-report.json --baseline scripts/dv-baseline.json

@@ -827,11 +827,7 @@ function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
         ]
       : [
           ["Headings & Text", "H1 / H2 / body metrics & alignment", "Type & change alignment"],
-          [
-            "Inline Marks",
-            "Bold, italic, underline, text color (parameterized mark)",
-            "Ctrl/⌘+B/I/U, Color",
-          ],
+          ["Inline Marks", "Bold, italic, underline, text color", "Ctrl/⌘+B/I/U, Color"],
           ["Structured Table", "Repeating header & rowSpan merge", "Insert/delete rows"],
           ["Float & Fields", "Wrap box & auto page fields", "Drag float & 2-step delete"],
         ]
@@ -908,7 +904,7 @@ function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
         createText(
           zh
             ? "右侧的浮动图框可直接选中并拖动；正文会根据排斥矩形自动缩短每行宽度并绕开图框区域。这里保留足够的多行说明文字，确保图框底部完整落在本段排斥范围内，不会与下方的「结构化表格」标题或表头发生重叠。按 Ctrl/⌘+Z 可一步撤销拖动。"
-            : "Select and drag the floating box on the right; body lines shrink around its exclusion band and reflow deterministically. These extra wrap lines keep the float completely inside this paragraph so it clears cleanly above the Structured Table heading and header cells below. Press Ctrl/⌘+Z to undo any drag.",
+            : "Select and drag the floating box on the right; body lines shrink around its exclusion band and reflow cleanly above the table below. Press Ctrl/⌘+Z to undo any drag.",
         ),
       ],
       {

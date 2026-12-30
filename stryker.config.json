@@ -5,14 +5,24 @@
     "@stryker-mutator/typescript-checker"
   ],
   "testRunner": "vitest",
+  "vitest": {
+    "configFile": "vitest.stryker.config.ts",
+    "related": true
+  },
   "checkers": ["typescript"],
   "tsconfigFile": "tsconfig.json",
   "mutate": [
-    "src/l5-step/step-map.ts",
+    "src/l0-model/marks.ts",
+    "src/l1-input/format-painter.ts",
+    "src/l2-selection/focus-owner.ts",
     "src/l4-arbitration/admission.ts",
     "src/l4-arbitration/seal.ts",
     "src/l4-arbitration/marker-settlement.ts",
-    "src/l1-input/format-painter.ts"
+    "src/l5-step/step-map.ts",
+    "src/l5-step/steps.ts",
+    "src/l6-history/index.ts",
+    "src/l7-collab/ot-collab.ts",
+    "src/l7-collab/rollback-mapping.ts"
   ],
   "reporters": ["clear-text"],
   "thresholds": {
@@ -20,5 +30,5 @@
     "low": 80,
     "break": 80
   },
-  "concurrency": 4
+  "concurrency": 6
 }
