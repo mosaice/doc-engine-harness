@@ -17,6 +17,11 @@ function markLabel(locale: Locale, mark: string): string {
   if (mark === "bold") return copy.markBold;
   if (mark === "italic") return copy.markItalic;
   if (mark === "underline") return copy.markUnderline;
+  if (mark === "text_color") return copy.markTextColor;
+  if (mark.startsWith("text_color{")) {
+    const colorMatch = /"color":"([^"]+)"/.exec(mark);
+    return colorMatch ? `${copy.markTextColor} (${colorMatch[1]})` : copy.markTextColor;
+  }
   return mark;
 }
 
@@ -51,7 +56,7 @@ export function friendlyStepDescription(locale: Locale, raw: string): string {
     const pos = Number(attr[1]);
     return pos < 0 ? copy.attrSummaryRoot : formatCopy(copy.attrSummary, { pos });
   }
-  const mark = /^Mark\((add|remove) (\w+) (\d+)\.\.(\d+)\)$/.exec(raw);
+  const mark = /^Mark\((add|remove) (\S+) (\d+)\.\.(\d+)\)$/.exec(raw);
   if (mark) {
     return formatCopy(copy.markSummary, {
       op: mark[1] === "add" ? copy.opAdd : copy.opRemove,

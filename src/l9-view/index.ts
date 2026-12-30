@@ -226,6 +226,34 @@ export interface ToolbarButtonViewModel {
   readonly tooltipZh: string;
 }
 
+export interface TextColorControlViewModel {
+  readonly commandId: "set_mark";
+  readonly activeColor: string | null;
+  readonly disabled: boolean;
+  readonly denialCode: DenialCode | null;
+  readonly tooltipZh: string;
+}
+
+/**
+ * Pure L9 Read-Only Text Color Control Projection (`projectTextColorViewModel`).
+ * Consumes ONLY `CommandStateSnapshot` (never inspects `DocumentNode` or `Selection`).
+ */
+export function projectTextColorViewModel(
+  snapshot: CommandStateSnapshot,
+): TextColorControlViewModel {
+  const item = snapshot.items.set_mark;
+  const tooltipZh = item.denialCode
+    ? commandsSpecJson.denialCodes[item.denialCode].messageZh
+    : item.label;
+  return {
+    commandId: "set_mark",
+    activeColor: snapshot.activeTextColor,
+    disabled: !item.enabled,
+    denialCode: item.denialCode,
+    tooltipZh,
+  };
+}
+
 /**
  * Pure L9 Toolbar View-Model Projection (`projectToolbarViewModel`, Domain 01 & 09).
  * Notice: ZERO imports from `l0-model` or `l4-arbitration`, ZERO `if/else` on editing model kinds!

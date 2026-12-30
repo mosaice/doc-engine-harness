@@ -33,6 +33,20 @@ export interface CompositedDiffStats {
   readonly changedRatio: number;
 }
 
+export interface CompositedRgbColorStats {
+  readonly widthPx: number;
+  readonly heightPx: number;
+  readonly sampledPixels: number;
+  /** Default neutral dark text ink pixels (lum < 140 and low RGB chroma spread <= 45). */
+  readonly neutralDarkPixels: number;
+  /** Red-dominant ink pixels (e.g. #dc2626: R > 120, R - G > 55, R - B > 55). */
+  readonly redDominantPixels: number;
+  /** Blue-dominant ink pixels (e.g. #2563eb: B > 120, B - R > 55, B - G > 35). */
+  readonly blueDominantPixels: number;
+  /** Green-dominant ink pixels (e.g. #16a34a: G > 100, G - R > 45, G - B > 30). */
+  readonly greenDominantPixels: number;
+}
+
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
 function paethPredictor(a: number, b: number, c: number): number {
@@ -206,5 +220,40 @@ export function countChangedPixels(
     comparedPixels,
     changedPixels,
     changedRatio: comparedPixels > 0 ? round4(changedPixels / comparedPixels) : 0,
+  };
+}
+
+/** Measures neutral dark ink vs. red/blue/green dominant RGB pixels on a composited screenshot PNG. */
+export function measureCompositedRgbChannels(png: Buffer): CompositedRgbColorStats {
+  const img = decodePng(png);
+  let sampledPixels = 0;
+  let neutralDarkPixels = 0;
+  let redDominantPixels = 0;
+  let blueDominantPixels = 0;
+  let greenDominantPixels = 0;
+
+  for (let i = 0; i < img.data.length; i += 4) {
+    const r = img.data[i] ?? 0;
+    const g = img.data[i + 1] ?? 0;
+    const b = img.data[i + 2] ?? 0;
+    const a = img.data[i + 3] ?? 0;
+    if (a < 128) continue;
+    sampledPixels += 1;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    if (lum < 140 && spread <= 45) neutralDarkPixels += 1;
+    if (r > 120 && r - g > 55 && r - b > 55) redDominantPixels += 1;
+    if (b > 120 && b - r > 55 && b - g > 35) blueDominantPixels += 1;
+    if (g > 100 && g - r > 45 && g - b > 30) greenDominantPixels += 1;
+  }
+
+  return {
+    widthPx: img.width,
+    heightPx: img.height,
+    sampledPixels,
+    neutralDarkPixels,
+    redDominantPixels,
+    blueDominantPixels,
+    greenDominantPixels,
   };
 }

@@ -102,3 +102,22 @@ On failure, stdout prints:
 ```
 
 AI agents inspect `report.json` and `failure-tab-0.png` directly to pinpoint the exact layer and invariant violation in a single turn.
+
+---
+
+## 5. End-to-End Capability Extension Checklist (Reference: `text_color`)
+
+Adding a user-facing formatting or structural capability without violating single-ownership boundaries follows one fixed path across the 9 layers. The built-in **Text Color (`text_color`)** picker serves as the worked reference implementation:
+
+| Layer / Area | Single Authoritative Location | What to Wire |
+|---|---|---|
+| Spec & Denials | [`spec/commands-and-denials.json`](../spec/commands-and-denials.json) | Register command metadata (`set_mark`) and canonical denial codes (`INVALID_MARK_PAYLOAD`, `SECTION_BREAK_INSIDE_TABLE_FORBIDDEN`). Never duplicate rule tables in code. |
+| L0 Model | [`src/l0-model/marks.ts`](../src/l0-model/marks.ts) | Declare the mark type in `PARAMETERIZED_MARK_TYPES` / `MARK_ORDER`; reuse `isValidMark`, `normalizeMark`, `addMark`, and `removeMark` as the single schema contract. |
+| L2 Selection | [`src/l2-selection/selection.ts`](../src/l2-selection/selection.ts) | Keep pending collapsed-caret marks on `TextSelectionShape.storedMarks` (with `storedMarksExplicit` so clearing a mark at a caret overrides adjacent text marks without inserting empty leaves). |
+| L3 Commands & L4 Arbitration | [`src/l3-commands/contracts.ts`](../src/l3-commands/contracts.ts), [`src/l3-commands/commands.ts`](../src/l3-commands/commands.ts), [`src/l4-arbitration/admission.ts`](../src/l4-arbitration/admission.ts) | Validate runtime mark payloads via `isValidMark`, enforce admission identically in `evaluateCommandStates` and `executeCommand`, and expose read-only UI state (`activeTextColor`) on `CommandStateSnapshot`. Format Painter mark diffing stays in `planFormatPainterMarkOperations`. |
+| L5 Step & L6 History / L7 OT | [`src/l5-step/steps.ts`](../src/l5-step/steps.ts), [`src/l6-history/time-travel.ts`](../src/l6-history/time-travel.ts) | Compile edits down to closed `MarkStep` / `AttrStep` / `ReplaceStep` / `AnnotationStep` so Undo/Redo, OT rebase, and Time-Travel scrubbing work automatically with zero feature-specific branches. |
+| L8 Layout & Host Paint | [`src/l8-layout/primitives.ts`](../src/l8-layout/primitives.ts), [`host/page-painter.ts`](../host/page-painter.ts) | Resolve styling purely in `resolveFragmentFontSpec` (`color`, `backgroundColor`, `fontSizePx`, `fontFamily`); keep `host/page-painter.ts` a thin consumer of `ResolvedFontStyle` (no mark-name branching in `host/`). |
+| L9 View Projection | [`src/l9-view/index.ts`](../src/l9-view/index.ts) | Project read-only toolbar state (`projectTextColorViewModel(snapshot)`) strictly from `CommandStateSnapshot`—never import `l0-model` or branch on document structure in L9. |
+| Codecs | [`src/adapters/codecs/canonical-json-codec.ts`](../src/adapters/codecs/canonical-json-codec.ts), [`src/adapters/codecs/markdown-codec.ts`](../src/adapters/codecs/markdown-codec.ts), [`src/adapters/codecs/html-clipboard-codec.ts`](../src/adapters/codecs/html-clipboard-codec.ts) | Preserve structured marks across `.docjson`, Markdown, and HTML clipboard while sharing allowlist sanitizers (`isSafeCssColor`, `isSafeHref`) in [`src/adapters/codecs/types.ts`](../src/adapters/codecs/types.ts). |
+| Workbench UI & Test IDs | [`host/test-ids.ts`](../host/test-ids.ts), [`workbench/toolbar-defs.ts`](../workbench/toolbar-defs.ts), [`workbench/components/FormattingToolbar.tsx`](../workbench/components/FormattingToolbar.tsx), [`workbench/i18n.ts`](../workbench/i18n.ts), [`workbench/step-copy.ts`](../workbench/step-copy.ts) | Place the control inside an existing toolbar group with a floating popover so top chrome height does not grow; bind `preventBlur` so selection stays intact; localize labels, tooltips, denial copy, and Architecture Lab step descriptions in both `zh` and `en`. |
+| Verification | [`tests/unit/text-color-and-audit-hardening.test.ts`](../tests/unit/text-color-and-audit-hardening.test.ts), [`e2e/deep-text-color-extension.spec.ts`](../e2e/deep-text-color-extension.spec.ts) | Cover runtime payload rejection, Undo/Redo, collapsed-caret clear, Format Painter, subflows, and codecs in unit tests, then verify real composited canvas RGB channels (plus hidden-canvas negative control and toolbar geometry) in Chromium Playwright with zero `waitForTimeout`. |

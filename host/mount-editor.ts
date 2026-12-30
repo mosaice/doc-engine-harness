@@ -501,12 +501,9 @@ export function mountEditor(
       engine.getState().doc.attrs.readOnly || getActiveDoc().attrs.readOnly,
     );
     const prev = formatPainter.getMode();
-    const next = formatPainter.trigger(
-      event,
-      isReadOnly,
-      getActiveDoc(),
-      getZoneSelection(getActiveZone()).head,
-    );
+    const sel = getZoneSelection(getActiveZone());
+    const samplePos = sel.anchor !== sel.head ? Math.min(sel.anchor, sel.head) : sel.head;
+    const next = formatPainter.trigger(event, isReadOnly, getActiveDoc(), samplePos);
     if (!isReadOnly || next !== prev) {
       renderVisiblePoolOnly();
       notifyAll();

@@ -6,6 +6,7 @@ Keep this file under 80 lines (Progressive Disclosure). Read deeper specs on dem
 - 9-domain rule ownership: `docs/02-capability-ownership-matrix.md`
 - 12 ADRs & rejected traps: `docs/03-adr-catalog.md`
 - Open-source adversarial review: `docs/04-adversarial-open-source-review.md`
+- Extension SDK & end-to-end checklist: `docs/05-extension-and-harness-guide.md`
 
 ## Commands
 

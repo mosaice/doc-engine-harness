@@ -38,6 +38,7 @@ import {
   type CanonicalDocBundle,
   type DocumentCodec,
   escapeTextAngleBrackets,
+  isSafeCssColor,
   isSafeHref,
   mergeAdjacentTextInlines,
   type ParsedTableRowInput,
@@ -79,12 +80,33 @@ function pushTextWithDynamicTokens(text: string, marks: MarkSet, out: InlineNode
   flushBuf();
 }
 
+const SAFE_COLOR_SPAN_OPEN_RE = /^<span\s+style=(?:"([^"]*)"|'([^']*)')\s*>$/i;
+
+function parseSafeColorSpanTag(rawTag: string): string | null {
+  const match = SAFE_COLOR_SPAN_OPEN_RE.exec(rawTag.trim());
+  if (!match) return null;
+  const styleText = (match[1] ?? match[2] ?? "").trim();
+  const decls = styleText
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (decls.length !== 1) return null;
+  const decl = decls[0]!;
+  const colon = decl.indexOf(":");
+  if (colon === -1) return null;
+  const prop = decl.slice(0, colon).trim().toLowerCase();
+  const val = decl.slice(colon + 1).trim();
+  if (prop !== "color" || !isSafeCssColor(val)) return null;
+  return val;
+}
+
 function collectInlinesFromPhrasing(
   nodes: readonly PhrasingContent[],
   activeMarks: MarkSet,
   out: InlineNode[],
 ): void {
   let currentMarks = activeMarks;
+  const colorStack: Array<Mark | undefined> = [];
   for (const node of nodes) {
     switch (node.type) {
       case "text":
@@ -123,13 +145,30 @@ function collectInlinesFromPhrasing(
         out.push(createAtom("hard_break"));
         break;
       case "html": {
-        const tag = node.value.trim().toLowerCase();
+        const rawTrimmed = node.value.trim();
+        const tag = rawTrimmed.toLowerCase();
         if (tag === "<u>") {
           currentMarks = addMark(currentMarks, "underline");
         } else if (tag === "</u>") {
           currentMarks = removeMark(currentMarks, "underline");
+        } else if (tag === "</span>") {
+          if (colorStack.length > 0) {
+            const prevColor = colorStack.pop();
+            currentMarks = prevColor
+              ? addMark(currentMarks, prevColor)
+              : removeMark(currentMarks, "text_color");
+          }
         } else if (tag === "<br>" || tag === "<br/>" || tag === "<br />") {
           out.push(createAtom("hard_break"));
+        } else {
+          const safeColor = parseSafeColorSpanTag(rawTrimmed);
+          if (safeColor !== null) {
+            colorStack.push(findMarkByType(currentMarks, "text_color"));
+            currentMarks = addMark(currentMarks, {
+              type: "text_color",
+              attrs: { color: safeColor },
+            });
+          }
         }
         break;
       }
@@ -251,6 +290,15 @@ function inlineNodeToPhrasing(node: InlineNode): PhrasingContent[] {
   }
   if (hasMarkType(node.marks, "bold")) {
     content = [{ type: "strong", children: content }];
+  }
+  const colorMark: Mark | undefined = findMarkByType(node.marks, "text_color");
+  const colorVal = colorMark ? getMarkAttrs(colorMark)?.color : undefined;
+  if (typeof colorVal === "string" && isSafeCssColor(colorVal)) {
+    content = [
+      { type: "html", value: `<span style="color:${colorVal}">` },
+      ...content,
+      { type: "html", value: "</span>" },
+    ];
   }
   const linkMark: Mark | undefined = findMarkByType(node.marks, "link");
   const linkAttrs = linkMark ? getMarkAttrs(linkMark) : undefined;

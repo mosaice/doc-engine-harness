@@ -38,6 +38,8 @@ export interface TextSelectionShape {
   readonly affinity: CaretAffinity;
   /** Law G1: pending marks live here instead of creating 0-width empty text leaves in the tree. */
   readonly storedMarks: MarkSet;
+  /** True when `storedMarks` was explicitly set by a formatting command (so `[]` overrides adjacent marks). */
+  readonly storedMarksExplicit?: boolean;
 }
 
 export interface NodeSelectionShape {
@@ -422,6 +424,7 @@ export function commitSelectionWrite(
     }
   }
 
+  const storedMarksExplicit = from === to && candidate.storedMarks !== undefined;
   const storedMarks = from === to ? canonicalizeMarks(candidate.storedMarks) : [];
   const shape: TextSelectionShape = {
     kind: "text",
@@ -432,6 +435,7 @@ export function commitSelectionWrite(
     empty: from === to,
     affinity: candidate.affinity ?? "forward",
     storedMarks,
+    ...(storedMarksExplicit ? { storedMarksExplicit: true } : {}),
   };
   return shape as CanonicalSelection;
 }
@@ -448,7 +452,8 @@ export function selectionComparisonKey(sel: CanonicalSelection): string {
   if (sel.kind === "node") {
     return `node:${sel.nodeKind}:${sel.from}..${sel.to}`;
   }
-  return `text:${sel.anchor}->${sel.head}:${sel.affinity}:[${marksKey}]`;
+  const explicitKey = sel.storedMarksExplicit ? "!" : "";
+  return `text:${sel.anchor}->${sel.head}:${sel.affinity}:${explicitKey}[${marksKey}]`;
 }
 
 /** Maps a canonical selection forward across an L5 `Mapping` and re-seals through the sole gate. */
@@ -474,7 +479,9 @@ export function mapSelectionThroughMapping(
               anchor: sel.anchor,
               head: sel.head,
               affinity: sel.affinity,
-              storedMarks: sel.storedMarks,
+              ...(sel.storedMarks.length > 0 || sel.storedMarksExplicit
+                ? { storedMarks: sel.storedMarks }
+                : {}),
             },
       "transaction_map",
     );
@@ -523,7 +530,10 @@ export function mapSelectionThroughMapping(
       anchor: mappedAnchor,
       head: mappedHead,
       affinity: sel.affinity,
-      storedMarks: mappedAnchor === mappedHead ? sel.storedMarks : [],
+      ...(mappedAnchor === mappedHead &&
+      (sel.storedMarks.length > 0 || (sel.kind === "text" && sel.storedMarksExplicit))
+        ? { storedMarks: sel.storedMarks }
+        : {}),
     },
     "transaction_map",
   );

@@ -1,10 +1,19 @@
-import { TEST_IDS, toolbarBtnTestId, toolbarGroupTestId } from "../../host/index.ts";
-import type { CommandStateSnapshot } from "../../src/l3-commands/index.ts";
-import { type Locale, UI_COPY } from "../i18n.ts";
+import { useEffect, useRef, useState } from "react";
 import {
+  TEST_IDS,
+  textColorSwatchTestId,
+  toolbarBtnTestId,
+  toolbarGroupTestId,
+} from "../../host/index.ts";
+import type { CommandStateSnapshot } from "../../src/l3-commands/index.ts";
+import { formatCopy, type Locale, UI_COPY } from "../i18n.ts";
+import {
+  applyTextColorAction,
   executeToolbarAction,
   isToolbarToggleButton,
+  resolveTextColorControlState,
   resolveToolbarButtonState,
+  TEXT_COLOR_SWATCHES,
   TOOLBAR_GROUPS,
   type ToolbarActionContext,
 } from "../toolbar-defs.ts";
@@ -23,6 +32,39 @@ export interface FormattingToolbarProps {
 export function FormattingToolbar(props: FormattingToolbarProps) {
   const copy = UI_COPY[props.locale];
   const { locale } = props;
+  const [colorMenuOpen, setColorMenuOpen] = useState(false);
+  const colorPickerRef = useRef<HTMLSpanElement | null>(null);
+  const textColorState = resolveTextColorControlState(
+    props.commandSnapshot,
+    props.actionContext,
+    locale,
+  );
+
+  useEffect(() => {
+    if (textColorState.disabled && colorMenuOpen) {
+      setColorMenuOpen(false);
+    }
+  }, [textColorState.disabled, colorMenuOpen]);
+
+  useEffect(() => {
+    if (!colorMenuOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      if (colorPickerRef.current && !colorPickerRef.current.contains(ev.target as Node)) {
+        setColorMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setColorMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [colorMenuOpen]);
 
   return (
     <section
@@ -96,6 +138,107 @@ export function FormattingToolbar(props: FormattingToolbarProps) {
                     </span>
                   );
                 })}
+                {group.id === "style" && (
+                  <span ref={colorPickerRef} className="relative inline-flex items-center">
+                    <button
+                      type="button"
+                      data-testid={TEST_IDS.textColorTrigger}
+                      aria-haspopup="menu"
+                      aria-expanded={colorMenuOpen}
+                      aria-disabled={textColorState.disabled}
+                      data-denial-code={textColorState.denialCode}
+                      data-active-color={textColorState.activeColor ?? ""}
+                      {...tipAttrs(textColorState.title)}
+                      onMouseDown={preventBlur}
+                      onClick={() => {
+                        if (textColorState.disabled) return;
+                        setColorMenuOpen((prev) => !prev);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                        textColorState.disabled
+                          ? "cursor-not-allowed border-transparent text-slate-400 opacity-60"
+                          : textColorState.activeColor !== null || colorMenuOpen
+                            ? "cursor-pointer border-blue-300 bg-blue-100 text-blue-800 shadow-2xs"
+                            : "cursor-pointer border-transparent text-slate-700 hover:border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex flex-col items-center leading-none"
+                      >
+                        <span className="text-[11px] font-bold">A</span>
+                        <span
+                          className="mt-px h-[2.5px] w-3 rounded-xs"
+                          style={{ backgroundColor: textColorState.activeColor ?? "#0f172a" }}
+                        />
+                      </span>
+                      <span>{textColorState.label}</span>
+                    </button>
+                    {colorMenuOpen && !textColorState.disabled && (
+                      <div
+                        role="menu"
+                        data-testid={TEST_IDS.textColorPopover}
+                        aria-label={copy.toolbar.textColorPopoverAria}
+                        className="absolute top-full left-0 z-40 mt-1 flex flex-col gap-1.5 rounded-lg border border-slate-200 bg-white p-2 shadow-lg"
+                      >
+                        <div className="flex items-center gap-1">
+                          {TEXT_COLOR_SWATCHES.map((swatch) => {
+                            const swatchName = locale === "zh" ? swatch.labelZh : swatch.labelEn;
+                            const isSelected =
+                              textColorState.activeColor?.toLowerCase() ===
+                              swatch.hex.toLowerCase();
+                            const swatchTip = formatCopy(copy.toolbar.textColorSwatchTip, {
+                              name: swatchName,
+                              hex: swatch.hex,
+                            });
+                            return (
+                              <button
+                                key={swatch.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isSelected}
+                                data-testid={textColorSwatchTestId(swatch.id)}
+                                data-color-hex={swatch.hex}
+                                {...tipAttrs(swatchTip)}
+                                onMouseDown={preventBlur}
+                                onClick={() => {
+                                  applyTextColorAction(swatch.hex, props.actionContext);
+                                  setColorMenuOpen(false);
+                                  props.onAfterAction();
+                                }}
+                                className={`h-5 w-5 cursor-pointer rounded-sm border transition-transform hover:scale-110 ${
+                                  isSelected
+                                    ? "border-slate-900 ring-2 ring-blue-400"
+                                    : "border-slate-300"
+                                }`}
+                                style={{ backgroundColor: swatch.hex }}
+                              />
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid={TEST_IDS.textColorClear}
+                          {...tipAttrs(copy.toolbar.textColorClearTip)}
+                          onMouseDown={preventBlur}
+                          onClick={() => {
+                            applyTextColorAction(null, props.actionContext);
+                            setColorMenuOpen(false);
+                            props.onAfterAction();
+                          }}
+                          className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-slate-700 hover:bg-slate-100"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-2.5 w-2.5 rounded-xs bg-slate-900"
+                          />
+                          <span>{copy.toolbar.textColorClearLabel}</span>
+                        </button>
+                      </div>
+                    )}
+                  </span>
+                )}
               </div>
             </fieldset>
             {groupIdx < TOOLBAR_GROUPS.length - 1 && (
