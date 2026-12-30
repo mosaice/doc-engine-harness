@@ -41,7 +41,7 @@ function runDepcruise(tmpDir: string): { status: number; output: string } {
   try {
     const stdout = execFileSync(
       DEPCRUISE_BIN,
-      ["src", "host", "--config", ".dependency-cruiser.cjs", "--output-type", "err"],
+      ["src", "host", "workbench", "--config", ".dependency-cruiser.cjs", "--output-type", "err"],
       {
         cwd: tmpDir,
         encoding: "utf8",
@@ -343,6 +343,105 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       const dep = runDepcruise(tmpDir);
       expect(dep.status).not.toBe(0);
       expect(dep.output).toContain("host-no-npm-deps");
+    });
+  });
+
+  it("21. catches workbench-boundary-isolation when non-template workbench files import L0/L5/L8/L4", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/toolbar-defs.ts",
+        'import { resolvePos } from "../src/l0-model/index.ts";\nexport const _mutWbL0 = resolvePos;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/live-sync.ts",
+        'import { Slice } from "../src/l5-step/index.ts";\nexport const _mutWbL5 = Slice;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/live-sync.ts",
+        'import { queryCaretGeometry } from "../src/l8-layout/index.ts";\nexport const _mutWbL8 = queryCaretGeometry;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/App.tsx",
+        'import { sealTransaction } from "../src/l4-arbitration/index.ts";\nexport const _mutWbL4 = sealTransaction;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-boundary-isolation");
+    });
+  });
+
+  it("22. catches workbench-no-node-builtins inside workbench/", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/live-sync.ts",
+        'import fs from "node:fs";\nexport const _mutWbFs = fs;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("workbench-no-node-builtins");
+    });
+  });
+
+  it("23. catches G-WORKBENCH-NO-SHADOW-KERNEL, G-NO-SUPPRESSION, and G-NO-DOUBLE-CAST in workbench/ while exempting workbench/templates.ts only from shadow-kernel AST checks", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/toolbar-defs.ts",
+        [
+          "// @ts-ignore",
+          'import { createParagraph } from "../src/l0-model/index.ts";',
+          "export function _badWbShadow(node: { kind: string; marks: string[] }) {",
+          "  const x = node as unknown as string;",
+          '  if (node.kind === "paragraph") return createParagraph([]);',
+          '  if (node.marks.includes("bold") && node.marks.includes("italic")) return x;',
+          "  return null;",
+          "}",
+        ].join("\n"),
+      );
+      const violations = runArchAstGuard(tmpDir).filter(
+        (v) => v.file === "workbench/toolbar-defs.ts",
+      );
+      expect(violations.some((v) => v.rule === "G-NO-SUPPRESSION")).toBe(true);
+      expect(violations.some((v) => v.rule === "G-NO-DOUBLE-CAST")).toBe(true);
+      expect(
+        violations.filter((v) => v.rule === "G-WORKBENCH-NO-SHADOW-KERNEL").length,
+      ).toBeGreaterThanOrEqual(4);
+    });
+
+    // workbench/templates.ts is exempt from shadow-kernel AST construction, but NOT from suppression/double-cast bans
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "workbench/templates.ts",
+        "// @ts-expect-error\nexport const _badTplCast = {} as any;",
+      );
+      const violations = runArchAstGuard(tmpDir).filter((v) => v.file === "workbench/templates.ts");
+      expect(violations.some((v) => v.rule === "G-NO-SUPPRESSION")).toBe(true);
+      expect(violations.some((v) => v.rule === "G-NO-DOUBLE-CAST")).toBe(true);
+      expect(violations.some((v) => v.rule === "G-WORKBENCH-NO-SHADOW-KERNEL")).toBe(false);
     });
   });
 });

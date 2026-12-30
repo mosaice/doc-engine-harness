@@ -14,13 +14,7 @@ import {
   TEST_IDS,
 } from "../host/index.ts";
 import { CanonicalJsonCodec, MarkdownCodec } from "../src/adapters/codecs/index.ts";
-import {
-  type AnnotationEntry,
-  type AnnotationTable,
-  type DocumentNode,
-  extractPlainText,
-} from "../src/l0-model/index.ts";
-import type { HeaderFooterSlotKey } from "../src/l8-layout/index.ts";
+import type { AnnotationEntry, AnnotationTable, DocumentNode } from "../src/l1-input/index.ts";
 import { AnnotationsSidebar } from "./components/AnnotationsSidebar.tsx";
 import { DualCanvasOtLab } from "./components/DualCanvasOtLab.tsx";
 import { EditorViewport } from "./components/EditorViewport.tsx";
@@ -310,7 +304,7 @@ export function App() {
               zone: editor.getActiveZone(),
             };
           },
-          getDocumentText: () => extractPlainText(editor.getEngine().getState().doc),
+          getDocumentText: () => editor.getEngine().getPlainText(),
           getPageCount: () => editor.getEngine().getLayout().pages.length,
           getCaretScreenRect: () => null,
           getHeaderFooterBandScreenRect: () => null,
@@ -776,7 +770,7 @@ export function App() {
                 .getSubflowManager()
                 .setLinkToPrevious(
                   activeSubflow.sectionIndex,
-                  activeSubflow.slotKey as HeaderFooterSlotKey,
+                  activeSubflow.slotKey,
                   !activeSubflow.inherited,
                 );
               editor.render();

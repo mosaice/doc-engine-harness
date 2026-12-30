@@ -5,6 +5,7 @@ import {
   createParagraph,
   createText,
   type DocumentNode,
+  extractPlainText,
   type FloatingObstacleSpec,
   findOwningParagraphForFloat,
   type MarkSet,
@@ -17,13 +18,13 @@ import {
   type SelectionCandidate,
 } from "../l2-selection/index.ts";
 import {
+  applyFormatPainterMarks as applyFormatPainterMarksL3,
   type CommandExecutionOutcome,
   type CommandId,
   type CommandParams,
   type CommandStateSnapshot,
   evaluateCommandStates,
   executeCommand,
-  planFormatPainterMarkOperations,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
 import {
@@ -59,6 +60,7 @@ import {
   hitTestPagePoint,
   type LayoutSnapshot,
   layoutDocument,
+  queryCaretGeometry,
   type TextMeasurer,
 } from "../l8-layout/index.ts";
 import {
@@ -179,26 +181,13 @@ export class DocumentEngineCoordinator {
 
   /**
    * Synchronizes the active non-empty selection's inline marks with `targetMarks`
-   * by dispatching the minimal L3 mark-toggle commands through normal history/collab/layout flow.
+   * through the single L3 `applyFormatPainterMarks` exit as ONE atomic transaction
+   * (single L6 History Undo/Redo step, single L7 collab batch, single layout refresh).
    */
-  public applyFormatPainterMarks(targetMarks: MarkSet): readonly CommandExecutionOutcome[] {
-    if (
-      this.state.doc.attrs.readOnly ||
-      this.state.selection.anchor === this.state.selection.head
-    ) {
-      return [];
-    }
-    const ops = planFormatPainterMarkOperations(
-      this.state.doc,
-      this.state.selection.anchor,
-      this.state.selection.head,
-      targetMarks,
-    );
-    const outcomes: CommandExecutionOutcome[] = [];
-    for (const op of ops) {
-      outcomes.push(this.dispatchCommand(op.commandId, op.params));
-    }
-    return outcomes;
+  public applyFormatPainterMarks(targetMarks: MarkSet): CommandExecutionOutcome {
+    const beforeState = this.state;
+    const outcome = applyFormatPainterMarksL3(beforeState, targetMarks);
+    return this.commitCommandOutcome(beforeState, "set_mark", outcome);
   }
 
   /**
@@ -353,6 +342,15 @@ export class DocumentEngineCoordinator {
     return projectToolbarViewModel(this.getCommandStates());
   }
 
+  public getCaretPageIndex(): number {
+    const sel = this.state.selection;
+    return queryCaretGeometry(this.layout, sel.head, sel.affinity, this.measurer).pageIndex;
+  }
+
+  public getPlainText(): string {
+    return extractPlainText(this.state.doc);
+  }
+
   public getHistory(): HistoryState {
     return this.history;
   }
@@ -456,7 +454,14 @@ export class DocumentEngineCoordinator {
   public dispatchCommand(commandId: CommandId, params?: CommandParams): CommandExecutionOutcome {
     const beforeState = this.state;
     const outcome = executeCommand(beforeState, commandId, params);
+    return this.commitCommandOutcome(beforeState, commandId, outcome);
+  }
 
+  private commitCommandOutcome(
+    beforeState: EngineStateSnapshot,
+    commandId: CommandId,
+    outcome: CommandExecutionOutcome,
+  ): CommandExecutionOutcome {
     if (outcome.status === "executed") {
       const tr = outcome.transaction;
       const beforeUndoLen = this.history.undoBranch.length;

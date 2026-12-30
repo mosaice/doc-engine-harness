@@ -11,6 +11,7 @@ const REQUIRED_DOCS = [
   "docs/02-capability-ownership-matrix.md",
   "docs/03-adr-catalog.md",
   "docs/04-adversarial-open-source-review.md",
+  "docs/05-extension-and-harness-guide.md",
 ];
 
 const HIGH_RISK_PREFIXES = [

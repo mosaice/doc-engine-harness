@@ -1,5 +1,5 @@
 import { annotationCardTestId, TEST_IDS } from "../../host/index.ts";
-import type { AnnotationEntry } from "../../src/l0-model/index.ts";
+import type { AnnotationEntry } from "../../src/l1-input/index.ts";
 import { formatCopy, type Locale, UI_COPY } from "../i18n.ts";
 import { tipAttrs } from "./a11y.ts";
 import { Icon } from "./icons.tsx";

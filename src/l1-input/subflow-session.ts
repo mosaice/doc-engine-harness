@@ -2,6 +2,7 @@ import commandsSpecJson from "../../spec/commands-and-denials.json" with { type:
 import headerFooterSpecJson from "../../spec/header-footer-subflow.json" with { type: "json" };
 import {
   type BlockNode,
+  contentSize,
   createDocument,
   createParagraph,
   createSectionBreak,
@@ -19,6 +20,7 @@ import {
   type SelectionCandidate,
 } from "../l2-selection/index.ts";
 import {
+  applyFormatPainterMarks as applyFormatPainterMarksL3,
   type CommandExecutionOutcome,
   type CommandId,
   type CommandParams,
@@ -26,9 +28,9 @@ import {
   type DenialCode,
   evaluateCommandStates,
   executeCommand,
-  planFormatPainterMarkOperations,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
+import { Slice, type Step } from "../l5-step/index.ts";
 import {
   createHistoryState,
   type HistoryState,
@@ -177,6 +179,25 @@ function parseSlotKey(slotKey: HeaderFooterSlotKey): {
   return { kind, variant };
 }
 
+/**
+ * Builds the canonical L5 replacement step(s) transitioning `prevDoc` to `nextDoc`
+ * for subflow zone synchronization without exposing L0 `nodeSize` or L5 `Slice` to outer UI shells.
+ */
+export function buildSubflowSyncReplaceSteps(
+  prevDoc: DocumentNode | undefined,
+  nextDoc: DocumentNode,
+): readonly Step[] {
+  const prevEnd = prevDoc ? contentSize(prevDoc) : 2;
+  return [
+    {
+      kind: "replace",
+      from: 0,
+      to: prevEnd,
+      slice: new Slice(nextDoc.children, 0, 0),
+    },
+  ];
+}
+
 function updateCatalogSlot(
   catalog: HeaderFooterCatalog,
   ownerSectionIndex: number,
@@ -286,6 +307,20 @@ export class HeaderFooterSubflowSessionManager {
     this.hostDoc = nextHostDoc;
     this.catalog = catalog ?? { sections: [{}] };
     this.hostLayout = layoutDocument(nextHostDoc, null, null, this.measurer);
+  }
+
+  /**
+   * Applies a remote committed subflow slot document onto the catalog and reloads host state
+   * cleanly without requiring outer sync controllers to manipulate `HeaderFooterCatalog` directly.
+   */
+  public applyRemoteSubflowSlot(
+    sectionIndex: number,
+    slotKey: HeaderFooterSlotKey,
+    doc: DocumentNode,
+    hostDoc: DocumentNode = this.hostDoc,
+  ): void {
+    const nextCatalog = updateCatalogSlot(this.catalog, sectionIndex, slotKey, doc);
+    this.loadHostState(hostDoc, nextCatalog);
   }
 
   public evaluateSubflowCommandStates(): CommandStateSnapshot | null {
@@ -651,7 +686,15 @@ export class HeaderFooterSubflowSessionManager {
         ? this.activeSession.state
         : { ...this.activeSession.state, doc: syncedBeforeDoc };
     const outcome = executeCommand(beforeState, commandId, params);
+    return this.commitSubflowOutcome(beforeState, commandId, outcome);
+  }
 
+  private commitSubflowOutcome(
+    beforeState: EngineStateSnapshot,
+    commandId: CommandId,
+    outcome: CommandExecutionOutcome,
+  ): SubflowCommandOutcome {
+    if (!this.activeSession) return outcome;
     if (outcome.status === "executed") {
       const tr = outcome.transaction;
       const nextHistory = recordLocalHistoryTransaction(
@@ -808,28 +851,33 @@ export class HeaderFooterSubflowSessionManager {
 
   /**
    * Synchronizes the active subflow selection's inline marks with `targetMarks`
-   * using L3 `planFormatPainterMarkOperations` (zero hardcoded mark names in hosts).
+   * through the single L3 `applyFormatPainterMarks` exit as ONE atomic transaction
+   * (single subflow Undo/Redo step).
    */
-  public applySubflowFormatPainterMarks(targetMarks: MarkSet): readonly SubflowCommandOutcome[] {
-    if (
-      !this.activeSession ||
-      this.hostDoc.attrs.readOnly ||
-      this.activeSession.state.doc.attrs.readOnly
-    ) {
-      return [];
+  public applySubflowFormatPainterMarks(targetMarks: MarkSet): SubflowCommandOutcome {
+    if (!this.activeSession) {
+      return {
+        status: "denied",
+        denialCode: "NO_ACTIVE_SUBFLOW_SESSION",
+        messageZh: headerFooterSpecJson.denialCodes.NO_ACTIVE_SUBFLOW_SESSION.messageZh,
+        diagnostic: "Cannot apply format painter marks without an active header/footer session.",
+      };
     }
-    const sel = this.activeSession.state.selection;
-    if (sel.anchor === sel.head) return [];
-    const ops = planFormatPainterMarkOperations(
-      this.activeSession.state.doc,
-      sel.anchor,
-      sel.head,
-      targetMarks,
-    );
-    const outcomes: SubflowCommandOutcome[] = [];
-    for (const op of ops) {
-      outcomes.push(this.dispatchSubflowCommand(op.commandId, op.params));
+    const forbiddenDenial = FORBIDDEN_COMMANDS.set_mark;
+    if (forbiddenDenial !== undefined) {
+      return {
+        status: "denied",
+        denialCode: forbiddenDenial,
+        messageZh: headerFooterSpecJson.denialCodes[forbiddenDenial].messageZh,
+        diagnostic: "Command 'set_mark' is forbidden inside header/footer subflows.",
+      };
     }
-    return outcomes;
+    const syncedBeforeDoc = syncHostGovernanceFlags(this.activeSession.state.doc, this.hostDoc);
+    const beforeState: EngineStateSnapshot =
+      syncedBeforeDoc === this.activeSession.state.doc
+        ? this.activeSession.state
+        : { ...this.activeSession.state, doc: syncedBeforeDoc };
+    const outcome = applyFormatPainterMarksL3(beforeState, targetMarks);
+    return this.commitSubflowOutcome(beforeState, "set_mark", outcome);
   }
 }

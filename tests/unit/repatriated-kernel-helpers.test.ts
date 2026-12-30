@@ -243,15 +243,18 @@ describe("Repatriated L3 & L1 Format Painter mark planning and application", () 
     ]);
   });
 
-  it("applyFormatPainterMarks applies target marks via L3 and respects readOnly", () => {
+  it("applyFormatPainterMarks applies target marks via single atomic L3 transaction and respects readOnly", () => {
     const doc = createDocument([createParagraph([createText("Alpha", ["bold"])])]);
     const sel = commitSelectionWrite(doc, { kind: "text", anchor: 1, head: 6 }, "init");
     const res = applyFormatPainterMarks({ revision: 0, doc, annotations: [], selection: sel }, [
       "italic",
       "underline",
     ]);
-    expect(res.outcomes.map((o) => o.status)).toEqual(["executed", "executed", "executed"]);
-    expect(extractMarksAtPos(res.nextState.doc, 2)).toEqual(["italic", "underline"]);
+    expect(res.status).toBe("executed");
+    if (res.status === "executed") {
+      expect(res.transaction.steps).toHaveLength(3);
+      expect(extractMarksAtPos(res.nextState.doc, 2)).toEqual(["italic", "underline"]);
+    }
 
     const roDoc = createDocument([createParagraph([createText("Alpha")])], { readOnly: true });
     const roSel = commitSelectionWrite(roDoc, { kind: "text", anchor: 1, head: 6 }, "init");
@@ -259,8 +262,81 @@ describe("Repatriated L3 & L1 Format Painter mark planning and application", () 
       { revision: 0, doc: roDoc, annotations: [], selection: roSel },
       ["bold"],
     );
-    expect(roRes.outcomes).toEqual([]);
-    expect(extractMarksAtPos(roRes.nextState.doc, 2)).toEqual([]);
+    expect(roRes.status).toBe("denied");
+    if (roRes.status === "denied") {
+      expect(roRes.denialCode).toBe("READ_ONLY_DOCUMENT");
+    }
+  });
+
+  it("Format Painter multi-mark application (simple + parameterized + heterogeneous target) undoes & redoes in ONE atomic step in body and subflows", () => {
+    const crimson = { type: "text_color" as const, attrs: { color: "#dc2626" } };
+    const cobalt = { type: "text_color" as const, attrs: { color: "#2563eb" } };
+    const doc = createDocument([
+      createParagraph([
+        createText("Src ", ["bold", "italic", crimson]),
+        createText("He", ["underline"]),
+        createText("ter", [cobalt]),
+      ]),
+    ]);
+    const engine = new DocumentEngineCoordinator(doc);
+    const sourceMarks = extractMarksAtPos(engine.getState().doc, 1);
+
+    // Select heterogeneous "Heter" [5..10): "He" has underline, "ter" has cobalt text_color
+    engine.setSelection({ kind: "text", anchor: 5, head: 10 });
+    const undoLenBefore = engine.getHistory().undoBranch.length;
+    const outcome = engine.applyFormatPainterMarks(sourceMarks);
+    expect(outcome.status).toBe("executed");
+    if (outcome.status === "executed") {
+      // Removes underline, adds bold + italic + crimson (replaces cobalt) in ONE sealed transaction
+      expect(outcome.transaction.steps.length).toBeGreaterThanOrEqual(4);
+    }
+    // Single history item recorded for all marks combined (and all collab steps share one historyEntryId)
+    expect(engine.getHistory().undoBranch.length).toBe(undoLenBefore + 1);
+    const fpEntryId =
+      engine.getHistory().undoBranch[engine.getHistory().undoBranch.length - 1]!.entryId;
+    const fpUnconfirmed = engine.getCollabState().unconfirmed;
+    expect(fpUnconfirmed.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(fpUnconfirmed.map((u) => u.historyEntryId))).toEqual(new Set([fpEntryId]));
+    expect(extractMarksAtPos(engine.getState().doc, 5)).toEqual(["bold", "italic", crimson]);
+    expect(extractMarksAtPos(engine.getState().doc, 8)).toEqual(["bold", "italic", crimson]);
+
+    // ONE single Undo restores BOTH heterogeneous runs back to their original marks
+    expect(engine.undo()).toBe(true);
+    expect(extractMarksAtPos(engine.getState().doc, 5)).toEqual(["underline"]);
+    expect(extractMarksAtPos(engine.getState().doc, 8)).toEqual([cobalt]);
+    expect(engine.getHistory().undoBranch.length).toBe(undoLenBefore);
+
+    // ONE single Redo restores all painted marks atomically
+    expect(engine.redo()).toBe(true);
+    expect(extractMarksAtPos(engine.getState().doc, 5)).toEqual(["bold", "italic", crimson]);
+    expect(extractMarksAtPos(engine.getState().doc, 8)).toEqual(["bold", "italic", crimson]);
+
+    // Subflow multi-mark Format Painter also commits & undoes in ONE atomic step
+    const subflows = new HeaderFooterSubflowSessionManager(engine.getState().doc);
+    expect(subflows.applySubflowFormatPainterMarks(["bold"]).status).toBe("denied");
+    const opened = subflows.openSubflowSession(0, "header");
+    expect(opened.opened).toBe(true);
+    subflows.dispatchSubflowCommand("insert_text", { text: "HeaderText" });
+    subflows.setSubflowSelection({ kind: "text", anchor: 1, head: 7 });
+    const subUndoBefore = subflows.getActiveSession()!.history.undoBranch.length;
+    const subOutcome = subflows.applySubflowFormatPainterMarks(["bold", "underline", crimson]);
+    expect(subOutcome.status).toBe("executed");
+    expect(subflows.getActiveSession()!.history.undoBranch.length).toBe(subUndoBefore + 1);
+    expect(extractMarksAtPos(subflows.getActiveSession()!.state.doc, 2)).toEqual([
+      "bold",
+      "underline",
+      crimson,
+    ]);
+
+    // ONE single subflow Undo removes all 3 marks together
+    expect(subflows.undoSubflow()).toBe(true);
+    expect(extractMarksAtPos(subflows.getActiveSession()!.state.doc, 2)).toEqual([]);
+    expect(subflows.redoSubflow()).toBe(true);
+    expect(extractMarksAtPos(subflows.getActiveSession()!.state.doc, 2)).toEqual([
+      "bold",
+      "underline",
+      crimson,
+    ]);
   });
 
   it("DocumentEngineCoordinator.applyFormatPainterMarks, moveFloatingObstacle, and subflow format painter work end-to-end", () => {
@@ -274,8 +350,11 @@ describe("Repatriated L3 & L1 Format Painter mark planning and application", () 
     expect(sourceMarks).toEqual(["bold", "italic"]);
 
     engine.setSelection({ kind: "text", anchor: 8, head: 14 });
-    const outcomes = engine.applyFormatPainterMarks(sourceMarks);
-    expect(outcomes).toHaveLength(2);
+    const outcome = engine.applyFormatPainterMarks(sourceMarks);
+    expect(outcome.status).toBe("executed");
+    if (outcome.status === "executed") {
+      expect(outcome.transaction.steps).toHaveLength(2);
+    }
     expect(extractMarksAtPos(engine.getState().doc, 9)).toEqual(["bold", "italic"]);
 
     // Float move via coordinator is undoable and emits trace summary
@@ -303,7 +382,7 @@ describe("Repatriated L3 & L1 Format Painter mark planning and application", () 
     expect(opened.opened).toBe(true);
     subflows.setSubflowSelection({ kind: "text", anchor: 1, head: 5 });
     const subRes = subflows.applySubflowFormatPainterMarks(["underline"]);
-    expect(subRes.length).toBeGreaterThanOrEqual(1);
+    expect(subRes.status).toBe("executed");
     expect(extractMarksAtPos(subflows.getActiveSession()!.state.doc, 2)).toEqual(["underline"]);
   });
 });

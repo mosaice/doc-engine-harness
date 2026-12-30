@@ -262,19 +262,22 @@ export function projectTextColorViewModel(
 export function projectToolbarViewModel(
   snapshot: CommandStateSnapshot,
 ): readonly ToolbarButtonViewModel[] {
-  const ids = Object.keys(snapshot.items) as CommandId[];
-  return ids.map((id) => {
+  const ids = Object.keys(commandsSpecJson.commands) as CommandId[];
+  const out: ToolbarButtonViewModel[] = [];
+  for (const id of ids) {
     const item = snapshot.items[id];
+    if (!item) continue;
     const tooltipZh = item.denialCode
       ? commandsSpecJson.denialCodes[item.denialCode].messageZh
       : item.label;
-    return {
+    out.push({
       id: item.id,
       label: item.label,
       disabled: !item.enabled,
       pressed: item.active,
       denialCode: item.denialCode,
       tooltipZh,
-    };
-  });
+    });
+  }
+  return out;
 }
