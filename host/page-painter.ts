@@ -191,7 +191,9 @@ function drawBandOnCanvas(
       const baseStyle = resolveFragmentFontSpec(frag.marks, undefined, fontFamily);
       const style: ResolvedFontStyle = { ...baseStyle, fontSizePx: 11 };
       ctx.font = toCssFontString(style);
-      ctx.fillStyle = frag.isDynamicField ? "#9c5700" : isActiveBand ? "#1a1f2c" : "#6c768c";
+      ctx.fillStyle = frag.isDynamicField
+        ? "#9c5700"
+        : (style.color ?? (isActiveBand ? "#1a1f2c" : "#6c768c"));
       ctx.fillText(frag.text, fx, fy + 13);
     }
 

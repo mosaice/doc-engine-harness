@@ -7,6 +7,7 @@ import type {
   CommandStateSnapshot,
 } from "../src/l3-commands/index.ts";
 import { queryCaretGeometry } from "../src/l8-layout/index.ts";
+import { projectTextColorViewModel } from "../src/l9-view/index.ts";
 import type { IconName } from "./components/icons.tsx";
 import type { Locale } from "./i18n.ts";
 import { describeDenial, formatCopy, UI_COPY } from "./i18n.ts";
@@ -643,6 +644,96 @@ export function resolveToolbarButtonState(
   }
 
   return { active, disabled: false, title: enabledTitle, label };
+}
+
+export interface TextColorSwatch {
+  readonly id: string;
+  readonly hex: string;
+  readonly labelZh: string;
+  readonly labelEn: string;
+}
+
+export const TEXT_COLOR_SWATCHES: readonly TextColorSwatch[] = [
+  { id: "crimson", hex: "#dc2626", labelZh: "朱红", labelEn: "Crimson Red" },
+  { id: "cobalt", hex: "#2563eb", labelZh: "宝蓝", labelEn: "Cobalt Blue" },
+  { id: "emerald", hex: "#16a34a", labelZh: "翠绿", labelEn: "Emerald Green" },
+  { id: "amber", hex: "#d97706", labelZh: "琥珀橙", labelEn: "Amber" },
+  { id: "violet", hex: "#7c3aed", labelZh: "紫罗兰", labelEn: "Violet" },
+  { id: "slate", hex: "#475569", labelZh: "深灰", labelEn: "Slate Gray" },
+];
+
+export interface ResolvedTextColorControlState {
+  readonly activeColor: string | null;
+  readonly disabled: boolean;
+  readonly label: string;
+  readonly title: string;
+  readonly denialCode?: string;
+}
+
+/**
+ * Projects the read-only Text Color picker state exclusively from L9 `projectTextColorViewModel`
+ * (driven by L3 `CommandStateSnapshot`) + session time-travel flag. Zero direct L0 AST reads.
+ */
+export function resolveTextColorControlState(
+  snapshot: CommandStateSnapshot,
+  ctx: ToolbarActionContext,
+  locale: Locale = "en",
+): ResolvedTextColorControlState {
+  const vm = projectTextColorViewModel(snapshot);
+  const toolbarCopy = UI_COPY[locale].toolbar;
+  const label = toolbarCopy.textColorLabel;
+
+  if (ctx.isTimeTravelReadOnly) {
+    return {
+      activeColor: vm.activeColor,
+      disabled: true,
+      label,
+      title: formatCopy(toolbarCopy.titleTimeTravel, { label }),
+    };
+  }
+
+  if (vm.disabled) {
+    const reason = describeDenial(locale, vm.denialCode ?? undefined);
+    return {
+      activeColor: vm.activeColor,
+      disabled: true,
+      label,
+      title: formatCopy(toolbarCopy.titleUnavailable, { label, reason }),
+      ...(vm.denialCode ? { denialCode: vm.denialCode } : {}),
+    };
+  }
+
+  return {
+    activeColor: vm.activeColor,
+    disabled: false,
+    label,
+    title: formatCopy(toolbarCopy.titleEnabled, {
+      label,
+      tip: toolbarCopy.textColorTip,
+      shortcut: "",
+    }),
+  };
+}
+
+/**
+ * Dispatches a text color change (`hex !== null`) or clear (`hex === null`) through L3 `set_mark`.
+ */
+export function applyTextColorAction(hex: string | null, ctx: ToolbarActionContext): void {
+  const locale = ctx.locale ?? "en";
+  if (ctx.isTimeTravelReadOnly) {
+    ctx.onNotify(UI_COPY[locale].toasts.timeTravelBlocked);
+    return;
+  }
+  const res =
+    hex === null
+      ? ctx.editor.dispatch("set_mark", { mark: "text_color", op: "remove" })
+      : ctx.editor.dispatch("set_mark", {
+          mark: { type: "text_color", attrs: { color: hex } },
+          op: "add",
+        });
+  if (res.status === "denied") {
+    ctx.onNotify(describeDenial(locale, res.denialCode ?? undefined));
+  }
 }
 
 export function executeToolbarAction(

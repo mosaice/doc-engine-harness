@@ -20,10 +20,12 @@ import {
   type FloatingObstacleSpec,
   findMarkByType,
   getMarkAttrs,
+  getMarkType,
   hasMarkType,
   type InlineAtomKind,
   isSimpleMarkType,
   isTwoStepDeleteKind,
+  isValidMark,
   MARK_ORDER,
   type Mark,
   type MarkSet,
@@ -335,7 +337,9 @@ export function routeSelectionRemoval(
 
 function activeMarksAtSelection(doc: DocumentNode, sel: CanonicalSelection): MarkSet {
   if (sel.empty) {
-    if (sel.storedMarks.length > 0) return sel.storedMarks;
+    if (sel.storedMarks.length > 0 || (sel.kind === "text" && sel.storedMarksExplicit)) {
+      return sel.storedMarks;
+    }
     const $p = resolvePos(doc, sel.from);
     if ($p.nodeBefore && $p.nodeBefore.kind === "text") return $p.nodeBefore.marks;
     if ($p.nodeAfter && $p.nodeAfter.kind === "text") return $p.nodeAfter.marks;
@@ -740,6 +744,9 @@ function executeSetMark(
   mark: Mark,
   op: "add" | "remove" = "add",
 ): CommandExecutionOutcome {
+  if (!isValidMark(mark) || (op !== "add" && op !== "remove")) {
+    return denialResponse("INVALID_MARK_PAYLOAD");
+  }
   const { doc, selection } = state;
   const normalized = normalizeMark(mark);
   if (selection.empty) {
@@ -841,10 +848,15 @@ function resolveActiveParagraph(
  */
 export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateSnapshot {
   const activeMarks = activeMarksAtSelection(state.doc, state.selection);
+  const activeColorMark = findMarkByType(activeMarks, "text_color");
+  const activeColorAttr = activeColorMark ? getMarkAttrs(activeColorMark)?.color : undefined;
+  const activeTextColor =
+    typeof activeColorAttr === "string" && activeColorAttr.length > 0 ? activeColorAttr : null;
   const govSection = resolveGoverningSectionProps(state.doc, state.selection.from);
   const activePara = resolveActiveParagraph(state.doc, state.selection);
   const inTableRow = findAncestorOfKind(state.doc, state.selection.from, "table_row") !== null;
   const inTableCell =
+    state.selection.kind === "cell" ||
     findAncestorOfKind(state.doc, state.selection.from, "table_cell") !== null ||
     findAncestorOfKind(state.doc, state.selection.to, "table_cell") !== null;
   const commandIds = Object.keys(commandsSpecJson.commands) as CommandId[];
@@ -862,6 +874,9 @@ export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateS
     } else if (enabled && id === "insert_table" && inTableCell) {
       enabled = false;
       denialCode = "NESTED_TABLE_UNSUPPORTED";
+    } else if (enabled && id === "insert_section_break" && inTableCell) {
+      enabled = false;
+      denialCode = "SECTION_BREAK_INSIDE_TABLE_FORBIDDEN";
     }
 
     const active =
@@ -871,13 +886,15 @@ export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateS
           ? hasMarkType(activeMarks, "italic")
           : id === "toggle_underline"
             ? hasMarkType(activeMarks, "underline")
-            : id === "set_heading_level"
-              ? (activePara?.attrs.outlineLevel ?? 0) > 0
-              : id === "toggle_list"
-                ? (activePara?.attrs.listNumId ?? 0) > 0
-                : id === "set_section_orientation"
-                  ? govSection.props.orientation === "landscape"
-                  : false;
+            : id === "set_mark"
+              ? activeMarks.some((m) => !isSimpleMarkType(getMarkType(m)))
+              : id === "set_heading_level"
+                ? (activePara?.attrs.outlineLevel ?? 0) > 0
+                : id === "toggle_list"
+                  ? (activePara?.attrs.listNumId ?? 0) > 0
+                  : id === "set_section_orientation"
+                    ? govSection.props.orientation === "landscape"
+                    : false;
     items[id] = {
       id,
       label: spec.label,
@@ -900,6 +917,7 @@ export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateS
   return {
     revision: state.revision,
     activeSectionOrientation: govSection.props.orientation,
+    activeTextColor,
     selectionSummary,
     items,
   };
@@ -1103,6 +1121,7 @@ export function executeCommand(
 
   if (commandId === "insert_table") {
     if (
+      selection.kind === "cell" ||
       findAncestorOfKind(doc, selection.from, "table_cell") ||
       findAncestorOfKind(doc, selection.to, "table_cell")
     ) {
@@ -1302,6 +1321,13 @@ export function executeCommand(
   }
 
   if (commandId === "insert_section_break") {
+    if (
+      selection.kind === "cell" ||
+      findAncestorOfKind(doc, selection.from, "table_cell") ||
+      findAncestorOfKind(doc, selection.to, "table_cell")
+    ) {
+      return denialResponse("SECTION_BREAK_INSIDE_TABLE_FORBIDDEN");
+    }
     // Native forward-sectioning model: split the current paragraph (`preserve-left`) and insert an
     // explicit `section_break` block node carrying the new section's `attrs.sectionProps`.
     const secType: SectionBreakType =

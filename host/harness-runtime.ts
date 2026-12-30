@@ -8,9 +8,9 @@ import type {
 } from "../src/l1-input/index.ts";
 import {
   createTimeTravelLog,
-  patchTimeTravelGovernanceFlags,
   recordTimeTravelTransaction,
   scrubToFrame as scrubTimeTravelTo,
+  syncTimeTravelGovernanceFlags,
   type TransactionTimeTravelLog,
 } from "../src/l6-history/time-travel.ts";
 import type { LayoutSnapshot } from "../src/l8-layout/index.ts";
@@ -212,27 +212,26 @@ export class HostTimeTravelSession {
     nextDoc: DocumentNode,
     nextRevision: number,
   ): DocumentNode {
-    this.log = patchTimeTravelGovernanceFlags(this.log, flags, this.scrubbing, nextDoc);
+    const synced = syncTimeTravelGovernanceFlags(
+      this.log,
+      flags,
+      this.scrubbing,
+      this.scrubbing ? this.liveSnapshot.state.doc : nextDoc,
+    );
+    this.log = synced.log;
     if (!this.scrubbing) {
       this.liveSnapshot = this.engine.captureFullSnapshot();
-      return nextDoc;
+      return synced.syncedLiveDoc;
     }
     this.liveSnapshot = {
       ...this.liveSnapshot,
       state: {
         ...this.liveSnapshot.state,
         revision: nextRevision,
-        doc: {
-          ...this.liveSnapshot.state.doc,
-          attrs: {
-            ...this.liveSnapshot.state.doc.attrs,
-            ...(flags.readOnly !== undefined ? { readOnly: flags.readOnly } : {}),
-            ...(flags.trackRevisions !== undefined ? { trackRevisions: flags.trackRevisions } : {}),
-          },
-        },
+        doc: synced.syncedLiveDoc,
       },
     };
-    return this.liveSnapshot.state.doc;
+    return synced.syncedLiveDoc;
   }
 
   private scrubToFrame(index: number): void {

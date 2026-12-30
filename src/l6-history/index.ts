@@ -79,7 +79,9 @@ function toSelectionCandidate(sel: CanonicalSelection): SelectionCandidate {
     anchor: sel.anchor,
     head: sel.head,
     affinity: sel.affinity,
-    storedMarks: sel.storedMarks,
+    ...(sel.storedMarks.length > 0 || sel.storedMarksExplicit
+      ? { storedMarks: sel.storedMarks }
+      : {}),
   };
 }
 

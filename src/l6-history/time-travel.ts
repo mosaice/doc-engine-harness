@@ -428,34 +428,67 @@ export function summarizeFrameDiff(
   };
 }
 
+export interface GovernanceFlagsPatch {
+  readonly readOnly?: boolean;
+  readonly trackRevisions?: boolean;
+}
+
 /**
- * Synchronizes root governance flags (`readOnly` / `trackRevisions`) across baseline,
- * recorded step pairs, and current cursor state without invalidating historical playback.
+ * Single-exit governance flag (`readOnly` / `trackRevisions`) patcher for a `DocumentNode`,
+ * shared across live-snapshot synchronization and historical playback frames.
  */
-export function patchTimeTravelGovernanceFlags(
-  log: TransactionTimeTravelLog,
-  flags: { readonly readOnly?: boolean; readonly trackRevisions?: boolean },
-  isScrubbing: boolean,
-  liveDoc?: DocumentNode,
-): TransactionTimeTravelLog {
-  const patchDocAttrs = (doc: DocumentNode): DocumentNode => ({
+export function patchDocumentGovernanceFlags(
+  doc: DocumentNode,
+  flags: GovernanceFlagsPatch,
+): DocumentNode {
+  return {
     ...doc,
     attrs: {
       ...doc.attrs,
       ...(flags.readOnly !== undefined ? { readOnly: flags.readOnly } : {}),
       ...(flags.trackRevisions !== undefined ? { trackRevisions: flags.trackRevisions } : {}),
     },
-  });
+  };
+}
+
+/**
+ * Synchronizes root governance flags (`readOnly` / `trackRevisions`) across baseline,
+ * recorded step pairs, and current cursor state without invalidating historical playback.
+ */
+export function patchTimeTravelGovernanceFlags(
+  log: TransactionTimeTravelLog,
+  flags: GovernanceFlagsPatch,
+  isScrubbing: boolean,
+  liveDoc?: DocumentNode,
+): TransactionTimeTravelLog {
   return {
     ...log,
     baseline: {
       ...log.baseline,
-      doc: patchDocAttrs(log.baseline.doc),
+      doc: patchDocumentGovernanceFlags(log.baseline.doc, flags),
     },
     frames: patchRootGovernanceFlagsInStepPairs(log.frames, flags),
     cursorState: {
       ...log.cursorState,
-      doc: isScrubbing || !liveDoc ? patchDocAttrs(log.cursorState.doc) : liveDoc,
+      doc:
+        isScrubbing || !liveDoc
+          ? patchDocumentGovernanceFlags(log.cursorState.doc, flags)
+          : liveDoc,
     },
   };
+}
+
+/**
+ * Atomically synchronizes governance flags across both the time-travel log and the paused
+ * live document snapshot when scrubbing (single owner in L6, zero `doc.attrs` mutation in `host/`).
+ */
+export function syncTimeTravelGovernanceFlags(
+  log: TransactionTimeTravelLog,
+  flags: GovernanceFlagsPatch,
+  isScrubbing: boolean,
+  liveDoc: DocumentNode,
+): { readonly log: TransactionTimeTravelLog; readonly syncedLiveDoc: DocumentNode } {
+  const nextLog = patchTimeTravelGovernanceFlags(log, flags, isScrubbing, liveDoc);
+  const syncedLiveDoc = isScrubbing ? patchDocumentGovernanceFlags(liveDoc, flags) : liveDoc;
+  return { log: nextLog, syncedLiveDoc };
 }

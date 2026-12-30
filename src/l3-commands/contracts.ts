@@ -19,6 +19,7 @@ export interface CommandEvaluationItem {
 export interface CommandStateSnapshot {
   readonly revision: number;
   readonly activeSectionOrientation: "portrait" | "landscape";
+  readonly activeTextColor: string | null;
   readonly selectionSummary: string;
   readonly items: Readonly<Record<CommandId, CommandEvaluationItem>>;
 }

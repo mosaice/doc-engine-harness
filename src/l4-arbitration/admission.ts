@@ -42,7 +42,7 @@ export function evaluateCommandAdmission(
   if (commandId === "insert_section_break") {
     const inCellFrom = findAncestorOfKind(doc, selection.from, "table_cell");
     const inCellTo = findAncestorOfKind(doc, selection.to, "table_cell");
-    if (inCellFrom || inCellTo) {
+    if (selection.kind === "cell" || inCellFrom || inCellTo) {
       return { allowed: false, denialCode: "SECTION_BREAK_INSIDE_TABLE_FORBIDDEN" };
     }
   }

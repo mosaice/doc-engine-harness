@@ -331,6 +331,16 @@ export function isSafeHref(url: string): boolean {
   return /^(?:https?|mailto):/i.test(trimmed);
 }
 
+/** Shared CSS color allowlist sanitizer for Markdown and HTML clipboard codecs. */
+export function isSafeCssColor(raw: string): boolean {
+  const value = raw.trim();
+  return (
+    /^#[0-9a-fA-F]{3,8}$/.test(value) ||
+    /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/.test(value) ||
+    /^[a-zA-Z]{3,20}$/.test(value)
+  );
+}
+
 /** Shared helper ensuring any block array produces a valid non-empty DocumentNode. */
 export function buildBundleFromBlocks(blocks: readonly BlockNode[]): CanonicalDocBundle {
   const safeBlocks: readonly BlockNode[] = blocks.length > 0 ? blocks : [createParagraph([])];
