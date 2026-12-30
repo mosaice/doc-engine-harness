@@ -591,8 +591,9 @@ test.describe("@deep Blind-Spot Real Chromium Coverage (5 Core Scenarios)", () =
       () => window.__DOC_ENGINE_HARNESS__?.getDocumentText("body") ?? "",
     );
     expect(updatedBody).toContain("BIDI_OK");
-    expect(updatedBody).toContain(arabicPhrase);
-    expect(updatedBody).toContain(hebrewPhrase);
+    // Caret may land inside the Arabic/Hebrew RTL run depending on platform font wrap points;
+    // removing the inserted token must recover the exact original text with zero RTL loss.
+    expect(updatedBody.replace("BIDI_OK", "")).toBe(bodyText);
 
     expect(harness.getConsoleAndPageErrors()).toEqual([]);
   });
