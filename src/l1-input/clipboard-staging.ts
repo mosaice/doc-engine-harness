@@ -5,6 +5,9 @@ import {
   contentSize,
   createAtom,
   createParagraph,
+  createTable,
+  createTableCell,
+  createTableRow,
   createText,
   type DocumentNode,
   type InlineNode,
@@ -36,14 +39,30 @@ export interface RawResourceAsset {
   readonly localRefId: string;
   readonly bytes: Uint8Array;
   readonly claimedFileName?: string;
+  /** Optional declared byte length when a host avoids buffering huge files (>20MB) into RAM. */
+  readonly declaredByteLength?: number;
 }
+
+export interface ParsedHtmlCarrier {
+  readonly blocks?: readonly BlockNode[];
+  readonly paragraphs?: readonly string[];
+  readonly imageRefs?: readonly string[];
+}
+
+export type HtmlCarrierParser = (rawHtml: string) => ParsedHtmlCarrier | null;
 
 export interface ClipboardInboundEnvelope {
   /** Optional internal lossless carrier (treated strictly as an optimization, NEVER a hard gate!). */
   readonly privateJson?: string;
   /** Optional pre-parsed rich AST blocks (preserves marks, headings, lists, align, atoms, tables). */
   readonly richBlocks?: readonly BlockNode[];
+  /** Originating carrier when `richBlocks` was pre-parsed by an adapter codec. */
+  readonly richBlocksCarrier?: "private_json" | "html_fallback";
+  /** Optional pre-extracted image resource reference IDs (from HTML `data-ref` or attached files). */
+  readonly imageRefs?: readonly string[];
   readonly html?: string;
+  /** Authoritative AST HTML parser port injected by codecs/host (zero regex HTML parsing in L1). */
+  readonly htmlParser?: HtmlCarrierParser;
   readonly plainText?: string;
   readonly resources?: readonly RawResourceAsset[];
   /** Whether paste is replacing an existing selected image vs inserting new content (`G-failure-by-commit`). */
@@ -103,7 +122,11 @@ export interface StagedResourceRecord {
 export type ClipboardPasteOutcome =
   | {
       readonly status: "committed";
-      readonly usedCarrier: "private_json" | "html_fallback" | "plain_text_fallback";
+      readonly usedCarrier:
+        | "private_json"
+        | "html_fallback"
+        | "plain_text_fallback"
+        | "resource_binary";
       readonly degradations: readonly string[];
       readonly ledger: ReadonlyMap<string, StagedResourceRecord>;
       readonly remappedBookmarkIds: Readonly<Record<string, string>>;
@@ -180,27 +203,10 @@ function tryParsePrivateJson(raw: string): ParsedInboundFragment | null {
   }
 }
 
-function parseHtmlFallback(html: string): ParsedInboundFragment | null {
-  const trimmed = html.trim();
-  if (trimmed.length === 0) return null;
-  const imgRefs: string[] = [];
-  const imgRegex = /<img[^>]*data-ref=["']([^"']+)["'][^>]*>/gi;
-  let match = imgRegex.exec(trimmed);
-  while (match !== null) {
-    imgRefs.push(match[1]!);
-    match = imgRegex.exec(trimmed);
-  }
-
-  const normalized = trimmed
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>\s*<p[^>]*>/gi, "\n")
-    .replace(/<[^>]+>/g, "");
-  if (normalized.length === 0 && imgRefs.length === 0) return null;
-  return {
-    paragraphs: normalized.length > 0 ? normalized.split(/\r?\n/) : [""],
-    imageRefs: imgRefs,
-    bookmarks: [],
-  };
+function paragraphsFromBlocks(blocks: readonly BlockNode[]): readonly string[] {
+  return blocks.map((b) =>
+    b.kind === "paragraph" ? b.children.map((c) => (c.kind === "text" ? c.text : "")).join("") : "",
+  );
 }
 
 function normalizePlainText(plain: string): ParsedInboundFragment | null {
@@ -215,6 +221,117 @@ function normalizePlainText(plain: string): ParsedInboundFragment | null {
     imageRefs: [],
     bookmarks: [],
   };
+}
+
+interface PlacedCommentRef {
+  readonly id: string;
+  readonly relOffset: number;
+  readonly order: number;
+}
+
+function reconcileRichBlocks(
+  rawBlocks: readonly BlockNode[],
+  reconciled: ReconciledDependencyResult,
+  commentRefsByParagraph: ReadonlyMap<number, readonly PlacedCommentRef[]>,
+  singleImplicitNumId: number | undefined,
+  effectiveImageRefs: readonly string[],
+  ledger: ReadonlyMap<string, StagedResourceRecord>,
+): readonly BlockNode[] {
+  const existingImageRefs = new Set<string>();
+  const presentCommentRefIds = new Set<string>();
+
+  const remapParagraph = (para: ParagraphNode, topLevelIdx?: number): ParagraphNode => {
+    const mappedChildren: InlineNode[] = para.children.map((child) => {
+      if (child.kind === "comment_ref") {
+        const rawId = child.attrs.commentId;
+        if (typeof rawId === "string" && reconciled.commentIdMap[rawId] !== undefined) {
+          const targetId = reconciled.commentIdMap[rawId]!;
+          presentCommentRefIds.add(targetId);
+          return createAtom("comment_ref", {
+            ...child.attrs,
+            commentId: targetId,
+          });
+        }
+      }
+      if (child.kind === "inline_image" && typeof child.attrs.refId === "string") {
+        existingImageRefs.add(child.attrs.refId);
+      }
+      return child;
+    });
+    if (topLevelIdx !== undefined) {
+      const extraCommentRefs = commentRefsByParagraph
+        .get(topLevelIdx)
+        ?.filter((cref) => !presentCommentRefIds.has(cref.id));
+      if (extraCommentRefs && extraCommentRefs.length > 0) {
+        for (const cref of extraCommentRefs) {
+          presentCommentRefIds.add(cref.id);
+          mappedChildren.push(createAtom("comment_ref", { commentId: cref.id }));
+        }
+      }
+    }
+    const mappedNumId =
+      (topLevelIdx !== undefined ? reconciled.paragraphNumberingMap[topLevelIdx] : undefined) ??
+      (para.attrs.listNumId !== undefined
+        ? reconciled.numberingIdMap[para.attrs.listNumId]
+        : undefined) ??
+      (topLevelIdx !== undefined ? singleImplicitNumId : undefined);
+    const nextAttrs: ParagraphAttrs =
+      mappedNumId !== undefined ? { ...para.attrs, listNumId: mappedNumId } : para.attrs;
+    return createParagraph(mappedChildren, nextAttrs);
+  };
+
+  const transformed: BlockNode[] = rawBlocks.map((block, idx) => {
+    if (block.kind === "paragraph") return remapParagraph(block, idx);
+    if (block.kind === "table") {
+      return createTable(
+        block.children.map((row) =>
+          createTableRow(
+            row.children.map((cell) =>
+              createTableCell(
+                cell.children.map((inner) =>
+                  inner.kind === "paragraph" ? remapParagraph(inner) : inner,
+                ),
+                cell.attrs,
+                cell.id,
+              ),
+            ),
+            row.attrs,
+            row.id,
+          ),
+        ),
+        block.attrs,
+        block.id,
+      );
+    }
+    return block;
+  });
+
+  const missingImageAtoms: InlineNode[] = [];
+  for (const refId of effectiveImageRefs) {
+    if (existingImageRefs.has(refId)) continue;
+    const rec = ledger.get(refId);
+    missingImageAtoms.push(
+      createAtom("inline_image", {
+        refId,
+        status: rec?.status ?? "placeholder_failed",
+        format: rec?.format ?? "unknown",
+        failureCode: rec?.failureReasonCode ?? "",
+      }),
+    );
+  }
+  if (missingImageAtoms.length > 0) {
+    const lastIdx = transformed.length - 1;
+    const lastBlock = transformed[lastIdx];
+    if (lastBlock && lastBlock.kind === "paragraph") {
+      transformed[lastIdx] = createParagraph(
+        [...lastBlock.children, ...missingImageAtoms],
+        lastBlock.attrs,
+      );
+    } else {
+      transformed.push(createParagraph(missingImageAtoms));
+    }
+  }
+  return transformed;
 }
 
 function collectDocumentNumberingIds(doc: DocumentNode): number[] {
@@ -262,21 +379,22 @@ export function executeInboundPastePipeline(
 
   // Stage 2: Multi-carrier Fallback Parsing
   const degradations: string[] = [];
-  let usedCarrier: "private_json" | "html_fallback" | "plain_text_fallback" | null = null;
+  let usedCarrier:
+    | "private_json"
+    | "html_fallback"
+    | "plain_text_fallback"
+    | "resource_binary"
+    | null = null;
   let parsed: ParsedInboundFragment | null = null;
 
   if (!parsed && envelope.richBlocks && envelope.richBlocks.length > 0) {
     parsed = {
-      paragraphs: envelope.richBlocks.map((b) =>
-        b.kind === "paragraph"
-          ? b.children.map((c) => (c.kind === "text" ? c.text : "")).join("")
-          : "",
-      ),
+      paragraphs: paragraphsFromBlocks(envelope.richBlocks),
       richBlocks: envelope.richBlocks,
-      imageRefs: [],
+      imageRefs: [...(envelope.imageRefs ?? [])],
       bookmarks: [],
     };
-    usedCarrier = "private_json";
+    usedCarrier = envelope.richBlocksCarrier ?? "private_json";
   }
   if (!parsed && envelope.privateJson !== undefined) {
     parsed = tryParsePrivateJson(envelope.privateJson);
@@ -287,12 +405,47 @@ export function executeInboundPastePipeline(
     }
   }
   if (!parsed && envelope.html !== undefined) {
-    parsed = parseHtmlFallback(envelope.html);
-    if (parsed) usedCarrier = "html_fallback";
+    if (envelope.htmlParser) {
+      const htmlParsed = envelope.htmlParser(envelope.html);
+      if (htmlParsed) {
+        const htmlBlocks =
+          htmlParsed.blocks && htmlParsed.blocks.length > 0 ? htmlParsed.blocks : undefined;
+        const paragraphs =
+          htmlParsed.paragraphs && htmlParsed.paragraphs.length > 0
+            ? htmlParsed.paragraphs
+            : htmlBlocks
+              ? paragraphsFromBlocks(htmlBlocks)
+              : [""];
+        parsed = {
+          paragraphs,
+          ...(htmlBlocks ? { richBlocks: htmlBlocks } : {}),
+          imageRefs: [...(htmlParsed.imageRefs ?? []), ...(envelope.imageRefs ?? [])],
+          bookmarks: [],
+        };
+        usedCarrier = "html_fallback";
+      }
+    } else {
+      degradations.push("html_parser_not_configured_fell_back");
+    }
   }
   if (!parsed && envelope.plainText !== undefined) {
     parsed = normalizePlainText(envelope.plainText);
     if (parsed) usedCarrier = "plain_text_fallback";
+  }
+  if (
+    !parsed &&
+    ((envelope.resources && envelope.resources.length > 0) ||
+      (envelope.imageRefs && envelope.imageRefs.length > 0))
+  ) {
+    parsed = {
+      paragraphs: [""],
+      imageRefs: [
+        ...(envelope.imageRefs ?? []),
+        ...(envelope.resources ?? []).map((r) => r.localRefId),
+      ],
+      bookmarks: [],
+    };
+    usedCarrier = "resource_binary";
   }
 
   if (!parsed || !usedCarrier) {
@@ -303,11 +456,27 @@ export function executeInboundPastePipeline(
     };
   }
 
+  // Merge any attached binary resources into effective imageRefs (deduplicated, preserving order)
+  const effectiveImageRefSet = new Set<string>(parsed.imageRefs);
+  for (const refId of envelope.imageRefs ?? []) {
+    effectiveImageRefSet.add(refId);
+  }
+  for (const res of envelope.resources ?? []) {
+    effectiveImageRefSet.add(res.localRefId);
+  }
+  const effectiveImageRefs = [...effectiveImageRefSet];
+
+  // Auto-detect image overwrite from NodeSelection(inline_image) unless caller overrides explicitly
+  const isOverwritingExistingImage =
+    envelope.isOverwritingExistingImage ??
+    (state.selection.kind === "node" && state.selection.nodeKind === "inline_image");
+
   // Stage 3: Resource Ingress Staging Ledger BEFORE AST node conversion!
   const ledger = new Map<string, StagedResourceRecord>();
   for (const res of envelope.resources ?? []) {
-    if (res.bytes.byteLength > UNIFIED_IMAGE_MAX_BYTES) {
-      if (envelope.isOverwritingExistingImage) {
+    const effectiveByteLength = Math.max(res.bytes.byteLength, res.declaredByteLength ?? 0);
+    if (effectiveByteLength > UNIFIED_IMAGE_MAX_BYTES) {
+      if (isOverwritingExistingImage) {
         return {
           status: "rejected",
           denialCode: "RESOURCE_TOO_LARGE_20MB",
@@ -325,7 +494,7 @@ export function executeInboundPastePipeline(
 
     const fmt = sniffImageFormatByMagicBytes(res.bytes);
     if (!fmt) {
-      if (envelope.isOverwritingExistingImage) {
+      if (isOverwritingExistingImage) {
         // `G-failure-by-commit`: overwriting existing image with bad bytes rejects & preserves original!
         return {
           status: "rejected",
@@ -351,8 +520,8 @@ export function executeInboundPastePipeline(
   }
 
   // Enforce `G-failure-by-commit`: if overwriting an existing image and referenced asset is missing from payload, reject & preserve original!
-  if (envelope.isOverwritingExistingImage) {
-    for (const refId of parsed.imageRefs) {
+  if (isOverwritingExistingImage) {
+    for (const refId of effectiveImageRefs) {
       if (!ledger.has(refId)) {
         return {
           status: "rejected",
@@ -432,11 +601,6 @@ export function executeInboundPastePipeline(
   }
 
   // Validate & group comment_ref placements Fail-Closed (no silent clamping!)
-  interface PlacedCommentRef {
-    readonly id: string;
-    readonly relOffset: number;
-    readonly order: number;
-  }
   const commentRefsByParagraph = new Map<number, PlacedCommentRef[]>();
   for (let i = 0; i < reconciled.commentRefs.length; i += 1) {
     const cref = reconciled.commentRefs[i]!;
@@ -487,7 +651,7 @@ export function executeInboundPastePipeline(
     }
 
     if (idx === parsed.paragraphs.length - 1) {
-      for (const refId of parsed.imageRefs) {
+      for (const refId of effectiveImageRefs) {
         const rec = ledger.get(refId);
         inlines.push(
           createAtom("inline_image", {
@@ -503,6 +667,18 @@ export function executeInboundPastePipeline(
     const paraAttrs: ParagraphAttrs = targetNumId !== undefined ? { listNumId: targetNumId } : {};
     return createParagraph(inlines, paraAttrs);
   });
+
+  // Apply reconciled numbering, remapped comment_ref IDs (including table cells), and staged inline_image atoms to richBlocks
+  const richBlocks: readonly BlockNode[] | undefined = parsed.richBlocks
+    ? reconcileRichBlocks(
+        parsed.richBlocks,
+        reconciled,
+        commentRefsByParagraph,
+        singleImplicitNumId,
+        effectiveImageRefs,
+        ledger,
+      )
+    : undefined;
 
   const steps: Step[] = [];
   let replaceFrom: number;
@@ -555,7 +731,6 @@ export function executeInboundPastePipeline(
     }
   }
 
-  const richBlocks = parsed.richBlocks;
   const hasStructuralBlockInRich = Boolean(
     richBlocks?.some((b) => b.kind === "table" || b.kind === "section_break"),
   );

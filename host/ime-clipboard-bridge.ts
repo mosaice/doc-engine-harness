@@ -1,5 +1,9 @@
+import { sanitizeHtmlFragment } from "../src/adapters/codecs/index.ts";
+import { type RawResourceAsset, UNIFIED_IMAGE_MAX_BYTES } from "../src/l1-input/index.ts";
 import { TEST_IDS } from "./test-ids.ts";
 import type { ClipboardPastePayload, ClipboardSerializeResult } from "./types.ts";
+
+export { sanitizeHtmlFragment as sanitizeInboundHtml };
 
 export type EditorKeyAction =
   | { readonly type: "enter" }
@@ -19,9 +23,24 @@ export type EditorKeyAction =
   | { readonly type: "undo" }
   | { readonly type: "redo" };
 
+export interface ClipboardFileLike {
+  readonly name?: string;
+  readonly type?: string;
+  readonly size?: number;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface ClipboardItemLike {
+  readonly kind?: string;
+  readonly type?: string;
+  getAsFile(): ClipboardFileLike | null;
+}
+
 export interface ClipboardDataLike {
   getData(format: string): string;
   setData(format: string, data: string): void;
+  readonly files?: ArrayLike<ClipboardFileLike> | null;
+  readonly items?: ArrayLike<ClipboardItemLike> | null;
 }
 
 export interface BridgeEventLike {
@@ -105,55 +124,25 @@ export interface ImeClipboardBridgeOptions {
 
 const DOCENGINE_CLIPBOARD_MIME = "application/x-docengine-json";
 
-const FORBIDDEN_HTML_TAGS = new Set([
-  "script",
-  "style",
-  "iframe",
-  "object",
-  "embed",
-  "link",
-  "meta",
-  "base",
-  "form",
-]);
-
-/**
- * Sanitizes inbound HTML using an inert `DOMParser` document (never touching live DOM `innerHTML`).
- * Falls back to a conservative tag/script strip when `DOMParser` is unavailable.
- */
-export function sanitizeInboundHtml(rawHtml: string): string {
-  if (typeof DOMParser !== "undefined") {
-    const parser = new DOMParser();
-    const inertDoc = parser.parseFromString(rawHtml, "text/html");
-    const walk = (root: ParentNode): void => {
-      const children = Array.from(root.children);
-      for (const el of children) {
-        const tag = el.tagName.toLowerCase();
-        if (FORBIDDEN_HTML_TAGS.has(tag)) {
-          el.remove();
-          continue;
-        }
-        for (const attr of Array.from(el.attributes)) {
-          const name = attr.name.toLowerCase();
-          const val = attr.value.trim().toLowerCase();
-          if (
-            name.startsWith("on") ||
-            ((name === "href" || name === "src" || name === "xlink:href") &&
-              val.startsWith("javascript:"))
-          ) {
-            el.removeAttribute(attr.name);
-          }
-        }
-        walk(el);
-      }
-    };
-    walk(inertDoc.body);
-    return inertDoc.body.innerHTML;
+function extractClipboardFiles(data: ClipboardDataLike): ClipboardFileLike[] {
+  const files: ClipboardFileLike[] = [];
+  if (data.files && data.files.length > 0) {
+    for (let i = 0; i < data.files.length; i += 1) {
+      const file = data.files[i];
+      if (file) files.push(file);
+    }
+    return files;
   }
-
-  return rawHtml
-    .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  if (data.items && data.items.length > 0) {
+    for (let i = 0; i < data.items.length; i += 1) {
+      const item = data.items[i];
+      if (!item) continue;
+      if (item.kind !== undefined && item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  return files;
 }
 
 function classifyKeyAction(e: KeydownEventLike): EditorKeyAction | null {
@@ -197,7 +186,8 @@ function classifyKeyAction(e: KeydownEventLike): EditorKeyAction | null {
  * - Zero focus stealing: NEVER auto-refocuses on `blur`.
  * - Blink + WebKit safe CJK IME lifecycle with `justEndedComposition` microtask guard.
  * - `keydown` first-line IME composition guard (`inComposition || e.isComposing || e.keyCode === 229`).
- * - Native `copy` / `cut` / `paste` routing with inert `DOMParser` HTML sanitization.
+ * - Native `copy` / `cut` / `paste` routing with single-exit `parse5` AST HTML sanitization
+ *   and binary `clipboardData.files`/`items` staging for kernel magic-byte sniffing.
  */
 function wrapHtmlTextarea(el: HTMLTextAreaElement): TextareaLike {
   const listenersByType = new Map<string, Map<(event: unknown) => void, EventListener>>();
@@ -254,6 +244,8 @@ export class ImeClipboardBridge {
   private justEndedComposition = false;
   private focused = false;
   private destroyed = false;
+  private nextResourceSeq = 1;
+  private pasteSeq = 0;
 
   private readonly onCompositionStartBound: (ev: unknown) => void;
   private readonly onCompositionUpdateBound: (ev: unknown) => void;
@@ -479,19 +471,69 @@ export class ImeClipboardBridge {
     this.handlers.onCut();
   }
 
+  private async readClipboardFilesAsResources(
+    files: readonly ClipboardFileLike[],
+  ): Promise<RawResourceAsset[]> {
+    const settled = await Promise.all(
+      files.map(async (file): Promise<RawResourceAsset | null> => {
+        const localRefId = `clip_res_${this.nextResourceSeq++}`;
+        const claimedFileName =
+          typeof file.name === "string" && file.name.length > 0 ? file.name : undefined;
+        // Avoid buffering multi-hundred-MB files into RAM while still enforcing the 20MB ledger cap in Stage 3
+        if (typeof file.size === "number" && file.size > UNIFIED_IMAGE_MAX_BYTES) {
+          return {
+            localRefId,
+            bytes: new Uint8Array(0),
+            declaredByteLength: file.size,
+            ...(claimedFileName !== undefined ? { claimedFileName } : {}),
+          };
+        }
+        try {
+          const buf = await file.arrayBuffer();
+          return {
+            localRefId,
+            bytes: new Uint8Array(buf),
+            ...(typeof file.size === "number" ? { declaredByteLength: file.size } : {}),
+            ...(claimedFileName !== undefined ? { claimedFileName } : {}),
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return settled.filter((item): item is RawResourceAsset => item !== null);
+  }
+
   private handlePaste(e: ClipboardEventLike): void {
     e.preventDefault();
     const data = e.clipboardData;
     if (!data) return;
+    const seq = ++this.pasteSeq;
     const privateJson = data.getData(DOCENGINE_CLIPBOARD_MIME) || undefined;
     const rawHtml = data.getData("text/html") || undefined;
     const plainText = data.getData("text/plain") || undefined;
-    const html = rawHtml !== undefined ? sanitizeInboundHtml(rawHtml) : undefined;
-    const payload: ClipboardPastePayload = {
+    const html = rawHtml !== undefined ? sanitizeHtmlFragment(rawHtml) : undefined;
+    const basePayload: ClipboardPastePayload = {
       ...(privateJson !== undefined ? { privateJson } : {}),
       ...(html !== undefined ? { html } : {}),
       ...(plainText !== undefined ? { plainText } : {}),
     };
-    this.handlers.onPaste(payload);
+
+    const files = extractClipboardFiles(data);
+    if (files.length === 0) {
+      this.handlers.onPaste(basePayload);
+      return;
+    }
+
+    void this.readClipboardFilesAsResources(files)
+      .then((resources) => {
+        // Drop stale async paste if bridge was destroyed or a newer paste superseded it
+        if (this.destroyed || seq !== this.pasteSeq) return;
+        this.handlers.onPaste({
+          ...basePayload,
+          ...(resources.length > 0 ? { resources } : {}),
+        });
+      })
+      .catch(() => {});
   }
 }

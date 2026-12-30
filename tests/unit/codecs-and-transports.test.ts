@@ -8,9 +8,9 @@ import {
   isBroadcastWireMessage,
   type LeaderLeaseProvider,
   MarkdownCodec,
+  parseHtmlClipboardFragment,
   parseHtmlFragmentToBlocks,
-  SandboxFlightQueueTransport,
-  StandaloneTransport,
+  sanitizeHtmlFragment,
   serializeBlocksToHtmlFragment,
 } from "../../src/adapters/index.ts";
 import {
@@ -30,6 +30,8 @@ import {
 import { Slice } from "../../src/l5-step/index.ts";
 import { CollabNetworkSandbox } from "../../src/l7-collab/index.ts";
 import type { HeaderFooterCatalog } from "../../src/l8-layout/header-footer.ts";
+import { SandboxFlightQueueTransport } from "../helpers/sandbox-transport.ts";
+import { StandaloneTransport } from "../helpers/standalone-transport.ts";
 
 class InMemoryBus implements BroadcastMessageBus {
   private readonly listeners = new Set<(msg: BroadcastWireMessage) => void>();
@@ -323,6 +325,60 @@ describe("DocumentCodecs (.docjson, .md, HTML clipboard)", () => {
     expect(serialized).toContain("<ul><li>item1</li><li>item2</li></ul>");
     expect(serialized).toContain("<table><tr><th>H</th></tr><tr><td>D</td></tr></table>");
   });
+
+  it("unifies HTML sanitization across sanitizeHtmlFragment, parseHtmlClipboardFragment, and XSS evasion vectors", () => {
+    const vectors = [
+      `<script>alert(1)</script><p>ok</p>`,
+      `<svg/onload=alert(1)><script>alert(2)</script></svg><p>ok</p>`,
+      `<math><mtext><script>alert(1)</script></mtext></math><p>ok</p>`,
+      `<iframe srcdoc="<script>alert(1)</script>"></iframe><p>ok</p>`,
+      `<form action="javascript:alert(1)"><input onfocus=alert(1)></form><p>ok</p>`,
+      `<template><script>alert(1)</script></template><noscript><img src=x onerror=alert(1)></noscript><p>ok</p>`,
+      `<p><a href="&#x6a;avascript:alert(1)">link1</a><a href="java&#x09;script:alert(1)">link2</a><a href="data:text/html,<script>alert(1)</script>">link3</a></p>`,
+      `<p><span style="color:red;background:url(javascript:alert(1));font-family:expression(alert(1))">styled</span></p>`,
+      `<p><img src="x" onerror="alert(1)"><img data-ref="img_ok" src="javascript:alert(1)" onerror="alert(2)"></p>`,
+      `<scr<script>ipt>alert(1)</scr</script>ipt><p>ok</p>`,
+    ];
+
+    for (const raw of vectors) {
+      const sanitized = sanitizeHtmlFragment(raw);
+      expect(sanitized.toLowerCase()).not.toContain("<script");
+      expect(sanitized.toLowerCase()).not.toContain("<iframe");
+      expect(sanitized.toLowerCase()).not.toContain("<svg");
+      expect(sanitized.toLowerCase()).not.toContain("<math");
+      expect(sanitized.toLowerCase()).not.toContain("<form");
+      expect(sanitized.toLowerCase()).not.toContain("onerror");
+      expect(sanitized.toLowerCase()).not.toContain("onload");
+      expect(sanitized.toLowerCase()).not.toContain("onfocus");
+      expect(sanitized.toLowerCase()).not.toContain("javascript:");
+      expect(sanitized.toLowerCase()).not.toContain("data:text/html");
+      expect(sanitized.toLowerCase()).not.toContain("expression(");
+      expect(sanitized.toLowerCase()).not.toContain("url(");
+    }
+
+    // Safe data-ref survives sanitizeHtmlFragment and parseHtmlClipboardFragment while stripping src/onerror
+    const imgHtml = `<p>Cap<img data-ref="img_safe_1" src="javascript:alert(1)" onerror="evil()"></p>`;
+    const sanitizedImg = sanitizeHtmlFragment(imgHtml);
+    expect(sanitizedImg).toContain('data-ref="img_safe_1"');
+    expect(sanitizedImg).not.toContain("src=");
+    expect(sanitizedImg).not.toContain("onerror");
+
+    const parsedImg = parseHtmlClipboardFragment(imgHtml);
+    expect(parsedImg).not.toBeNull();
+    expect(parsedImg?.imageRefs).toEqual(["img_safe_1"]);
+
+    // Pure XSS fragment yields empty sanitized HTML and null parsed clipboard fragment
+    expect(sanitizeHtmlFragment("<script>evil()</script><style>a{}</style>")).toBe("");
+    expect(parseHtmlClipboardFragment("<script>evil()</script>")).toBeNull();
+
+    // Valid safe href & safe inline color are preserved
+    const safeSpan = sanitizeHtmlFragment(
+      `<p><a href="https://example.com" title="Docs">Link</a> <span style="color:#112233;font-size:16px">Red</span></p>`,
+    );
+    expect(safeSpan).toContain('href="https://example.com"');
+    expect(safeSpan).toContain("color:#112233");
+    expect(safeSpan).toContain("font-size:16px");
+  });
 });
 
 describe("CollabTransports & BroadcastSequencerCore", () => {
@@ -531,6 +587,24 @@ describe("CollabTransports & BroadcastSequencerCore", () => {
     expect(extractPlainText(tabC.getState().doc)).toBe("BODY!123");
     const hdrC = tabC.getSubflowZoneDoc("header:default");
     expect(hdrC && extractPlainText(hdrC)).toBe("HXYZDR");
+
+    // Concurrent stale subflow proposal from Tab B (at baseVersion 0) rebases cleanly on leader Tab A
+    bus.publish({
+      kind: "SUBFLOW_PROPOSE",
+      term: tabA.getTerm(),
+      clientId: "tab_b",
+      reqId: "stale_sf_1",
+      zoneId: "header:default",
+      sectionIndex: 0,
+      baseVersion: 0,
+      steps: [{ kind: "replace", from: 4, to: 4, slice: new Slice([createText("!")], 0, 0) }],
+    });
+    expect(tabA.getSubflowZoneVersion("header:default")).toBe(2);
+    expect(tabB.getSubflowZoneVersion("header:default")).toBe(2);
+    const hdrA2 = tabA.getSubflowZoneDoc("header:default");
+    const hdrB2 = tabB.getSubflowZoneDoc("header:default");
+    expect(hdrA2 && extractPlainText(hdrA2)).toBe("HXYZDR!");
+    expect(hdrB2 && extractPlainText(hdrB2)).toBe("HXYZDR!");
 
     tabA.dispose();
     tabB.dispose();

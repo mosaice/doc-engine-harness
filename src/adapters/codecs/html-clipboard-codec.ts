@@ -40,6 +40,16 @@ const DROPPED_SUBTREE_TAGS = new Set([
   "template",
   "svg",
   "math",
+  "form",
+  "link",
+  "meta",
+  "base",
+  "applet",
+  "title",
+  "textarea",
+  "xmp",
+  "noembed",
+  "noframes",
 ]);
 
 const ALLOWED_TAGS = new Set([
@@ -73,6 +83,17 @@ const ALLOWED_TAGS = new Set([
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml" as ElementNode["namespaceURI"];
 
+function isSafeResourceRef(raw: string): boolean {
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 256 && /^[a-zA-Z0-9._:/-]+$/.test(trimmed);
+}
+
+export interface ParsedHtmlClipboardFragment {
+  readonly blocks: readonly BlockNode[];
+  readonly imageRefs: readonly string[];
+  readonly sanitizedHtml: string;
+}
+
 function isElement(node: ChildNode): node is ElementNode {
   return "tagName" in node;
 }
@@ -102,6 +123,58 @@ function getElementAttr(node: ElementNode, name: string): string | undefined {
   return undefined;
 }
 
+function parseSafeLinkAttrs(
+  node: ElementNode,
+): { readonly href: string; readonly title?: string } | null {
+  const href = getElementAttr(node, "href")?.trim();
+  if (!href || !isSafeHref(href)) return null;
+  const title = getElementAttr(node, "title")?.trim();
+  return title && title.length > 0 ? { href, title } : { href };
+}
+
+interface ParsedSpanStyle {
+  readonly color?: string;
+  readonly backgroundColor?: string;
+  readonly fontSizePx?: number;
+  readonly fontFamily?: string;
+}
+
+function parseSafeSpanStyle(node: ElementNode): ParsedSpanStyle {
+  const style = getElementAttr(node, "style");
+  if (!style) return {};
+  let color: string | undefined;
+  let backgroundColor: string | undefined;
+  let fontSizePx: number | undefined;
+  let fontFamily: string | undefined;
+  for (const decl of style.split(";")) {
+    const colon = decl.indexOf(":");
+    if (colon === -1) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+    if (prop === "color" && isSafeCssColor(val)) {
+      color = val;
+    } else if (prop === "background-color" && isSafeCssColor(val)) {
+      backgroundColor = val;
+    } else if (prop === "font-size") {
+      const pxMatch = /^(\d+(?:\.\d+)?)px$/i.exec(val);
+      if (pxMatch) {
+        const sizePx = Number(pxMatch[1]);
+        if (Number.isFinite(sizePx) && sizePx >= 6 && sizePx <= 200) {
+          fontSizePx = sizePx;
+        }
+      }
+    } else if (prop === "font-family" && isSafeCssFontFamily(val)) {
+      fontFamily = val;
+    }
+  }
+  return {
+    ...(color !== undefined ? { color } : {}),
+    ...(backgroundColor !== undefined ? { backgroundColor } : {}),
+    ...(fontSizePx !== undefined ? { fontSizePx } : {}),
+    ...(fontFamily !== undefined ? { fontFamily } : {}),
+  };
+}
+
 function extractMarksFromElement(node: ElementNode, tag: string): readonly Mark[] {
   const marks: Mark[] = [];
   const simple = mapTagToMark(tag);
@@ -109,42 +182,28 @@ function extractMarksFromElement(node: ElementNode, tag: string): readonly Mark[
     marks.push(simple);
   }
   if (tag === "a") {
-    const href = getElementAttr(node, "href")?.trim();
-    if (href && isSafeHref(href)) {
-      const title = getElementAttr(node, "title")?.trim();
+    const link = parseSafeLinkAttrs(node);
+    if (link) {
       marks.push({
         type: "link",
         attrs: {
-          href,
-          ...(title && title.length > 0 ? { title } : {}),
+          href: link.href,
+          ...(link.title !== undefined ? { title: link.title } : {}),
         },
       });
     }
   }
   if (tag === "span") {
-    const style = getElementAttr(node, "style");
-    if (style) {
-      for (const decl of style.split(";")) {
-        const colon = decl.indexOf(":");
-        if (colon === -1) continue;
-        const prop = decl.slice(0, colon).trim().toLowerCase();
-        const val = decl.slice(colon + 1).trim();
-        if (prop === "color" && isSafeCssColor(val)) {
-          marks.push({ type: "text_color", attrs: { color: val } });
-        } else if (prop === "background-color" && isSafeCssColor(val)) {
-          marks.push({ type: "highlight", attrs: { color: val } });
-        } else if (prop === "font-size") {
-          const pxMatch = /^(\d+(?:\.\d+)?)px$/i.exec(val);
-          if (pxMatch) {
-            const sizePx = Number(pxMatch[1]);
-            if (Number.isFinite(sizePx) && sizePx >= 6 && sizePx <= 200) {
-              marks.push({ type: "font_size", attrs: { sizePx } });
-            }
-          }
-        } else if (prop === "font-family" && isSafeCssFontFamily(val)) {
-          marks.push({ type: "font_family", attrs: { family: val } });
-        }
-      }
+    const s = parseSafeSpanStyle(node);
+    if (s.color !== undefined) marks.push({ type: "text_color", attrs: { color: s.color } });
+    if (s.backgroundColor !== undefined) {
+      marks.push({ type: "highlight", attrs: { color: s.backgroundColor } });
+    }
+    if (s.fontSizePx !== undefined) {
+      marks.push({ type: "font_size", attrs: { sizePx: s.fontSizePx } });
+    }
+    if (s.fontFamily !== undefined) {
+      marks.push({ type: "font_family", attrs: { family: s.fontFamily } });
     }
   }
   return marks;
@@ -164,18 +223,115 @@ function isHeadingTag(tag: string): boolean {
   );
 }
 
+function sanitizeElementAttrs(
+  node: ElementNode,
+  tag: string,
+): Array<{ name: string; value: string }> {
+  if (tag === "a") {
+    const link = parseSafeLinkAttrs(node);
+    if (!link) return [];
+    const attrs: Array<{ name: string; value: string }> = [{ name: "href", value: link.href }];
+    if (link.title !== undefined) attrs.push({ name: "title", value: link.title });
+    return attrs;
+  }
+  if (tag === "span") {
+    const s = parseSafeSpanStyle(node);
+    const safeDecls: string[] = [];
+    if (s.color !== undefined) safeDecls.push(`color:${s.color}`);
+    if (s.backgroundColor !== undefined) safeDecls.push(`background-color:${s.backgroundColor}`);
+    if (s.fontSizePx !== undefined) safeDecls.push(`font-size:${s.fontSizePx}px`);
+    if (s.fontFamily !== undefined) safeDecls.push(`font-family:${s.fontFamily}`);
+    return safeDecls.length > 0 ? [{ name: "style", value: safeDecls.join(";") }] : [];
+  }
+  if (tag === "img") {
+    const ref = getElementAttr(node, "data-ref")?.trim();
+    return ref && isSafeResourceRef(ref) ? [{ name: "data-ref", value: ref }] : [];
+  }
+  return [];
+}
+
+function buildSanitizedFragmentAst(rawHtml: string): DocumentFragmentNode {
+  const inputFragment = parseFragment(rawHtml);
+  const outFragment: DocumentFragmentNode = {
+    nodeName: "#document-fragment",
+    childNodes: [],
+  };
+
+  const sanitizeNodes = (
+    nodes: readonly ChildNode[],
+    parent: DocumentFragmentNode | ElementNode,
+  ): ChildNode[] => {
+    const out: ChildNode[] = [];
+    for (const node of nodes) {
+      if (isTextNode(node)) {
+        if (node.value.length > 0) {
+          out.push(makeTextNode(node.value, parent));
+        }
+        continue;
+      }
+      if (!isElement(node)) continue; // Drops comments, doctypes, etc.
+      const tag = node.tagName.toLowerCase();
+      if (DROPPED_SUBTREE_TAGS.has(tag)) continue;
+
+      if (tag === "img") {
+        const safeAttrs = sanitizeElementAttrs(node, tag);
+        if (safeAttrs.length > 0) {
+          out.push(makeElement("img", parent, undefined, safeAttrs));
+        }
+        continue;
+      }
+
+      if (!ALLOWED_TAGS.has(tag)) {
+        out.push(...sanitizeNodes(node.childNodes, parent));
+        continue;
+      }
+
+      const safeAttrs = sanitizeElementAttrs(node, tag);
+      const cleanEl = makeElement(
+        tag,
+        parent,
+        (el) => sanitizeNodes(node.childNodes, el),
+        safeAttrs,
+      );
+      out.push(cleanEl);
+    }
+    return out;
+  };
+
+  outFragment.childNodes = sanitizeNodes(inputFragment.childNodes, outFragment);
+  return outFragment;
+}
+
 /**
- * Pure AST-based HTML fragment sanitizer & parser powered by `parse5`.
- * Completely drops `<script>`, `<style>`, comments, and all attributes (`on*`, `javascript:`, etc.)
- * at the AST level with zero regex HTML parsing.
+ * Single authoritative HTML fragment sanitizer powered exclusively by `parse5` AST.
+ * Drops dangerous subtrees (`script`, `style`, `svg`, `iframe`, `math`, `form`, etc.),
+ * strips all comments/event handlers/unsafe URLs/raw styles, and re-serializes strictly
+ * allowlisted tags and validated attributes.
  */
-export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
-  if (typeof html !== "string" || html.trim().length === 0) {
-    return [buildParagraphFromInlines([])];
+export function sanitizeHtmlFragment(rawHtml: string): string {
+  if (typeof rawHtml !== "string" || rawHtml.trim().length === 0) {
+    return "";
+  }
+  return serialize(buildSanitizedFragmentAst(rawHtml));
+}
+
+/**
+ * Parses and sanitizes an inbound HTML clipboard fragment via the single `parse5` AST exit,
+ * returning structured L0 blocks, referenced `data-ref` image IDs, and sanitized HTML.
+ * Returns `null` when the sanitized fragment has neither textual/structural content nor image refs.
+ */
+export function parseHtmlClipboardFragment(rawHtml: string): ParsedHtmlClipboardFragment | null {
+  if (typeof rawHtml !== "string" || rawHtml.trim().length === 0) {
+    return null;
   }
 
-  const fragment = parseFragment(html);
+  const fragment = buildSanitizedFragmentAst(rawHtml);
+  const sanitizedHtml = serialize(fragment);
+  if (sanitizedHtml.trim().length === 0) {
+    return null;
+  }
   const blocks: BlockNode[] = [];
+  const imageRefs: string[] = [];
   const listStack: number[] = [];
 
   let activeParaAttrs: ParagraphAttrs | null = null;
@@ -188,6 +344,13 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
     }
     activeParaAttrs = null;
     activeInlines = [];
+  };
+
+  const collectImageRef = (node: ElementNode): void => {
+    const ref = getElementAttr(node, "data-ref")?.trim();
+    if (ref && isSafeResourceRef(ref)) {
+      imageRefs.push(ref);
+    }
   };
 
   const collectInlineChildren = (
@@ -205,6 +368,11 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
       if (!isElement(node)) continue; // Drops comments, doctypes, etc.
       const tag = node.tagName.toLowerCase();
       if (DROPPED_SUBTREE_TAGS.has(tag)) continue;
+
+      if (tag === "img") {
+        collectImageRef(node);
+        continue;
+      }
 
       if (tag === "br") {
         target.push(createAtom("hard_break"));
@@ -271,6 +439,11 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
       const tag = node.tagName.toLowerCase();
       if (DROPPED_SUBTREE_TAGS.has(tag)) continue;
 
+      if (tag === "img") {
+        collectImageRef(node);
+        continue;
+      }
+
       if (!ALLOWED_TAGS.has(tag)) {
         // Unwrap unknown non-dangerous elements and discard attributes.
         walkBlockChildren(node.childNodes, marks);
@@ -330,7 +503,29 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
 
   walkBlockChildren(fragment.childNodes, canonicalizeMarks([]));
   flushTopParagraph();
-  return blocks.length > 0 ? blocks : [buildParagraphFromInlines([])];
+
+  const hasBlockContent = blocks.some((b) =>
+    b.kind === "paragraph" ? b.children.length > 0 : true,
+  );
+  if (!hasBlockContent && imageRefs.length === 0) {
+    return null;
+  }
+
+  return {
+    blocks: blocks.length > 0 ? blocks : [buildParagraphFromInlines([])],
+    imageRefs,
+    sanitizedHtml,
+  };
+}
+
+/**
+ * Pure AST-based HTML fragment sanitizer & parser powered by `parse5`.
+ * Completely drops `<script>`, `<style>`, comments, and all attributes (`on*`, `javascript:`, etc.)
+ * at the AST level with zero regex HTML parsing.
+ */
+export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
+  const parsed = parseHtmlClipboardFragment(html);
+  return parsed ? parsed.blocks : [buildParagraphFromInlines([])];
 }
 
 function makeTextNode(value: string, parentNode: DocumentFragmentNode | ElementNode): TextNode {
