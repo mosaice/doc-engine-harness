@@ -13,15 +13,21 @@ import {
   type FloatingObstacleSpec,
   type InlineNode,
   type SectionProps,
-} from "../l0-model/index.ts";
-import { applyStep, getStepMap, Mapping, type ReplaceStep, Slice } from "../l5-step/index.ts";
+} from "../../src/l0-model/index.ts";
+import {
+  applyStep,
+  getStepMap,
+  Mapping,
+  type ReplaceStep,
+  Slice,
+} from "../../src/l5-step/index.ts";
 import {
   hitTestPagePoint,
   type LayoutSnapshot,
   layoutDocument,
   queryCaretGeometry,
   resolveEffectivePageTokenDelta,
-} from "./layout-engine.ts";
+} from "../../src/l8-layout/index.ts";
 
 export type PerformanceBudgetDiagnosticCode = keyof typeof perfBudgetsJson.diagnostics;
 

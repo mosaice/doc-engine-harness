@@ -3,7 +3,7 @@
 Architectural map and hard rules for agents working in `doc-engine-harness`.
 Keep this file under 80 lines (Progressive Disclosure). Read deeper specs on demand:
 - Layer interfaces & DAG: `docs/01-nine-layer-architecture.md`
-- 10-domain rule ownership: `docs/02-capability-ownership-matrix.md`
+- 9-domain rule ownership: `docs/02-capability-ownership-matrix.md`
 - 12 ADRs & rejected traps: `docs/03-adr-catalog.md`
 - Open-source adversarial review: `docs/04-adversarial-open-source-review.md`
 
@@ -33,18 +33,16 @@ pnpm dev              # Launch interactive dual-pane Architecture Inspector Work
 | Dual-tree `BreakToken` pagination, early-exit `===`, field `hitTest` | `src/l8-layout/` |
 | `PageViewPlacement` whitespace crop, `paintFormOf`, read-only toolbar VM | `src/l9-view/` |
 | Pointer/IME/Clipboard staging pipeline & Format-Painter statechart | `src/l1-input/` |
-| OOXML `wp:anchor` & legacy VML/watermark anti-corruption | `spec/ooxml-vml-anticorruption.json` -> `src/adapters/ooxml-dialect/ooxml-vml-anticorruption.ts` |
 | 6-category cross-doc dependency reconciliation | `spec/dependency-reconciliation.json` -> `src/l1-input/dependency-reconciliation.ts` |
 | UAX #9 BiDi classification, visual reordering & split-caret affinity | `spec/bidi-direction.json` -> `src/l8-layout/bidi.ts` |
 | Cross-page `rowSpan`/`colSpan` 2D table grid solver & paginator | `src/l8-layout/table-grid.ts` (shared primitives in `src/l8-layout/primitives.ts`) |
 | Header/Footer subflows, `linkToPrevious` & isolated subflow sessions | `spec/header-footer-subflow.json` -> `src/l8-layout/header-footer.ts` + `src/l1-input/subflow-session.ts` |
-| 65-page / 167-float perf budgets & incremental layout equivalence | `spec/performance-budgets.json` -> `src/l8-layout/perf-harness.ts` |
+| 65-page / 167-float perf budgets & incremental layout equivalence | `spec/performance-budgets.json` -> `tests/perf/perf-harness.ts` |
 | Step-delta transaction time-travel log & cursor scrub | `src/l6-history/time-travel.ts` |
 | Deterministic N-peer OT flight-queue network sandbox | `src/l7-collab/network-sandbox.ts` |
 | Interactive Paged Editor & Architecture Lab UI (mounts `mountEditor`) | `workbench/App.tsx` + `workbench/components/` + `workbench/live-sync.ts` |
 | Pluggable codecs (`CanonicalJsonCodec`, `MarkdownCodec`, `HtmlClipboardCodec`) | `src/adapters/codecs/` |
 | Zero-backend multi-tab OT sequencer (`BroadcastSequencerCore`) | `src/adapters/transports/broadcast-sequencer.ts` |
-| Evicted OOXML/legacy dialect compatibility adapter | `src/adapters/ooxml-dialect/` |
 | Embeddable browser runtime host (`mountEditor`, `CanvasTextMeasurer`, IME/Clipboard/Pointer) | `host/` |
 
 ## Hard Prohibitions (Enforced by Compiler & `pnpm gate`)

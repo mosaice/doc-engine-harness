@@ -20,7 +20,7 @@ import { type CommandParams, executeCommand } from "../../src/l3-commands/index.
 import type { EngineStateSnapshot } from "../../src/l4-arbitration/index.ts";
 import { getStepMap, Mapping } from "../../src/l5-step/index.ts";
 import { layoutDocument } from "../../src/l8-layout/index.ts";
-import { compareIncrementalVsColdLayout } from "../../src/l8-layout/perf-harness.ts";
+import { compareIncrementalVsColdLayout } from "../perf/perf-harness.ts";
 
 type EditOpKind =
   "insert_text" | "enter_key" | "delete_backward" | "insert_section_break" | "insert_page_number";

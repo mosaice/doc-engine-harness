@@ -13,7 +13,8 @@ import {
   type InlineNode,
   nodeSize,
 } from "../src/l0-model/index.ts";
-import { build65Page167FloatCorpus, type HeaderFooterCatalog } from "../src/l8-layout/index.ts";
+import type { HeaderFooterCatalog } from "../src/l8-layout/index.ts";
+import { build65Page167FloatCorpus } from "../tests/perf/perf-harness.ts";
 import type { Locale } from "./i18n.ts";
 
 export type TemplateId =

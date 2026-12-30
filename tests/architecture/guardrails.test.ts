@@ -170,39 +170,6 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
     });
   });
 
-  it("9. catches G-SOLE-WP-ANCHOR-CONSTRUCTOR outside ooxml-vml-anticorruption.ts while allowing sole constructor", () => {
-    withMutatedWorkspace((tmpDir) => {
-      const baselineViolations = runArchAstGuard(tmpDir);
-      expect(baselineViolations.filter((v) => v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR")).toEqual(
-        [],
-      );
-
-      // String literal injection
-      appendToFile(
-        tmpDir,
-        "src/l3-commands/commands.ts",
-        'export const rogueAnchorStr = "<wp:anchor distT=\\"0\\"></wp:anchor>";',
-      );
-      // NoSubstitutionTemplateLiteral injection
-      appendToFile(
-        tmpDir,
-        "src/l3-commands/commands.ts",
-        'export const rogueAnchorNoSub = `<wp:anchor distT="0"></wp:anchor>`;',
-      );
-      // TemplateExpression injection
-      appendToFile(
-        tmpDir,
-        "src/l3-commands/commands.ts",
-        `${'export const rogueAnchorTpl = (x: number) => `<wp:anchor distT="$'}{x}"></wp:anchor>\`;`,
-      );
-      const violations = runArchAstGuard(tmpDir).filter(
-        (v) =>
-          v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR" && v.file === "src/l3-commands/commands.ts",
-      );
-      expect(violations.length).toBe(3);
-    });
-  });
-
   it("10. catches no-kernel-to-adapters when l8-layout imports src/adapters", () => {
     withMutatedWorkspace((tmpDir) => {
       appendToFile(
@@ -255,22 +222,6 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
           v.file === "src/adapters/codecs/canonical-json-codec.ts",
       );
       expect(violations.length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  it("14. catches G-SOLE-WP-ANCHOR-CONSTRUCTOR when <wp:anchor appears in src/l1-input", () => {
-    withMutatedWorkspace((tmpDir) => {
-      appendToFile(
-        tmpDir,
-        "src/l1-input/clipboard-staging.ts",
-        'export const _mutWp = "<wp:anchor distT=\\"0\\"></wp:anchor>";',
-      );
-      const violations = runArchAstGuard(tmpDir).filter(
-        (v) =>
-          v.rule === "G-SOLE-WP-ANCHOR-CONSTRUCTOR" &&
-          v.file === "src/l1-input/clipboard-staging.ts",
-      );
-      expect(violations.length).toBe(1);
     });
   });
 
