@@ -165,6 +165,12 @@ describe("L0 marks — edge validation, normalization identity, and serializatio
         type: "font_size",
         attrs: { size: 14, bold: true, label: "h1", optional: undefined },
       }),
+    ).toBe(false);
+    expect(
+      isValidMark({
+        type: "font_size",
+        attrs: { sizePx: 14, optional: undefined },
+      }),
     ).toBe(true);
   });
 

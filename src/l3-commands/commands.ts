@@ -749,6 +749,13 @@ function executeSetMark(
   }
   const { doc, selection } = state;
   const normalized = normalizeMark(mark);
+  if (
+    op === "add" &&
+    !isSimpleMarkType(getMarkType(normalized)) &&
+    typeof normalized === "string"
+  ) {
+    return denialResponse("INVALID_MARK_PAYLOAD");
+  }
   if (selection.empty) {
     const active = activeMarksAtSelection(doc, selection);
     const nextMarks = op === "add" ? addMark(active, normalized) : removeMark(active, normalized);
@@ -1608,6 +1615,10 @@ export function applyFormatPainterMarks(
   }
   for (const mark of targetMarks) {
     if (!isValidMark(mark)) {
+      return denialResponse("INVALID_MARK_PAYLOAD");
+    }
+    const normalized = normalizeMark(mark);
+    if (!isSimpleMarkType(getMarkType(normalized)) && typeof normalized === "string") {
       return denialResponse("INVALID_MARK_PAYLOAD");
     }
   }

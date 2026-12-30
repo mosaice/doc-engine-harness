@@ -13,6 +13,8 @@ import {
   DEFAULT_SECTION_PROPS,
   type DocumentNode,
   type InlineNode,
+  isSafeCssColor,
+  isSafeHref,
   isValidMark,
   type ParagraphAttrs,
   type ParagraphNode,
@@ -323,28 +325,8 @@ export function validateCanonicalBundle(raw: unknown): CanonicalDocBundle {
   };
 }
 
-/** Shared URL allowlist sanitizer for Markdown and HTML clipboard codecs. */
-export function isSafeHref(url: string): boolean {
-  const trimmed = url.trim();
-  if (trimmed.length === 0) return false;
-  // Block ASCII control characters / obfuscated schemes (e.g. `java\tscript:`)
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return false;
-  }
-  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
-  return /^(?:https?|mailto):/i.test(trimmed);
-}
-
-/** Shared CSS color allowlist sanitizer for Markdown and HTML clipboard codecs. */
-export function isSafeCssColor(raw: string): boolean {
-  const value = raw.trim();
-  return (
-    /^#[0-9a-fA-F]{3,8}$/.test(value) ||
-    /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/.test(value) ||
-    /^[a-zA-Z]{3,20}$/.test(value)
-  );
-}
+/** Re-exported from single-exit L0 mark sanitizers for Markdown and HTML clipboard codecs. */
+export { isSafeCssColor, isSafeHref };
 
 /** Shared helper ensuring any block array produces a valid non-empty DocumentNode. */
 export function buildBundleFromBlocks(blocks: readonly BlockNode[]): CanonicalDocBundle {

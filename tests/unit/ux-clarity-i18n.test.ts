@@ -426,6 +426,7 @@ describe("toggle semantics: aria-pressed only on real two-state toolbar buttons"
       "insert_num_pages",
       "add_comment",
       "add_bookmark",
+      "text_color",
     ];
     for (const key of toggles) {
       expect(isToolbarToggleButton(itemByKey(key)), `${key} must be a toggle`).toBe(true);
@@ -653,6 +654,16 @@ describe("subflow forbidden commands and collapsed add_comment guard", () => {
     expect(zhState.disabled).toBe(false);
     expect(zhState.label).toBe("颜色");
     expect(zhState.title).toContain("颜色");
+
+    // Text Color is declared inside TOOLBAR_GROUPS["style"] and resolves identically via resolveToolbarButtonState
+    const styleGroup = TOOLBAR_GROUPS.find((g) => g.id === "style");
+    const colorItem = styleGroup?.items.find((i) => i.kind === "text_color");
+    expect(colorItem?.testIdKey).toBe("text_color");
+    const resolvedColorBtn = resolveToolbarButtonState(colorItem!, activeSnap, ctx, "zh");
+    expect(resolvedColorBtn.active).toBe(true);
+    expect(resolvedColorBtn.disabled).toBe(false);
+    expect(resolvedColorBtn.label).toBe("颜色");
+    expect(resolvedColorBtn.title).toBe(zhState.title);
 
     const enState = resolveTextColorControlState(activeSnap, ctx, "en");
     expect(enState.label).toBe("Color");

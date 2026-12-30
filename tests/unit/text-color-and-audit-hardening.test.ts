@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { HostTimeTravelSession } from "../../host/harness-runtime.ts";
 import {
   CanonicalJsonCodec,
+  isSafeCssColor as codecIsSafeCssColor,
+  isSafeHref as codecIsSafeHref,
   MarkdownCodec,
   parseHtmlFragmentToBlocks,
   serializeBlocksToHtmlFragment,
@@ -18,6 +20,9 @@ import {
   getMarkAttrs,
   hasExactMark,
   hasMarkType,
+  isSafeCssColor,
+  isSafeHref,
+  isValidMark,
   type Mark,
   nodeSize,
   validateDocumentInvariants,
@@ -27,7 +32,11 @@ import {
   HeaderFooterSubflowSessionManager,
 } from "../../src/l1-input/index.ts";
 import { commitSelectionWrite } from "../../src/l2-selection/index.ts";
-import { evaluateCommandStates, executeCommand } from "../../src/l3-commands/index.ts";
+import {
+  applyFormatPainterMarks,
+  evaluateCommandStates,
+  executeCommand,
+} from "../../src/l3-commands/index.ts";
 import { evaluateCommandAdmission } from "../../src/l4-arbitration/index.ts";
 import {
   createTimeTravelLog,
@@ -87,6 +96,209 @@ describe("Phase 4 Audit Hardening", () => {
       op: "add",
     });
     expect(ok.status).toBe("executed");
+
+    // op: "add" rejects bare parameterized marks or empty attrs (missing required schema fields)
+    const missingRequiredAddPayloads: readonly Mark[] = [
+      "text_color",
+      "highlight",
+      "font_size",
+      "font_family",
+      "link",
+      { type: "text_color" },
+      { type: "text_color", attrs: {} },
+      { type: "highlight", attrs: {} },
+      { type: "font_size", attrs: {} },
+      { type: "font_family", attrs: {} },
+      { type: "link", attrs: {} },
+      { type: "text_color", attrs: { color: undefined as unknown as string } },
+    ];
+    for (const badAdd of missingRequiredAddPayloads) {
+      const res = executeCommand(state, "set_mark", { mark: badAdd, op: "add" });
+      expect(res.status, `set_mark(add) must reject ${JSON.stringify(badAdd)}`).toBe("denied");
+      if (res.status === "denied") {
+        expect(res.denialCode).toBe("INVALID_MARK_PAYLOAD");
+      }
+    }
+
+    // op: "add" still allows bare simple marks and op: "remove" allows bare parameterized marks
+    expect(executeCommand(state, "set_mark", { mark: "bold", op: "add" }).status).toBe("executed");
+    expect(executeCommand(state, "set_mark", { mark: "text_color", op: "remove" }).status).toBe(
+      "executed",
+    );
+    expect(
+      executeCommand(state, "set_mark", { mark: { type: "text_color" }, op: "remove" }).status,
+    ).toBe("executed");
+
+    // applyFormatPainterMarks also denies bare parameterized marks lacking required attrs
+    const fpBareDenied = applyFormatPainterMarks(state, ["text_color"]);
+    expect(fpBareDenied.status).toBe("denied");
+    if (fpBareDenied.status === "denied") {
+      expect(fpBareDenied.denialCode).toBe("INVALID_MARK_PAYLOAD");
+    }
+  });
+
+  it("enforces per-MarkType attribute schemas in L0 isValidMark and shares single-exit sanitizers with codecs", () => {
+    // Codecs re-export the exact L0 sanitizer functions (single authoritative source)
+    expect(codecIsSafeCssColor).toBe(isSafeCssColor);
+    expect(codecIsSafeHref).toBe(isSafeHref);
+
+    // isSafeCssColor positive & negative coverage
+    for (const validColor of [
+      "#f0a",
+      "#dc2626",
+      "#dc262680",
+      " #2563eb ",
+      "rgb(220, 38, 38)",
+      "rgba(220, 38, 38, 0.5)",
+      "rgba(0,0,0,0)",
+      "rgba(0,0,0,1)",
+      "rgba(10, 20, 30, .25)",
+      "red",
+      "Crimson",
+      "rebeccapurple",
+    ]) {
+      expect(isSafeCssColor(validColor), `valid color ${validColor}`).toBe(true);
+    }
+    for (const invalidColor of [
+      "",
+      "   ",
+      "#12",
+      "#123456789",
+      "#ggg",
+      "rgb(1, 2)",
+      "rgba(1, 2, 3, 2)",
+      "ab",
+      "a".repeat(21),
+      "red;background:url(x)",
+      "expression(alert(1))",
+      "javascript:alert(1)",
+    ]) {
+      expect(isSafeCssColor(invalidColor), `invalid color ${invalidColor}`).toBe(false);
+    }
+
+    // isSafeHref positive & negative coverage
+    for (const validHref of [
+      "https://example.com/docs",
+      "http://example.com",
+      "HTTPS://EXAMPLE.COM",
+      "mailto:team@example.org",
+      "/docs/guide",
+      "#section-1",
+      "  https://example.com/trimmed  ",
+      "/path/with~tilde",
+    ]) {
+      expect(isSafeHref(validHref), `valid href ${validHref}`).toBe(true);
+    }
+    for (const invalidHref of [
+      "",
+      "   ",
+      "javascript:alert(1)",
+      "java\tscript:alert(1)",
+      "https://example.com/a\x1fb",
+      "/docs/\x7fbad",
+      "https://example.com/\x00null",
+      "data:text/html,hi",
+      "ftp://example.com",
+      "xhttps://example.com",
+      "example.com",
+    ]) {
+      expect(isSafeHref(invalidHref), `invalid href ${invalidHref}`).toBe(false);
+    }
+
+    // Bare MarkType strings remain valid (required for removeMark and set_mark op:"remove")
+    for (const bare of [
+      "bold",
+      "italic",
+      "underline",
+      "text_color",
+      "highlight",
+      "font_size",
+      "font_family",
+      "link",
+    ]) {
+      expect(isValidMark(bare), `bare mark ${bare}`).toBe(true);
+    }
+
+    // Simple marks: empty / omitted / undefined-only attrs allowed; any non-empty attrs forbidden
+    expect(isValidMark({ type: "bold" })).toBe(true);
+    expect(isValidMark({ type: "italic", attrs: {} })).toBe(true);
+    expect(isValidMark({ type: "underline", attrs: { unused: undefined } })).toBe(true);
+    expect(isValidMark({ type: "bold", attrs: { weight: 700 } })).toBe(false);
+    expect(isValidMark({ type: "italic", attrs: { style: "oblique" } })).toBe(false);
+    expect(isValidMark({ type: "underline", attrs: { color: "#dc2626" } })).toBe(false);
+
+    // text_color & highlight: only key `color` with non-empty safe CSS color
+    expect(isValidMark({ type: "text_color", attrs: { color: "#dc2626" } })).toBe(true);
+    expect(isValidMark({ type: "highlight", attrs: { color: "rgba(254, 240, 138, 0.8)" } })).toBe(
+      true,
+    );
+    expect(isValidMark({ type: "text_color", attrs: {} })).toBe(true);
+    expect(isValidMark({ type: "text_color", attrs: { color: "" } })).toBe(false);
+    expect(isValidMark({ type: "text_color", attrs: { color: "   " } })).toBe(false);
+    expect(isValidMark({ type: "text_color", attrs: { color: 123 } })).toBe(false);
+    expect(isValidMark({ type: "text_color", attrs: { color: "expression(alert(1))" } })).toBe(
+      false,
+    );
+    expect(isValidMark({ type: "text_color", attrs: { color: "#dc2626", extra: "1" } })).toBe(
+      false,
+    );
+    expect(isValidMark({ type: "text_color", attrs: { hex: "#dc2626" } })).toBe(false);
+    expect(isValidMark({ type: "highlight", attrs: { bg: "#fef08a" } })).toBe(false);
+    expect(isValidMark({ type: "highlight", attrs: { color: "red;position:fixed" } })).toBe(false);
+
+    // font_size: only key `sizePx` with finite number in (0, 512]
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: 0.5 } })).toBe(true);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: 14 } })).toBe(true);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: 512 } })).toBe(true);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: 0 } })).toBe(false);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: -12 } })).toBe(false);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: 512.1 } })).toBe(false);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: 513 } })).toBe(false);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: Number.NaN } })).toBe(false);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: Number.POSITIVE_INFINITY } })).toBe(
+      false,
+    );
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: Number.NEGATIVE_INFINITY } })).toBe(
+      false,
+    );
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: "14px" } })).toBe(false);
+    expect(isValidMark({ type: "font_size", attrs: { size: 14 } })).toBe(false);
+    expect(isValidMark({ type: "font_size", attrs: { sizePx: 14, unit: "px" } })).toBe(false);
+
+    // font_family: only key `family` with non-empty string without ; { } or ASCII control chars
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia" } })).toBe(true);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Times New Roman" } })).toBe(true);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Font~Name" } })).toBe(true);
+    expect(isValidMark({ type: "font_family", attrs: { family: "" } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: "   " } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia;color:red" } })).toBe(
+      false,
+    );
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia{x}" } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia}" } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia\n" } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia\x1f" } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia\x7f" } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: 123 } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { name: "Georgia" } })).toBe(false);
+    expect(isValidMark({ type: "font_family", attrs: { family: "Georgia", extra: "1" } })).toBe(
+      false,
+    );
+
+    // link: required safe `href` plus optional string `title`; no other keys
+    expect(isValidMark({ type: "link", attrs: { href: "https://example.com" } })).toBe(true);
+    expect(isValidMark({ type: "link", attrs: { href: "/docs", title: "Docs" } })).toBe(true);
+    expect(isValidMark({ type: "link", attrs: { href: "#top", title: undefined } })).toBe(true);
+    expect(isValidMark({ type: "link", attrs: { title: "MissingHref" } })).toBe(false);
+    expect(isValidMark({ type: "link", attrs: { href: "" } })).toBe(false);
+    expect(isValidMark({ type: "link", attrs: { href: "javascript:alert(1)" } })).toBe(false);
+    expect(isValidMark({ type: "link", attrs: { href: 42 } })).toBe(false);
+    expect(isValidMark({ type: "link", attrs: { href: "https://example.com", title: 123 } })).toBe(
+      false,
+    );
+    expect(
+      isValidMark({ type: "link", attrs: { href: "https://example.com", extra: "bad" } }),
+    ).toBe(false);
   });
 
   it("insert_section_break is explicitly disabled inside table_cell (text, mixed, and CellSelection)", () => {
