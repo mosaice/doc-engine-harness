@@ -29,6 +29,7 @@ const editor = mountEditor(hostEl, {
 
 Key host capabilities:
 - **Zero-dependency core**: All document algebra (`L0–L8`) runs identically in Node, Web Workers, or headless tests without DOM globals.
+- **Modular thin browser shell**: `host/mount-editor.ts` acts solely as an assembly facade over single-responsibility host modules (`host/viewport-pool.ts`, `host/page-painter.ts`, `host/caret-ime-coordinator.ts`, `host/float-interaction.ts`, `host/harness-runtime.ts`, `host/stage-geometry.ts`). All AST queries, selection stepping, BiDi stepping, clipboard serialization, and format-painter mark planning live in `src/` and are enforced by `G-HOST-NO-SHADOW-KERNEL` (`scripts/arch-ast-guard.ts`) and `host-boundary-isolation` (`.dependency-cruiser.cjs`).
 - **Frozen E2E contract (`host/harness-contracts.ts` & `host/test-ids.ts`)**: `window.__DOC_ENGINE_HARNESS__` exposes read-only diagnostics (`isIdle`, `getRenderSeq`, `getCaretScreenRect`, `getMountedCanvasDiagnostics`, `getVisibleLayoutSlice`, `getRecentTransactions`, `getCollabStatus`) without leaking mutable internal state.
 
 ---

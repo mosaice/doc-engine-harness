@@ -37,7 +37,7 @@ export function resetNodeIdCounterForTests(start = 1): void {
   nextSyntheticSeq = start;
 }
 
-const MARK_ORDER: readonly MarkType[] = ["bold", "italic", "underline"];
+export const MARK_ORDER: readonly MarkType[] = ["bold", "italic", "underline"];
 
 export function canonicalizeMarks(marks?: readonly MarkType[]): MarkSet {
   if (!marks || marks.length === 0) return [];
@@ -425,4 +425,126 @@ export function extractPlainText(doc: DocumentNode): string {
   };
   walkBlocks(doc.children);
   return blocks.join("\n");
+}
+
+/**
+ * Slices a single `ParagraphNode` across `[from, to)` in document token coordinates,
+ * returning the sliced paragraph block (with preserved marks & attrs) and plain text.
+ */
+export function sliceParagraphNode(
+  para: ParagraphNode,
+  paraOpenPos: number,
+  from: number,
+  to: number,
+): { readonly block: ParagraphNode; readonly text: string } {
+  const children: InlineNode[] = [];
+  let pText = "";
+  let inlineCursor = paraOpenPos + 1;
+  for (const child of para.children) {
+    if (child.kind === "text") {
+      const cEnd = inlineCursor + child.text.length;
+      const s = Math.max(inlineCursor, from);
+      const e = Math.min(cEnd, to);
+      if (e > s) {
+        const slice = child.text.slice(s - inlineCursor, e - inlineCursor);
+        pText += slice;
+        children.push(createText(slice, child.marks));
+      }
+      inlineCursor = cEnd;
+    } else {
+      const cEnd = inlineCursor + 1;
+      if (inlineCursor >= from && cEnd <= to) {
+        children.push(child);
+        if (child.kind === "hard_break") {
+          pText += "\n";
+        } else if (child.kind === "page_number") {
+          pText += "{PAGE}";
+        } else if (child.kind === "num_pages") {
+          pText += "{NUMPAGES}";
+        }
+      }
+      inlineCursor = cEnd;
+    }
+  }
+  return {
+    block: createParagraph(children.length > 0 ? children : [createText("")], para.attrs),
+    text: pText,
+  };
+}
+
+/** Returns the active inline `MarkSet` at document token position `pos` (clamped). */
+export function extractMarksAtPos(doc: DocumentNode, pos: number): MarkSet {
+  const maxPos = contentSize(doc);
+  const clamped = Math.max(0, Math.min(maxPos, pos));
+  const resolved = resolvePos(doc, clamped);
+  if (resolved.parent.kind !== "paragraph") return [];
+  let cursor = 0;
+  for (const child of resolved.parent.children) {
+    if (child.kind === "text") {
+      const end = cursor + child.text.length;
+      if (resolved.parentOffset >= cursor && resolved.parentOffset < end) {
+        return [...child.marks];
+      }
+      cursor = end;
+    } else {
+      cursor += 1;
+    }
+  }
+  return [];
+}
+
+/** Extracts a single paragraph's flat plain text (hard breaks -> `\n`, other inline atoms -> space). */
+export function extractParagraphPlainText(para: ParagraphNode): string {
+  let out = "";
+  for (const child of para.children) {
+    if (child.kind === "text") {
+      out += child.text;
+    } else if (child.kind === "hard_break") {
+      out += "\n";
+    } else {
+      out += " ";
+    }
+  }
+  return out;
+}
+
+/** Extracts a flat plain-text representation of the document (paragraphs joined by `\n`, table cells by `\t`). */
+export function extractDocumentPlainTextFlat(doc: DocumentNode): string {
+  const lines: string[] = [];
+  for (const blk of doc.children) {
+    if (blk.kind === "paragraph") {
+      lines.push(extractParagraphPlainText(blk));
+    } else if (blk.kind === "table") {
+      for (const row of blk.children) {
+        const cellTexts = row.children.map((cell) =>
+          cell.children
+            .map((inner) => (inner.kind === "paragraph" ? extractParagraphPlainText(inner) : ""))
+            .join(" "),
+        );
+        lines.push(cellTexts.join("\t"));
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
+/** Locates the top-level paragraph and obstacle index owning `floatId`, or `null` if absent. */
+export function findOwningParagraphForFloat(
+  doc: DocumentNode,
+  floatId: string,
+): { readonly pos: number; readonly para: ParagraphNode; readonly specIndex: number } | null {
+  let cursor = 0;
+  for (const block of doc.children) {
+    if (block.kind === "paragraph") {
+      const list = block.attrs.floatingObstacles;
+      if (list) {
+        const idx = list.findIndex((f) => f.id === floatId);
+        if (idx !== -1) {
+          return { pos: cursor, para: block, specIndex: idx };
+        }
+      }
+    }
+    cursor += nodeSize(block);
+  }
+  return null;
 }

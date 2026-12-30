@@ -23,6 +23,29 @@ module.exports = {
       to: { path: "^(workbench|tests|scripts)/" }
     },
     {
+      name: "host-boundary-isolation",
+      severity: "error",
+      comment: "host/ is a thin browser runtime shell: mutations must route through src/l1-input/, never directly importing L3 commands impl, L4 arbitration, L5 steps, L6 history mutation, or L7 collab.",
+      from: { path: "^host/" },
+      to: {
+        path: "^src/(l3-commands/commands\\.ts$|l3-commands/index\\.ts$|l4-arbitration/|l5-step/|l6-history/history\\.ts$|l6-history/index\\.ts$|l7-collab/)"
+      }
+    },
+    {
+      name: "host-no-node-builtins",
+      severity: "error",
+      comment: "Browser host/ SDK must not import Node built-in modules.",
+      from: { path: "^host/" },
+      to: { dependencyTypes: ["core"] }
+    },
+    {
+      name: "host-no-npm-deps",
+      severity: "error",
+      comment: "Browser host/ SDK has zero third-party runtime npm dependencies.",
+      from: { path: "^host/" },
+      to: { dependencyTypes: ["npm", "npm-dev", "npm-optional", "npm-peer"] }
+    },
+    {
       name: "no-kernel-to-adapters",
       severity: "error",
       comment: "Strict inward dependency: kernel layers (L0..L9) must never import src/adapters/.",

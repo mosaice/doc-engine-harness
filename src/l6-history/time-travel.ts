@@ -12,6 +12,7 @@ import {
   invertStep,
   type KernelDocState,
   Mapping,
+  patchRootGovernanceFlagsInStepPairs,
   type Step,
 } from "../l5-step/index.ts";
 
@@ -427,5 +428,37 @@ export function summarizeFrameDiff(
     mapping: composed,
     touchedRange: composed.touchedRangeInOldDoc(),
     stepSummaries,
+  };
+}
+
+/**
+ * Synchronizes root governance flags (`readOnly` / `trackRevisions`) across baseline,
+ * recorded step pairs, and current cursor state without invalidating historical playback.
+ */
+export function patchTimeTravelGovernanceFlags(
+  log: TransactionTimeTravelLog,
+  flags: { readonly readOnly?: boolean; readonly trackRevisions?: boolean },
+  isScrubbing: boolean,
+  liveDoc?: DocumentNode,
+): TransactionTimeTravelLog {
+  const patchDocAttrs = (doc: DocumentNode): DocumentNode => ({
+    ...doc,
+    attrs: {
+      ...doc.attrs,
+      ...(flags.readOnly !== undefined ? { readOnly: flags.readOnly } : {}),
+      ...(flags.trackRevisions !== undefined ? { trackRevisions: flags.trackRevisions } : {}),
+    },
+  });
+  return {
+    ...log,
+    baseline: {
+      ...log.baseline,
+      doc: patchDocAttrs(log.baseline.doc),
+    },
+    frames: patchRootGovernanceFlagsInStepPairs(log.frames, flags),
+    cursorState: {
+      ...log.cursorState,
+      doc: isScrubbing || !liveDoc ? patchDocAttrs(log.cursorState.doc) : liveDoc,
+    },
   };
 }

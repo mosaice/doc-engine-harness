@@ -15,6 +15,7 @@ Architectural drift in document editors usually starts by conflating two distinc
    - **`l5-step` depends ONLY on `l0-model`**: it has no knowledge of selections, commands, layout, or DOM, forming a narrow algebraic waist.
    - **`l6-history` and `l7-collab` are physically disconnected from `l3-commands` and `l4-arbitration`**: undo and remote OT replay can never re-trigger local business admission or section sealing.
    - **`l9-view` is physically disconnected from `l0-model`, `l2-selection`, `l4-arbitration`, and `l5-step`**: UI components consume only `LayoutSnapshot` (rendering) and `CommandStateSnapshot` (button enablement and denial codes).
+   - **`host/` is a thin browser shell physically isolated from kernel internals**: `.dependency-cruiser.cjs` (`host-boundary-isolation`, `host-no-node-builtins`, `host-no-npm-deps`) blocks `host/` from importing `L3` command implementations, `L4`, `L5`, `L6` history mutators, or `L7`, while `scripts/arch-ast-guard.ts` (`G-NO-SUPPRESSION`, `G-NO-DOUBLE-CAST`, `G-HOST-NO-SHADOW-KERNEL`) prevents shadow AST construction, tree walking, or hardcoded multi-mark branching in `host/`.
 
 ---
 

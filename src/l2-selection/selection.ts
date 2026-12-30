@@ -6,6 +6,7 @@ import {
   contentSize,
   type DocumentNode,
   type ElementKind,
+  extractParagraphPlainText,
   isSoleObjectSelectionKind,
   type MarkSet,
   nodeSize,
@@ -545,4 +546,36 @@ export function findAncestorOfKind(
     }
   }
   return null;
+}
+
+/**
+ * Steps a caret horizontally by one logical unit (`-1` or `+1`) across paragraph positions,
+ * skipping over container boundaries and UTF-16 surrogate pairs.
+ */
+export function stepHorizontalPosFallback(
+  doc: DocumentNode,
+  currentPos: number,
+  delta: -1 | 1,
+): number {
+  const maxPos = Math.max(1, contentSize(doc) - 1);
+  let next = currentPos + delta;
+
+  while (next >= 1 && next <= maxPos) {
+    const resolved = resolvePos(doc, next);
+    if (resolved.parent.kind === "paragraph") {
+      const text = extractParagraphPlainText(resolved.parent);
+      const rel = resolved.parentOffset;
+      if (rel > 0 && rel < text.length) {
+        const prevCode = text.charCodeAt(rel - 1);
+        const currCode = text.charCodeAt(rel);
+        if (prevCode >= 0xd800 && prevCode <= 0xdbff && currCode >= 0xdc00 && currCode <= 0xdfff) {
+          next += delta;
+          continue;
+        }
+      }
+      return next;
+    }
+    next += delta;
+  }
+  return currentPos;
 }

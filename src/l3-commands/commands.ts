@@ -14,9 +14,11 @@ import {
   createTableRow,
   createText,
   type DocumentNode,
+  extractMarksAtPos,
   type FloatingObstacleSpec,
   type InlineAtomKind,
   isTwoStepDeleteKind,
+  MARK_ORDER,
   type MarkSet,
   type MarkType,
   nodeSize,
@@ -1363,4 +1365,63 @@ export function executeCommand(
   }
 
   return { status: "noop", nextState: state };
+}
+
+const MARK_TOGGLE_COMMAND: Readonly<Record<MarkType, CommandId>> = {
+  bold: "toggle_bold",
+  italic: "toggle_italic",
+  underline: "toggle_underline",
+};
+
+/**
+ * Computes the minimal toggle-mark commands required to make the range `[from, to)` match
+ * `targetMarks` without hardcoding `MarkType` lists outside L0/L3.
+ */
+export function planFormatPainterMarkCommands(
+  doc: DocumentNode,
+  from: number,
+  to: number,
+  targetMarks: MarkSet,
+): readonly CommandId[] {
+  if (from === to) return [];
+  const currentMarks = extractMarksAtPos(doc, Math.min(from, to));
+  const commands: CommandId[] = [];
+  for (const mark of MARK_ORDER) {
+    if (targetMarks.includes(mark) !== currentMarks.includes(mark)) {
+      commands.push(MARK_TOGGLE_COMMAND[mark]);
+    }
+  }
+  return commands;
+}
+
+/**
+ * Applies `targetMarks` onto the active non-empty selection by executing each required mark
+ * toggle command through L3/L4 admission and sealing.
+ */
+export function applyFormatPainterMarks(
+  state: EngineStateSnapshot,
+  targetMarks: MarkSet,
+): {
+  readonly nextState: EngineStateSnapshot;
+  readonly outcomes: readonly CommandExecutionOutcome[];
+} {
+  if (state.doc.attrs.readOnly || state.selection.anchor === state.selection.head) {
+    return { nextState: state, outcomes: [] };
+  }
+  const cmds = planFormatPainterMarkCommands(
+    state.doc,
+    state.selection.anchor,
+    state.selection.head,
+    targetMarks,
+  );
+  let working = state;
+  const outcomes: CommandExecutionOutcome[] = [];
+  for (const cmd of cmds) {
+    const outcome = executeCommand(working, cmd);
+    outcomes.push(outcome);
+    if (outcome.status === "executed" || outcome.status === "selection_only") {
+      working = outcome.nextState;
+    }
+  }
+  return { nextState: working, outcomes };
 }

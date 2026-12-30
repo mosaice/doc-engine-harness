@@ -258,4 +258,91 @@ describe("Architectural Guardrail Mutation Self-Tests (ADR-12)", () => {
       expect(badDep.output).toContain("adapters-npm-allowlist");
     });
   });
+
+  it("17. catches G-NO-SUPPRESSION and G-NO-DOUBLE-CAST inside host/", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "host/viewport-pool.ts",
+        "// @ts-expect-error\nexport const _badCast = ({} as unknown as string) || ({} as any);",
+      );
+      const violations = runArchAstGuard(tmpDir).filter((v) => v.file === "host/viewport-pool.ts");
+      expect(violations.some((v) => v.rule === "G-NO-SUPPRESSION")).toBe(true);
+      expect(violations.filter((v) => v.rule === "G-NO-DOUBLE-CAST").length).toBeGreaterThanOrEqual(
+        2,
+      );
+    });
+  });
+
+  it("18. catches G-HOST-NO-SHADOW-KERNEL for AST construction, node.kind walking, namespace calls, and multi-mark hardcoding in host/", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "host/float-interaction.ts",
+        [
+          'import * as l0 from "../src/l0-model/index.ts";',
+          'import { createParagraph } from "../src/l0-model/index.ts";',
+          "export function _badShadow(node: { kind: string; marks: string[] }) {",
+          '  if (node.kind === "paragraph") return createParagraph([]);',
+          '  switch (node.kind) { case "table": return l0.createText("x"); default: break; }',
+          '  if (node.marks.includes("bold") && node.marks.includes("italic")) return null;',
+          "  return null;",
+          "}",
+        ].join("\n"),
+      );
+      const violations = runArchAstGuard(tmpDir).filter(
+        (v) => v.file === "host/float-interaction.ts" && v.rule === "G-HOST-NO-SHADOW-KERNEL",
+      );
+      // Import + direct call + namespace call + .kind === "paragraph" + switch case "table" + multi-mark includes
+      expect(violations.length).toBeGreaterThanOrEqual(6);
+    });
+  });
+
+  it("19. catches host-boundary-isolation when host/ directly imports L4/L5/L6-history/L7/L3", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "host/mount-editor.ts",
+        'import { applyStep } from "../src/l5-step/index.ts";\nexport const _mutHostStep = applyStep;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("host-boundary-isolation");
+    });
+
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "host/mount-editor.ts",
+        'import { recordLocalCollabSteps } from "../src/l7-collab/index.ts";\nexport const _mutHostCollab = recordLocalCollabSteps;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("host-boundary-isolation");
+    });
+  });
+
+  it("20. catches host-no-node-builtins and host-no-npm-deps inside host/", () => {
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "host/viewport-pool.ts",
+        'import fs from "node:fs";\nexport const _mutFs = fs;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("host-no-node-builtins");
+    });
+
+    withMutatedWorkspace((tmpDir) => {
+      appendToFile(
+        tmpDir,
+        "host/viewport-pool.ts",
+        'import React from "react";\nexport const _mutReact = React;',
+      );
+      const dep = runDepcruise(tmpDir);
+      expect(dep.status).not.toBe(0);
+      expect(dep.output).toContain("host-no-npm-deps");
+    });
+  });
 });

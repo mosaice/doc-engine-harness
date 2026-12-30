@@ -199,6 +199,52 @@ function classifyKeyAction(e: KeydownEventLike): EditorKeyAction | null {
  * - `keydown` first-line IME composition guard (`inComposition || e.isComposing || e.keyCode === 229`).
  * - Native `copy` / `cut` / `paste` routing with inert `DOMParser` HTML sanitization.
  */
+function wrapHtmlTextarea(el: HTMLTextAreaElement): TextareaLike {
+  const listenersByType = new Map<string, Map<(event: unknown) => void, EventListener>>();
+  return {
+    get value(): string {
+      return el.value;
+    },
+    set value(v: string) {
+      el.value = v;
+    },
+    style: el.style,
+    focus(options?: { preventScroll?: boolean }): void {
+      el.focus(options);
+    },
+    blur(): void {
+      el.blur();
+    },
+    addEventListener(type: string, listener: (event: unknown) => void): void {
+      let typeMap = listenersByType.get(type);
+      if (!typeMap) {
+        typeMap = new Map();
+        listenersByType.set(type, typeMap);
+      }
+      let wrapped = typeMap.get(listener);
+      if (!wrapped) {
+        wrapped = (ev: Event) => listener(ev);
+        typeMap.set(listener, wrapped);
+      }
+      el.addEventListener(type, wrapped);
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void): void {
+      const typeMap = listenersByType.get(type);
+      const wrapped = typeMap?.get(listener);
+      if (wrapped) {
+        el.removeEventListener(type, wrapped);
+        typeMap?.delete(listener);
+      }
+    },
+    setAttribute(name: string, value: string): void {
+      el.setAttribute(name, value);
+    },
+    remove(): void {
+      el.remove();
+    },
+  };
+}
+
 export class ImeClipboardBridge {
   private readonly textarea: TextareaLike;
   private readonly ownsTextarea: boolean;
@@ -236,7 +282,7 @@ export class ImeClipboardBridge {
       el.setAttribute("aria-label", "Document editor input");
       el.setAttribute("data-testid", TEST_IDS.hiddenTextarea);
       el.tabIndex = -1;
-      this.textarea = el as unknown as TextareaLike;
+      this.textarea = wrapHtmlTextarea(el);
       this.ownsTextarea = true;
       (options.container ?? document.body).appendChild(el);
     } else {
