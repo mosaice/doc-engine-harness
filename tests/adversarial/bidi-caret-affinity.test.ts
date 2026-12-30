@@ -12,7 +12,12 @@ import {
   resolveBidiRuns,
   stepVisualCaret,
 } from "../../src/l8-layout/bidi.ts";
-import { hitTestPagePoint, layoutDocument, queryCaretGeometry } from "../../src/l8-layout/index.ts";
+import {
+  hitTestPagePoint,
+  layoutDocument,
+  queryCaretGeometry,
+  stepVisualHorizontalInLayout,
+} from "../../src/l8-layout/index.ts";
 
 function measureSimple(text: string): number {
   let w = 0;
@@ -376,5 +381,59 @@ describe("UAX #9 BiDi direction, split-caret affinity & hit-testing", () => {
     const hit = hitTestPagePoint(snap, 0, rtlFrag.x + rtlFrag.width / 2, rtlFrag.y + 5);
     expect(hit.pos).toBeGreaterThanOrEqual(rtlFrag.posFrom);
     expect(hit.pos).toBeLessThanOrEqual(rtlFrag.posTo);
+  });
+
+  it("stepVisualHorizontalInLayout crosses soft-wrapped LTR+RTL line ends cleanly in both directions without trapping in RTL", () => {
+    const doc = createDocument([
+      createParagraph([
+        createText("中文排版与 English mixed script，以及从右到左脚本："),
+        createText("مرحبا بالعالم שלום עולם"),
+        createText(" — trailing continuation onto wrapped line two."),
+      ]),
+    ]);
+    const snap = layoutDocument(doc);
+    const lines = snap.pages[0]!.lines;
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    const line0 = lines[0]!;
+    const line1 = lines[1]!;
+    expect(line0.fragments.some((f) => (f.bidiLevel ?? 0) > 0)).toBe(true);
+
+    // At the visual rightmost stop of line0 (which ends in an RTL run), ArrowRight must advance
+    // to line1's first stop instead of returning null (which would fall back to pos+1 inside RTL!).
+    const line0Stops = buildVisualCaretStops(
+      line0.fragments.map((f) => ({
+        kind: f.kind,
+        text: f.text,
+        marks: f.marks,
+        posFrom: f.posFrom,
+        posTo: f.posTo,
+        x: f.x,
+        y: f.y,
+        width: f.width,
+        isDynamicField: f.isDynamicField,
+        bidiLevel: f.bidiLevel ?? 0,
+        direction: (f.bidiLevel ?? 0) % 2 === 1 ? "rtl" : "ltr",
+      })),
+      line0.posFrom,
+    );
+    const lastVisualStopOnLine0 = line0Stops[line0Stops.length - 1]!;
+    const steppedToLine1 = stepVisualHorizontalInLayout(
+      snap,
+      lastVisualStopOnLine0.pos,
+      lastVisualStopOnLine0.affinity,
+      "right",
+    );
+    expect(steppedToLine1).not.toBeNull();
+    const caretOnLine1 = queryCaretGeometry(snap, steppedToLine1!.pos, steppedToLine1!.affinity);
+    expect(caretOnLine1.y).toBe(line1.y);
+
+    // Pressing ArrowLeft from the start of line1 must step cleanly back to line0's visual rightmost stop
+    const steppedBackToLine0 = stepVisualHorizontalInLayout(
+      snap,
+      steppedToLine1!.pos,
+      steppedToLine1!.affinity,
+      "left",
+    );
+    expect(steppedBackToLine0).toEqual(lastVisualStopOnLine0);
   });
 });

@@ -12,6 +12,7 @@ import type { Mapping } from "../l5-step/index.ts";
 import {
   type BidiRawFragment,
   type BidiVisualFragment,
+  buildVisualCaretStops,
   classifyBidiCodePoint,
   hitTestBidiFragments,
   layoutLineVisualFragments,
@@ -124,6 +125,7 @@ function rawLineNeedsBidi(fragments: readonly RawMeasuredFragment[]): boolean {
 
 function toBidiVisualFragments(
   fragments: readonly InlineFragmentBox[],
+  delta = 0,
 ): readonly BidiVisualFragment[] {
   return fragments.map((f) => {
     const level = f.bidiLevel ?? 0;
@@ -131,8 +133,8 @@ function toBidiVisualFragments(
       kind: f.kind,
       text: f.text,
       marks: f.marks,
-      posFrom: f.posFrom,
-      posTo: f.posTo,
+      posFrom: f.posFrom + delta,
+      posTo: f.posTo + delta,
       x: f.x,
       width: f.width,
       bidiLevel: level,
@@ -1353,9 +1355,9 @@ export function resolveTextUnitRange(
 }
 
 /**
- * Steps a caret horizontally in visual order across BiDi lines inside `layout`.
- * Returns `null` when the caret line has no RTL/BiDi runs or does not move visually,
- * allowing callers to fall back to logical horizontal stepping (`stepHorizontalPosFallback`).
+ * Steps a caret horizontally in visual order across BiDi lines inside `layout`, including
+ * soft-wrapped line boundaries into or out of BiDi lines so caret traversal never loops inside RTL.
+ * Returns `null` when standard logical horizontal stepping (`stepHorizontalPosFallback`) applies.
  */
 export function stepVisualHorizontalInLayout(
   layout: LayoutSnapshot,
@@ -1363,36 +1365,87 @@ export function stepVisualHorizontalInLayout(
   currentAffinity: "backward" | "forward",
   arrow: "left" | "right",
 ): { readonly pos: number; readonly affinity: "backward" | "forward" } | null {
+  const allLines: Array<{
+    readonly line: LineBox;
+    readonly delta: number;
+    readonly lineFrom: number;
+    readonly lineTo: number;
+    readonly hasBidi: boolean;
+  }> = [];
   for (const page of layout.pages) {
     const delta = resolveEffectivePageTokenDelta(layout, page.pageIndex);
     for (const line of page.lines) {
-      const lineFrom = line.posFrom + delta;
-      const lineTo = line.posTo + delta;
-      if (currentPos < lineFrom || currentPos > lineTo) continue;
+      if (line.isRepeatedTableHeader) continue;
+      allLines.push({
+        line,
+        delta,
+        lineFrom: line.posFrom + delta,
+        lineTo: line.posTo + delta,
+        hasBidi: line.fragments.some((f) => (f.bidiLevel ?? 0) > 0),
+      });
+    }
+  }
 
-      const hasBidi = line.fragments.some((f) => (f.bidiLevel ?? 0) > 0);
-      if (!hasBidi) return null;
+  const edgeStopOf = (
+    target: (typeof allLines)[number],
+    edge: "first" | "last",
+  ): { readonly pos: number; readonly affinity: "backward" | "forward" } => {
+    if (target.hasBidi) {
+      const stops = buildVisualCaretStops(
+        toBidiVisualFragments(target.line.fragments, target.delta),
+        target.lineFrom,
+      );
+      if (stops.length > 0) {
+        return edge === "first" ? stops[0]! : stops[stops.length - 1]!;
+      }
+    }
+    return edge === "first"
+      ? { pos: target.lineFrom, affinity: "forward" }
+      : { pos: target.lineTo, affinity: "backward" };
+  };
 
-      const visualFrags: BidiVisualFragment[] = line.fragments.map((f) => ({
-        kind: f.kind,
-        text: f.text,
-        marks: f.marks,
-        posFrom: f.posFrom + delta,
-        posTo: f.posTo + delta,
-        x: f.x,
-        y: f.y,
-        width: f.width,
-        height: f.height,
-        isDynamicField: f.isDynamicField,
-        bidiLevel: f.bidiLevel ?? 0,
-        direction: (f.bidiLevel ?? 0) % 2 === 1 ? "rtl" : "ltr",
-      }));
-      const stepped = stepVisualCaret(visualFrags, lineFrom, currentPos, currentAffinity, arrow);
-      if (stepped.pos !== currentPos || stepped.affinity !== currentAffinity) {
-        return { pos: stepped.pos, affinity: stepped.affinity };
+  for (let li = 0; li < allLines.length; li += 1) {
+    const entry = allLines[li]!;
+    if (currentPos < entry.lineFrom || currentPos > entry.lineTo) continue;
+    const nextEntry = allLines[li + 1];
+    if (
+      currentPos === entry.lineTo &&
+      currentAffinity === "forward" &&
+      nextEntry &&
+      nextEntry.lineFrom === currentPos
+    ) {
+      continue;
+    }
+
+    const prevEntry = allLines[li - 1];
+    if (!entry.hasBidi) {
+      if (arrow === "left" && currentPos === entry.lineFrom && prevEntry?.hasBidi) {
+        return edgeStopOf(prevEntry, "last");
+      }
+      if (arrow === "right" && currentPos === entry.lineTo && nextEntry?.hasBidi) {
+        return edgeStopOf(nextEntry, "first");
       }
       return null;
     }
+
+    const visualFrags = toBidiVisualFragments(entry.line.fragments, entry.delta);
+    const stepped = stepVisualCaret(
+      visualFrags,
+      entry.lineFrom,
+      currentPos,
+      currentAffinity,
+      arrow,
+    );
+    if (stepped.pos !== currentPos || stepped.affinity !== currentAffinity) {
+      return { pos: stepped.pos, affinity: stepped.affinity };
+    }
+    if (arrow === "right" && nextEntry) {
+      return edgeStopOf(nextEntry, "first");
+    }
+    if (arrow === "left" && prevEntry) {
+      return edgeStopOf(prevEntry, "last");
+    }
+    return null;
   }
   return null;
 }

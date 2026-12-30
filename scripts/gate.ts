@@ -119,6 +119,11 @@ function runDvSemanticSelfCheck(rootDir: string): string {
     runStep("dv:scip-index", "scip-typescript", ["index", "--output", indexPath]);
     runStep("dv:scan", "dv", ["scan", "--index", indexPath]);
     runStep("dv:report", "dv", ["report"]);
+    runStep("dv:ratchet", "node", [
+      "scripts/check-dv-ratchet.ts",
+      "--baseline",
+      "scripts/dv-baseline.json",
+    ]);
     return "PASSED";
   } finally {
     if (fs.existsSync(indexPath)) fs.unlinkSync(indexPath);
@@ -137,7 +142,11 @@ function hasPlaywrightChromium(): boolean {
   return probe.status === 0;
 }
 
-function runPlaywrightGate(tier: "full" | "deep", unverified: string[]): void {
+function runPlaywrightGate(
+  tier: "full" | "deep",
+  unverified: string[],
+  forceFullE2e = false,
+): void {
   if (process.env.SKIP_E2E === "1") {
     const msg = "UNVERIFIED (SKIP_E2E=1)";
     console.warn(`WARN [playwright-e2e]: ${msg}`);
@@ -150,10 +159,17 @@ function runPlaywrightGate(tier: "full" | "deep", unverified: string[]): void {
     unverified.push(`playwright-e2e: ${msg}`);
     return;
   }
-  if (tier === "full") {
-    runStep("playwright-smoke", "pnpm", ["exec", "playwright", "test", "--grep", "@smoke"]);
+  if (tier === "full" && !forceFullE2e) {
+    runStep("playwright-smoke", "pnpm", [
+      "exec",
+      "playwright",
+      "test",
+      "--grep",
+      "@smoke",
+      "--retries=0",
+    ]);
   } else {
-    runStep("playwright-e2e", "pnpm", ["exec", "playwright", "test"]);
+    runStep("playwright-e2e", "pnpm", ["exec", "playwright", "test", "--retries=0"]);
   }
 }
 
@@ -175,6 +191,7 @@ function main(): void {
   const forceTier = forceIdx !== -1 ? (args[forceIdx + 1] as Tier | undefined) : undefined;
   const fromRef = fromIdx !== -1 ? args[fromIdx + 1] : undefined;
   const enforceCapCheck = args.includes("--check-capability-tests") || Boolean(fromRef);
+  const forceFullE2e = args.includes("--full-e2e");
 
   const rootDir = process.cwd();
   const changed = getChangedFiles(fromRef);
@@ -228,7 +245,7 @@ function main(): void {
   );
 
   if (tier === "full") {
-    runPlaywrightGate("full", unverified);
+    runPlaywrightGate("full", unverified, forceFullE2e);
     failIfUnverifiedOrExit(unverified, "full");
     console.log("\nGATE PASSED (tier=full)");
     return;

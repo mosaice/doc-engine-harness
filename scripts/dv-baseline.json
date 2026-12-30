@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "highScoreThreshold": 0.7,
+  "scoreTolerance": 0.02,
+  "minTotalForks": 1,
+  "maxProductionForks": 104,
+  "maxHighRiskProductionForks": 5,
+  "maxSamenameProductionForks": 2,
+  "allowedHighRiskForks": [
+    {
+      "key": "a27b521ae5060e21",
+      "maxScore": 0.8653,
+      "layers": ["fieldset"],
+      "members": [
+        "src/l3-commands/commands.ts::applyFormatPainterMarks",
+        "src/l3-commands/commands.ts::executeToggleMark",
+        "src/l3-commands/commands.ts::executeSetMark",
+        "src/l4-arbitration/admission.ts::evaluateCommandAdmission"
+      ],
+      "note": "Shared CellSelectionShape field access across L3 mark/format-painter command dispatchers and L4 admission"
+    },
+    {
+      "key": "24d048ce962e60a7",
+      "maxScore": 0.7902,
+      "layers": ["fieldset"],
+      "members": [
+        "src/l2-selection/focus-owner.ts::holdSurface",
+        "src/l2-selection/focus-owner.ts::handBack",
+        "src/l2-selection/focus-owner.ts::settleAfterCommand"
+      ],
+      "note": "State transition methods within FocusOwnerStatechart sharing FocusState fields"
+    },
+    {
+      "key": "cc42b04c14c9863c",
+      "maxScore": 0.7702,
+      "layers": ["fieldset"],
+      "members": [
+        "src/l1-input/engine-coordinator.ts::summarizeStepsForTrace",
+        "src/l5-step/steps.ts::applyStep",
+        "src/l5-step/steps.ts::invertStep",
+        "src/l5-step/steps.ts::rebaseStep",
+        "src/l5-step/steps.ts::patchRootGovernanceFlagsInSteps",
+        "src/l5-step/steps.ts::formatStepSummary"
+      ],
+      "note": "Exhaustive 4-step discriminated union dispatch over L5 Step variants and trace summary"
+    },
+    {
+      "key": "b412f6433fde92c1",
+      "maxScore": 1.0,
+      "layers": ["samename"],
+      "members": [
+        "src/adapters/codecs/html-clipboard-codec.ts::TextNode",
+        "src/l0-model/types.ts::TextNode"
+      ],
+      "note": "parse5 TextNode import alias in html-clipboard-codec vs L0 AST TextNode interface"
+    },
+    {
+      "key": "fc42a0e18b065e1f",
+      "maxScore": 1.0,
+      "layers": ["samename"],
+      "members": [
+        "src/adapters/codecs/selection-clipboard.ts::isPlainRecord",
+        "src/adapters/codecs/types.ts::isPlainRecord"
+      ],
+      "note": "Local plain-object type guard in selection-clipboard and codecs/types (pre-existing on main @ 5217584)"
+    }
+  ]
+}
