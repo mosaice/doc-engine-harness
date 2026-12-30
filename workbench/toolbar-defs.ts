@@ -39,6 +39,7 @@ export interface ToolbarButtonDescriptor {
     | "undo"
     | "redo"
     | "format_painter"
+    | "text_color"
     | "edit_header"
     | "edit_footer"
     | "crop_whitespace"
@@ -215,6 +216,15 @@ export const TOOLBAR_GROUPS: readonly ToolbarGroupDescriptor[] = [
         commandId: "toggle_underline",
         kind: "command",
         isToggle: true,
+      },
+      {
+        testIdKey: "text_color",
+        label: UI_COPY.en.toolbar.textColorLabel,
+        labelZh: UI_COPY.zh.toolbar.textColorLabel,
+        tipZh: UI_COPY.zh.toolbar.textColorTip,
+        tipEn: UI_COPY.en.toolbar.textColorTip,
+        commandId: "set_mark",
+        kind: "text_color",
       },
     ],
   },
@@ -536,6 +546,17 @@ export function resolveToolbarButtonState(
   ctx: ToolbarActionContext,
   locale: Locale = "en",
 ): ResolvedToolbarButtonState {
+  if (item.kind === "text_color") {
+    const colorState = resolveTextColorControlState(snapshot, ctx, locale);
+    return {
+      active: colorState.activeColor !== null,
+      disabled: colorState.disabled,
+      title: colorState.title,
+      label: colorState.label,
+      ...(colorState.denialCode ? { denialCode: colorState.denialCode } : {}),
+    };
+  }
+
   const cmdVm: ToolbarButtonViewModel | undefined = item.commandId
     ? getProjectedToolbarButton(snapshot, item.commandId)
     : undefined;
@@ -759,6 +780,8 @@ export function executeToolbarAction(
       return;
     case "format_painter":
       editor.clickFormatPainter();
+      return;
+    case "text_color":
       return;
     case "edit_header": {
       const opened = editor

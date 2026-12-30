@@ -28,9 +28,78 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isValidMarkAttrValue(value: unknown): value is MarkAttrValue {
-  if (typeof value === "string" || typeof value === "boolean") return true;
-  return typeof value === "number" && Number.isFinite(value);
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Single-exit URL allowlist sanitizer shared across L0 mark schema and codecs. */
+export function isSafeHref(url: string): boolean {
+  const trimmed = url.trim();
+  if (hasAsciiControlChar(trimmed)) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
+  return /^(?:https?|mailto):/i.test(trimmed);
+}
+
+/** Single-exit CSS color allowlist sanitizer shared across L0 mark schema and codecs. */
+export function isSafeCssColor(raw: string): boolean {
+  const value = raw.trim();
+  return (
+    /^#[0-9a-fA-F]{3,8}$/.test(value) ||
+    /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/.test(value) ||
+    /^[a-zA-Z]{3,20}$/.test(value)
+  );
+}
+
+function isSafeFontFamily(raw: string): boolean {
+  if (raw.trim().length === 0) return false;
+  if (hasAsciiControlChar(raw)) return false;
+  return !/[;{}]/.test(raw);
+}
+
+function isValidMarkAttrsForType(
+  type: MarkType,
+  entries: readonly (readonly [string, unknown])[],
+): boolean {
+  switch (type) {
+    case "bold":
+    case "italic":
+    case "underline":
+      return false;
+    case "text_color":
+    case "highlight": {
+      if (entries.length !== 1) return false;
+      const [key, val] = entries[0]!;
+      return key === "color" && typeof val === "string" && isSafeCssColor(val);
+    }
+    case "font_size": {
+      if (entries.length !== 1) return false;
+      const [key, val] = entries[0]!;
+      return key === "sizePx" && typeof val === "number" && val > 0 && val <= 512;
+    }
+    case "font_family": {
+      if (entries.length !== 1) return false;
+      const [key, val] = entries[0]!;
+      return key === "family" && typeof val === "string" && isSafeFontFamily(val);
+    }
+    case "link": {
+      let hasHref = false;
+      for (const [key, val] of entries) {
+        if (key === "href") {
+          if (typeof val !== "string" || !isSafeHref(val)) return false;
+          hasHref = true;
+        } else if (key === "title") {
+          if (typeof val !== "string") return false;
+        } else {
+          return false;
+        }
+      }
+      return hasHref;
+    }
+  }
 }
 
 const SIMPLE_MARK_TYPE_SET: ReadonlySet<string> = new Set<string>(SIMPLE_MARK_TYPES);
@@ -55,8 +124,9 @@ export function isValidMark(value: unknown): value is Mark {
   }
   if (value.attrs !== undefined) {
     if (!isPlainObject(value.attrs)) return false;
-    for (const v of Object.values(value.attrs)) {
-      if (v !== undefined && !isValidMarkAttrValue(v)) return false;
+    const definedEntries = Object.entries(value.attrs).filter(([, v]) => v !== undefined);
+    if (definedEntries.length > 0 && !isValidMarkAttrsForType(value.type, definedEntries)) {
+      return false;
     }
   }
   return true;
