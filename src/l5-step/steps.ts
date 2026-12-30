@@ -2,21 +2,29 @@ import {
   type AnnotationEntry,
   type AnnotationTable,
   type AnyDocNode,
+  addMark,
   type BlockNode,
   type ContainerNode,
-  canonicalizeMarks,
   contentSize,
   createText,
   type DocumentAttrs,
   type DocumentNode,
+  findMarkByType,
   getElementBehavior,
+  getMarkType,
   type InlineNode,
-  type MarkType,
+  type Mark,
   nodeSize,
   normalizeInlineChildren,
+  normalizeMark,
   type ParagraphAttrs,
   type ParagraphNode,
+  removeMark,
   resolvePos,
+  type SectionBreakAttrs,
+  sameMark,
+  sameMarks,
+  serializeMarkKey,
   type TableAttrs,
   type TableCellAttrs,
   type TableCellNode,
@@ -40,11 +48,11 @@ export interface ReplaceStep {
 }
 
 export type AnyContainerAttrs =
-  DocumentAttrs | ParagraphAttrs | TableAttrs | TableRowAttrs | TableCellAttrs;
+  DocumentAttrs | ParagraphAttrs | TableAttrs | TableRowAttrs | TableCellAttrs | SectionBreakAttrs;
 
 export interface AttrStep {
   readonly kind: "attr";
-  /** `pos === -1` targets root `DocumentNode.attrs`; `pos >= 0` targets container opening at `pos`. */
+  /** `pos === -1` targets root `DocumentNode.attrs`; `pos >= 0` targets a non-inline block opening at `pos`. */
   readonly pos: number;
   readonly attrs: AnyContainerAttrs;
 }
@@ -54,7 +62,7 @@ export interface MarkStep {
   readonly op: "add" | "remove";
   readonly from: number;
   readonly to: number;
-  readonly mark: MarkType;
+  readonly mark: Mark;
 }
 
 export interface AnnotationStep {
@@ -78,7 +86,7 @@ export function formatStepSummary(step: Step): string {
     return `Attr(pos=${step.pos})`;
   }
   if (step.kind === "mark") {
-    return `Mark(${step.op} ${step.mark} ${step.from}..${step.to})`;
+    return `Mark(${step.op} ${serializeMarkKey(step.mark)} ${step.from}..${step.to})`;
   }
   return `Annotation(${step.action} ${step.entry.kind}:${step.entry.id} [${step.entry.start}..${step.entry.end}])`;
 }
@@ -113,12 +121,13 @@ function updateAttrsAtPos(
     for (const child of container.children) {
       const size = nodeSize(child);
       const childOpenPos = contentStart + cursor;
-      if (childOpenPos === targetPos && getElementBehavior(child.kind).isContainer) {
-        capturedPrev = (child as ContainerNode).attrs as AnyContainerAttrs;
+      const behavior = getElementBehavior(child.kind);
+      if (childOpenPos === targetPos && !behavior.isInline) {
+        capturedPrev = (child as { readonly attrs: AnyContainerAttrs }).attrs;
         changed = true;
-        nextChildren.push({ ...(child as ContainerNode), attrs: nextAttrs } as AnyDocNode);
+        nextChildren.push({ ...child, attrs: nextAttrs } as AnyDocNode);
       } else if (
-        getElementBehavior(child.kind).isContainer &&
+        behavior.isContainer &&
         targetPos > childOpenPos &&
         targetPos < childOpenPos + size - 1
       ) {
@@ -146,15 +155,14 @@ function applyMarkToRange(
   doc: DocumentNode,
   from: number,
   to: number,
-  mark: MarkType,
+  mark: Mark,
   op: "add" | "remove",
 ): DocumentNode {
   if (from >= to) return doc;
 
-  const mutateMarks = (existing: readonly MarkType[]): readonly MarkType[] =>
-    op === "add"
-      ? canonicalizeMarks([...existing, mark])
-      : canonicalizeMarks(existing.filter((m) => m !== mark));
+  const normalizedMark = normalizeMark(mark);
+  const mutateMarks = (existing: readonly Mark[]): readonly Mark[] =>
+    op === "add" ? addMark(existing, normalizedMark) : removeMark(existing, normalizedMark);
 
   const walk = (container: ContainerNode, contentStart: number): ContainerNode => {
     const cEnd = contentStart + contentSize(container);
@@ -180,10 +188,7 @@ function applyMarkToRange(
           const cutStart = Math.max(0, from - s);
           const cutEnd = Math.min(size, to - s);
           const updatedMarks = mutateMarks(child.marks);
-          if (
-            updatedMarks.length === child.marks.length &&
-            updatedMarks.every((m, idx) => m === child.marks[idx])
-          ) {
+          if (sameMarks(updatedMarks, child.marks)) {
             nextInlines.push(child);
             continue;
           }
@@ -199,6 +204,10 @@ function applyMarkToRange(
           }
         } else {
           const updatedMarks = mutateMarks(child.marks);
+          if (sameMarks(updatedMarks, child.marks)) {
+            nextInlines.push(child);
+            continue;
+          }
           changed = true;
           nextInlines.push({ ...child, marks: updatedMarks });
         }
@@ -345,8 +354,10 @@ export function invertStep(oldState: KernelDocState, step: Step): readonly Step[
   }
 
   if (step.kind === "mark") {
-    // Record exact previous mark presence across `[from, to]` so partial bold ranges invert cleanly
-    const inverseOp = step.op === "add" ? "remove" : "add";
+    // Record exact previous mark values (including structured attrs) across `[from, to]` so partial
+    // and overwritten parameterized mark ranges invert cleanly.
+    const stepMark = normalizeMark(step.mark);
+    const targetType = getMarkType(stepMark);
     const spans: Step[] = [];
     const walk = (container: ContainerNode, contentStart: number): void => {
       let cursor = 0;
@@ -356,29 +367,43 @@ export function invertStep(oldState: KernelDocState, step: Step): readonly Step[
         const e = s + size;
         cursor += size;
         if (e <= step.from || s >= step.to) continue;
-        if (getElementBehavior(child.kind).isContainer) {
+        const behavior = getElementBehavior(child.kind);
+        if (behavior.isContainer) {
           walk(child as ContainerNode, s + 1);
-        } else {
+        } else if (behavior.isInline) {
           const inlineChild = child as InlineNode;
           const segStart = Math.max(step.from, s);
           const segEnd = Math.min(step.to, e);
-          const hadMark = inlineChild.marks.includes(step.mark);
-          if (step.op === "add" && !hadMark) {
-            spans.push({
-              kind: "mark",
-              op: inverseOp,
-              from: segStart,
-              to: segEnd,
-              mark: step.mark,
-            });
-          } else if (step.op === "remove" && hadMark) {
-            spans.push({
-              kind: "mark",
-              op: inverseOp,
-              from: segStart,
-              to: segEnd,
-              mark: step.mark,
-            });
+          const prevMark = findMarkByType(inlineChild.marks, targetType);
+          if (step.op === "add") {
+            if (prevMark === undefined) {
+              spans.push({
+                kind: "mark",
+                op: "remove",
+                from: segStart,
+                to: segEnd,
+                mark: stepMark,
+              });
+            } else if (!sameMark(prevMark, stepMark)) {
+              spans.push({
+                kind: "mark",
+                op: "add",
+                from: segStart,
+                to: segEnd,
+                mark: prevMark,
+              });
+            }
+          } else if (prevMark !== undefined) {
+            const nextMarks = removeMark(inlineChild.marks, stepMark);
+            if (!sameMarks(nextMarks, inlineChild.marks)) {
+              spans.push({
+                kind: "mark",
+                op: "add",
+                from: segStart,
+                to: segEnd,
+                mark: prevMark,
+              });
+            }
           }
         }
       }
@@ -481,7 +506,7 @@ export function rebaseStep(
       const max = contentSize(targetDoc);
       if (res.pos < 0 || res.pos >= max) return null;
       const $p = resolvePos(targetDoc, res.pos);
-      if (!$p.nodeAfter || !getElementBehavior($p.nodeAfter.kind).isContainer) return null;
+      if (!$p.nodeAfter || getElementBehavior($p.nodeAfter.kind).isInline) return null;
     }
     return { ...step, pos: res.pos };
   }
@@ -490,7 +515,7 @@ export function rebaseStep(
     const nextFrom = overMapping.map(step.from, 1);
     const nextTo = overMapping.map(step.to, -1);
     if (nextFrom >= nextTo) return null;
-    return { ...step, from: nextFrom, to: nextTo };
+    return { ...step, from: nextFrom, to: nextTo, mark: normalizeMark(step.mark) };
   }
 
   // AnnotationStep

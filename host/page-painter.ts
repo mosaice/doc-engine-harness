@@ -521,13 +521,17 @@ export function paintPageOntoSlot(
         frag.outlineLevel ?? line.outlineLevel,
         fontFamily,
       );
+      if (style.backgroundColor && !frag.isDynamicField) {
+        ctx.fillStyle = style.backgroundColor;
+        ctx.fillRect(fx, fy + 2, Math.max(2, frag.width), Math.max(12, frag.height - 4));
+      }
       ctx.font = toCssFontString(style);
-      ctx.fillStyle = frag.isDynamicField ? "#9c5700" : "#0f172a";
+      ctx.fillStyle = frag.isDynamicField ? "#9c5700" : (style.color ?? "#0f172a");
       ctx.fillText(frag.text, fx, baselineY);
 
-      if (frag.marks.includes("underline")) {
+      if (style.underline) {
         const textWidth = measurer.measureWidth(frag.text, style);
-        ctx.strokeStyle = "#0f172a";
+        ctx.strokeStyle = style.color ?? "#0f172a";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(fx, baselineY + 2);
@@ -566,7 +570,7 @@ export function paintPageOntoSlot(
         drawWavyUnderline(ctx, localCx + 2, localCy + caret.height - 3, preeditW, "#2563eb");
         ctx.restore();
       } else if (caretVisible) {
-        ctx.fillStyle = caret.isProjectedCollapsedCarrier ? "#f59e0b" : "#0f172a";
+        ctx.fillStyle = "#0f172a";
         ctx.fillRect(localCx, localCy + 2, 2, caret.height - 4);
       }
     }

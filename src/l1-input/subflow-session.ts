@@ -4,6 +4,7 @@ import {
   type BlockNode,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
@@ -25,7 +26,7 @@ import {
   type DenialCode,
   evaluateCommandStates,
   executeCommand,
-  planFormatPainterMarkCommands,
+  planFormatPainterMarkOperations,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
 import {
@@ -144,6 +145,9 @@ function cloneBlockNode(block: BlockNode): BlockNode {
   if (block.kind === "paragraph") {
     return createParagraph(block.children.map(cloneInlineNode), { ...block.attrs });
   }
+  if (block.kind === "section_break") {
+    return createSectionBreak({ ...block.attrs.sectionProps });
+  }
   return createTable(
     block.children.map((row) =>
       createTableRow(
@@ -200,7 +204,7 @@ function updateCatalogSlot(
 /**
  * Interactive Header/Footer Subflow Session Manager (L1 Input & Coordinator Shell).
  * Coordinates focus handoff between body and margin-band subflows via `FocusOwnerStatechart`,
- * enforces OOXML `linkToPrevious` owner-slot editing and detachment, and routes editing
+ * enforces section `linkToPrevious` owner-slot editing and detachment, and routes editing
  * commands & Undo/Redo through L3/L6 with Fail-Closed guards.
  */
 export class HeaderFooterSubflowSessionManager {
@@ -454,7 +458,7 @@ export class HeaderFooterSubflowSessionManager {
   }
 
   /**
-   * Toggles OOXML `linkToPrevious` on `(sectionIndex, slotKey)`:
+   * Toggles section `linkToPrevious` on `(sectionIndex, slotKey)`:
    * - Setting `false` detaches & clones the currently effective subflow doc into `sectionIndex`,
    *   preserving rendered content while isolating subsequent edits from upstream sections.
    * - Setting `true` re-links `sectionIndex > 0` to its previous section (section 0 is always unlinked).
@@ -804,7 +808,7 @@ export class HeaderFooterSubflowSessionManager {
 
   /**
    * Synchronizes the active subflow selection's inline marks with `targetMarks`
-   * using L3 `planFormatPainterMarkCommands` (zero hardcoded mark names in hosts).
+   * using L3 `planFormatPainterMarkOperations` (zero hardcoded mark names in hosts).
    */
   public applySubflowFormatPainterMarks(targetMarks: MarkSet): readonly SubflowCommandOutcome[] {
     if (
@@ -816,15 +820,15 @@ export class HeaderFooterSubflowSessionManager {
     }
     const sel = this.activeSession.state.selection;
     if (sel.anchor === sel.head) return [];
-    const cmds = planFormatPainterMarkCommands(
+    const ops = planFormatPainterMarkOperations(
       this.activeSession.state.doc,
       sel.anchor,
       sel.head,
       targetMarks,
     );
     const outcomes: SubflowCommandOutcome[] = [];
-    for (const cmd of cmds) {
-      outcomes.push(this.dispatchSubflowCommand(cmd));
+    for (const op of ops) {
+      outcomes.push(this.dispatchSubflowCommand(op.commandId, op.params));
     }
     return outcomes;
   }

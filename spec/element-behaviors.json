@@ -7,7 +7,7 @@
       "isInline": false,
       "tokenAccounting": "root_content_only",
       "minChildren": 1,
-      "allowedChildren": ["paragraph", "table"],
+      "allowedChildren": ["paragraph", "table", "section_break"],
       "layoutFeedback": false,
       "zeroWidth": false,
       "caretStop": false,
@@ -165,6 +165,19 @@
       "layoutFeedback": false,
       "zeroWidth": false,
       "caretStop": true,
+      "twoStepDelete": false,
+      "soleRangeFormsNodeSelection": false
+    },
+    "section_break": {
+      "role": "section_break",
+      "isContainer": false,
+      "isInline": false,
+      "tokenAccounting": "single_atom_token",
+      "minChildren": 0,
+      "allowedChildren": [],
+      "layoutFeedback": false,
+      "zeroWidth": false,
+      "caretStop": false,
       "twoStepDelete": false,
       "soleRangeFormsNodeSelection": false
     }

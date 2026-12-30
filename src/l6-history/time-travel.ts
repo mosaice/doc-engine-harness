@@ -2,6 +2,7 @@ import {
   type AnnotationTable,
   type AnyDocNode,
   type DocumentNode,
+  sameMarks,
   validateDocumentInvariants,
 } from "../l0-model/index.ts";
 import type { CanonicalSelection } from "../l2-selection/index.ts";
@@ -137,11 +138,7 @@ function docsStructurallyEqual(a: AnyDocNode, b: AnyDocNode): boolean {
   if (a === b) return true;
   if (a.kind !== b.kind) return false;
   if (a.kind === "text" && b.kind === "text") {
-    if (a.text !== b.text || a.marks.length !== b.marks.length) return false;
-    for (let i = 0; i < a.marks.length; i += 1) {
-      if (a.marks[i] !== b.marks[i]) return false;
-    }
-    return true;
+    return a.text === b.text && sameMarks(a.marks, b.marks);
   }
   if (a.id !== b.id) return false;
   if ("children" in a && "children" in b) {

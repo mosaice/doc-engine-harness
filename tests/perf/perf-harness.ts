@@ -4,6 +4,7 @@ import {
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
@@ -260,11 +261,11 @@ export function build65Page167FloatCorpus(): DocumentNode {
   const repeatedFiller = bodyFiller.repeat(4);
 
   for (let i = 1; i <= totalContentParagraphs; i += 1) {
-    // Insert collapsed empty section boundary carriers between sections
+    // Insert explicit native forward section breaks between sections
     if (i === 76) {
-      blocks.push(createParagraph([], { sectionProps: section0Props }, "corpus_sec_carrier_1"));
+      blocks.push(createSectionBreak(section1Props, "corpus_sec_break_1"));
     } else if (i === 152) {
-      blocks.push(createParagraph([], { sectionProps: section1Props }, "corpus_sec_carrier_2"));
+      blocks.push(createSectionBreak(section0Props, "corpus_sec_break_2"));
     }
 
     // Periodically insert rowSpan/colSpan tables with repeated headers
@@ -502,24 +503,6 @@ export function compareIncrementalVsColdLayout(
       checkEq(`${tcPrefix}.borders.bottomClosed`, cc.borders.bottomClosed, ic.borders.bottomClosed);
       checkEq(`${tcPrefix}.borders.leftClosed`, cc.borders.leftClosed, ic.borders.leftClosed);
       checkEq(`${tcPrefix}.borders.rightClosed`, cc.borders.rightClosed, ic.borders.rightClosed);
-    }
-
-    // Collapsed Section Carriers
-    checkEq(
-      `${pPrefix}.collapsedCarriers.length`,
-      cp.collapsedCarriers.length,
-      ip.collapsedCarriers.length,
-    );
-    const carrierCount = Math.min(cp.collapsedCarriers.length, ip.collapsedCarriers.length);
-    for (let k = 0; k < carrierCount; k += 1) {
-      const ck = cp.collapsedCarriers[k]!;
-      const ik = ip.collapsedCarriers[k]!;
-      const kPrefix = `${pPrefix}.collapsedCarriers[${k}]`;
-
-      checkEq(`${kPrefix}.paragraphId`, ck.paragraphId, ik.paragraphId);
-      checkEq(`${kPrefix}.caretPos`, ck.caretPos + cDelta, ik.caretPos + iDelta);
-      checkEq(`${kPrefix}.projectedX`, ck.projectedX, ik.projectedX);
-      checkEq(`${kPrefix}.projectedY`, ck.projectedY, ik.projectedY);
     }
   }
 

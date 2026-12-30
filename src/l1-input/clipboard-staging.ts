@@ -146,7 +146,8 @@ function tryParsePrivateJson(raw: string): ParsedInboundFragment | null {
         (b) =>
           b !== null &&
           typeof b === "object" &&
-          Array.isArray((b as { children?: unknown }).children),
+          ((b as { kind?: unknown }).kind === "section_break" ||
+            Array.isArray((b as { children?: unknown }).children)),
       )
     ) {
       const richBlocks = obj.doc.children as BlockNode[];
@@ -224,7 +225,7 @@ function collectDocumentNumberingIds(doc: DocumentNode): number[] {
         if (block.attrs.listNumId !== undefined) {
           ids.add(block.attrs.listNumId);
         }
-      } else {
+      } else if (block.kind === "table") {
         for (const row of block.children) {
           for (const cell of row.children) {
             walkBlocks(cell.children);
@@ -555,10 +556,17 @@ export function executeInboundPastePipeline(
   }
 
   const richBlocks = parsed.richBlocks;
-  const hasTableInRich = Boolean(richBlocks?.some((b) => b.kind === "table"));
+  const hasStructuralBlockInRich = Boolean(
+    richBlocks?.some((b) => b.kind === "table" || b.kind === "section_break"),
+  );
   let slice: Slice;
 
-  if (hasTableInRich && richBlocks && richBlocks.length > 0 && state.selection.kind !== "cell") {
+  if (
+    hasStructuralBlockInRich &&
+    richBlocks &&
+    richBlocks.length > 0 &&
+    state.selection.kind !== "cell"
+  ) {
     const $from = resolvePos(state.doc, replaceFrom);
     const $to = resolvePos(state.doc, replaceTo);
     if ($from.parent.kind === "paragraph" && $to.parent.kind === "paragraph") {
@@ -621,7 +629,7 @@ export function executeInboundPastePipeline(
   } else {
     slice =
       richBlocks && richBlocks.length > 0
-        ? hasTableInRich
+        ? hasStructuralBlockInRich
           ? new Slice(richBlocks, 0, 0)
           : richBlocks.length === 1 && richBlocks[0]!.kind === "paragraph" && !isCrossParagraph
             ? new Slice(richBlocks[0]!.children, 0, 0)
@@ -653,7 +661,7 @@ export function executeInboundPastePipeline(
 
   // Propagate reconciled first-paragraph attrs (outlineLevel, align, listNumId) when pasting safely
   const firstRichPara =
-    !hasTableInRich && richBlocks?.[0]?.kind === "paragraph" ? richBlocks[0] : null;
+    !hasStructuralBlockInRich && richBlocks?.[0]?.kind === "paragraph" ? richBlocks[0] : null;
   const firstParaListNumId = builtParagraphs[0]?.attrs.listNumId ?? firstRichPara?.attrs.listNumId;
   if (
     canApplyFirstParaNumId &&

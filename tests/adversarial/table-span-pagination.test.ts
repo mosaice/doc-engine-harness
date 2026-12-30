@@ -79,7 +79,7 @@ function collectExpectedTextTokens(
               cursor += 1;
             }
           }
-        } else {
+        } else if (block.kind === "table") {
           expected.push(...collectExpectedTextTokens(block, blockPos));
         }
         blockPos += nodeSize(block);

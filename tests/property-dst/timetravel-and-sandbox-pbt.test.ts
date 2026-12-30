@@ -47,6 +47,13 @@ function canonicalDocTree(node: AnyDocNode): unknown {
       children: node.children.map((ch) => canonicalDocTree(ch)),
     };
   }
+  if (node.kind === "section_break") {
+    return {
+      kind: node.kind,
+      id: node.id,
+      attrs: node.attrs,
+    };
+  }
   return {
     kind: node.kind,
     id: node.id,

@@ -4,6 +4,7 @@ import {
   createDocument,
   createParagraph,
   type DocumentNode,
+  isValidMark,
   validateDocumentInvariants,
 } from "../../l0-model/index.ts";
 import {
@@ -176,8 +177,11 @@ function isDocNodeShape(value: unknown, depth = 0): value is AnyDocNode {
     if (!isRecord(value.attrs) || !Array.isArray(value.children)) return false;
     return value.children.every((child) => isDocNodeShape(child, depth + 1));
   }
+  if (value.kind === "section_break") {
+    return isRecord(value.attrs) && isRecord(value.attrs.sectionProps);
+  }
   if (!Array.isArray(value.marks)) return false;
-  if (value.marks.some((mark) => typeof mark !== "string")) return false;
+  if (value.marks.some((mark) => !isValidMark(mark))) return false;
   if (typeof value.text === "string") return true;
   return isRecord(value.attrs);
 }

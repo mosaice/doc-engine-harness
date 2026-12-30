@@ -2,7 +2,6 @@ import {
   type BlockNode,
   contentSize,
   type DocumentNode,
-  isBodySectionBoundaryCarrier,
   nodeSize,
   type ParagraphNode,
   resolvePos,
@@ -22,7 +21,6 @@ import {
 import {
   type BreakToken,
   breakParagraphIntoLines,
-  type CollapsedCarrierAnchor,
   DEFAULT_LINE_HEIGHT,
   DETERMINISTIC_TEXT_MEASURER,
   type HitTestResult,
@@ -153,41 +151,26 @@ interface BlockSectionMeta {
   readonly openPos: number;
   readonly sectionIndex: number;
   readonly sectionProps: SectionProps;
-  readonly endsSectionWithBreak: SectionProps | null;
   readonly listLabel?: string;
   /** Snapshot of active list counters immediately before this block (for sound `PageBox ===` reuse). */
   readonly listCounterSig: string;
 }
 
 function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta[] {
-  // Pre-scan OOXML section boundaries: each paragraph carrying `attrs.sectionProps` closes a section;
-  // trailing blocks belong to `doc.attrs.sectionProps`!
-  const sectionPropsByEndBlock: Array<{ endIdx: number; props: SectionProps }> = [];
-  for (let i = 0; i < doc.children.length; i += 1) {
-    const b = doc.children[i]!;
-    if (b.kind === "paragraph" && b.attrs.sectionProps) {
-      sectionPropsByEndBlock.push({ endIdx: i, props: b.attrs.sectionProps });
-    }
-  }
-  sectionPropsByEndBlock.push({
-    endIdx: doc.children.length - 1,
-    props: doc.attrs.sectionProps,
-  });
-
+  // Single forward pass under the native explicit-sectioning model:
+  // `doc.attrs.sectionProps` always governs Section 0; each `section_break` opens the next section.
   const out: BlockSectionMeta[] = [];
-  let secPtr = 0;
+  let sectionIndex = 0;
+  let activeSecProps = doc.attrs.sectionProps;
   let openPos = 0;
   const listCounters = new Map<number, number>();
 
   for (let i = 0; i < doc.children.length; i += 1) {
-    while (
-      secPtr < sectionPropsByEndBlock.length - 1 &&
-      i > sectionPropsByEndBlock[secPtr]!.endIdx
-    ) {
-      secPtr += 1;
-    }
     const block = doc.children[i]!;
-    const activeSec = sectionPropsByEndBlock[secPtr]!;
+    if (block.kind === "section_break") {
+      sectionIndex += 1;
+      activeSecProps = block.attrs.sectionProps;
+    }
 
     // Capture incoming list counter state before this block consumes a number so `PageBox ===`
     // suffix reuse automatically invalidates when an upstream edit shifts list numbering.
@@ -201,13 +184,11 @@ function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta
       listCounterSig = parts.join(",");
     }
 
-    // Domain 05 §2.2 Invariant: empty section carrier (`isBodySectionBoundaryCarrier`) NEVER increments list numbering!
     let listLabel: string | undefined;
     if (
       block.kind === "paragraph" &&
       block.attrs.listNumId &&
       block.attrs.listNumId > 0 &&
-      !isBodySectionBoundaryCarrier(block) &&
       !block.attrs.isPageBreakOnly
     ) {
       const nextNum = (listCounters.get(block.attrs.listNumId) ?? 0) + 1;
@@ -215,16 +196,12 @@ function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta
       listLabel = block.attrs.listNumId === 1 ? "•" : `${nextNum}.`;
     }
 
-    const endsSectionWithBreak =
-      block.kind === "paragraph" && block.attrs.sectionProps ? block.attrs.sectionProps : null;
-
     out.push({
       block,
       blockIndex: i,
       openPos,
-      sectionIndex: secPtr,
-      sectionProps: activeSec.props,
-      endsSectionWithBreak,
+      sectionIndex,
+      sectionProps: activeSecProps,
       listCounterSig,
       ...(listLabel !== undefined ? { listLabel } : {}),
     });
@@ -236,7 +213,7 @@ function buildBlockSectionSchedule(doc: DocumentNode): readonly BlockSectionMeta
 }
 
 function sectionPropsSignature(sec: SectionProps): string {
-  return `${sec.orientation}:${sec.pageWidth}x${sec.pageHeight}:${sec.marginTop},${sec.marginRight},${sec.marginBottom},${sec.marginLeft}:${sec.headerText ?? ""}:${sec.footerText ?? ""}`;
+  return `${sec.sectionType}:${sec.orientation}:${sec.pageWidth}x${sec.pageHeight}:${sec.marginTop},${sec.marginRight},${sec.marginBottom},${sec.marginLeft}:${sec.headerText ?? ""}:${sec.footerText ?? ""}:${sec.pageNumberStart ?? ""}`;
 }
 
 function makeBreakKey(
@@ -319,9 +296,7 @@ function runSinglePaginationPass(
       canEarlyExitReuseSuffix &&
       prevSnapshot &&
       prevSnapshot.measurerId === measurer.measurerId &&
-      !resumeToken?.tableGridToken &&
-      sectionPropsSignature(doc.attrs.sectionProps) ===
-        sectionPropsSignature(prevSnapshot.doc.attrs.sectionProps)
+      !resumeToken?.tableGridToken
     ) {
       const matchingOldIdx = prevSnapshot.pages.findIndex(
         (oldP) => oldP.incomingBreakKey === incomingKey,
@@ -377,7 +352,6 @@ function runSinglePaginationPass(
     let cursorY = bodyTop;
     const pageLines: LineBox[] = [];
     const pageFloats: RealizedFloatingBox[] = [];
-    const collapsedCarriers: CollapsedCarrierAnchor[] = [];
     const pageTableCells: RealizedTableCellBox[] = [];
     let outgoingToken: BreakToken | null = null;
     const pageStartBlockIdx = blockIdx;
@@ -385,19 +359,21 @@ function runSinglePaginationPass(
 
     while (blockIdx < schedule.length) {
       const meta = schedule[blockIdx]!;
-      // If we crossed into a new section whose preceding carrier demanded `nextPage`/`evenPage`/`oddPage`,
-      // break to a fresh page!
-      if (blockIdx > pageStartBlockIdx && meta.sectionIndex !== startMeta.sectionIndex) {
-        const prevMeta = schedule[blockIdx - 1]!;
-        if (
-          prevMeta.endsSectionWithBreak &&
-          prevMeta.endsSectionWithBreak.sectionType !== "continuous"
-        ) {
+      const block = meta.block;
+
+      // Explicit forward `section_break` block: consumes 0 line height and breaks to a fresh page
+      // for non-continuous section types once the current page already started in an earlier section.
+      if (block.kind === "section_break") {
+        const shouldBreakPage =
+          (blockIdx > pageStartBlockIdx || pageLines.length > 0) &&
+          block.attrs.sectionProps.sectionType !== "continuous";
+        blockIdx += 1;
+        resumeToken = null;
+        if (shouldBreakPage) {
           break;
         }
+        continue;
       }
-
-      const block = meta.block;
 
       if (block.kind === "paragraph") {
         // Record anchored floating obstacles if not already warm-started at the exact same geometry & offset
@@ -438,25 +414,6 @@ function runSinglePaginationPass(
             }
             pageFloats.push(box);
           }
-        }
-
-        // Domain 05 §2.2: Empty section boundary carrier folds to 0 standalone line height!
-        // Projects its caret coordinate onto the end of the previous visible line (`paintFormOf`).
-        if (isBodySectionBoundaryCarrier(block)) {
-          const prevLine = pageLines[pageLines.length - 1];
-          const lastFrag = prevLine?.fragments[prevLine.fragments.length - 1];
-          collapsedCarriers.push({
-            paragraphId: block.id,
-            caretPos: meta.openPos + 1,
-            projectedX: lastFrag ? lastFrag.x + lastFrag.width : bodyX,
-            projectedY: prevLine ? prevLine.y : cursorY,
-          });
-          blockIdx += 1;
-          resumeToken = null;
-          if (block.attrs.sectionProps && block.attrs.sectionProps.sectionType !== "continuous") {
-            break;
-          }
-          continue;
         }
 
         // Domain 05 §2.3 R1: Standalone page-break paragraph forces page break after consuming marker
@@ -640,9 +597,6 @@ function runSinglePaginationPass(
 
         blockIdx += 1;
         resumeToken = null;
-        if (meta.endsSectionWithBreak && meta.endsSectionWithBreak.sectionType !== "continuous") {
-          break;
-        }
         continue;
       }
 
@@ -717,7 +671,6 @@ function runSinglePaginationPass(
       endBlockIndexExclusive: outgoingToken ? blockIdx + 1 : blockIdx,
       lines: pageLines,
       floats: pageFloats,
-      collapsedCarriers,
       ...(pageTableCells.length > 0 ? { tableCells: pageTableCells } : {}),
     });
     pageTokenDeltas.push(0);
@@ -762,7 +715,7 @@ function docContainsNumPagesField(doc: DocumentNode): boolean {
   for (const b of doc.children) {
     if (b.kind === "paragraph") {
       if (b.children.some((c) => c.kind === "num_pages")) return true;
-    } else {
+    } else if (b.kind === "table") {
       for (const r of b.children) {
         for (const c of r.children) {
           for (const cb of c.children) {
@@ -942,12 +895,11 @@ export interface PageLocalCaretRect {
   readonly x: number;
   readonly y: number;
   readonly height: number;
-  readonly isProjectedCollapsedCarrier: boolean;
 }
 
 /**
  * Projects a model token position + affinity into page-local caret coordinates without mutating
- * model selection (`paintFormOf` support for soft-wrap boundaries & collapsed section carriers).
+ * model selection (`paintFormOf` support for soft-wrap boundaries).
  */
 export function queryCaretGeometry(
   layout: LayoutSnapshot,
@@ -958,18 +910,6 @@ export function queryCaretGeometry(
   for (const page of layout.pages) {
     const pageDelta = resolveEffectivePageTokenDelta(layout, page.pageIndex);
     const localPos = pos - pageDelta;
-
-    for (const carrier of page.collapsedCarriers) {
-      if (carrier.caretPos === localPos) {
-        return {
-          pageIndex: page.pageIndex,
-          x: carrier.projectedX,
-          y: carrier.projectedY,
-          height: DEFAULT_LINE_HEIGHT,
-          isProjectedCollapsedCarrier: true,
-        };
-      }
-    }
 
     for (let li = 0; li < page.lines.length; li += 1) {
       const line = page.lines[li]!;
@@ -996,7 +936,6 @@ export function queryCaretGeometry(
           x: line.x,
           y: line.y,
           height: line.height,
-          isProjectedCollapsedCarrier: false,
         };
       }
 
@@ -1018,7 +957,6 @@ export function queryCaretGeometry(
           ),
           y: line.y,
           height: line.height,
-          isProjectedCollapsedCarrier: false,
         };
       }
 
@@ -1030,7 +968,6 @@ export function queryCaretGeometry(
               x: frag.x,
               y: frag.y,
               height: frag.height,
-              isProjectedCollapsedCarrier: false,
             };
           }
           if (localPos === frag.posTo) {
@@ -1039,7 +976,6 @@ export function queryCaretGeometry(
               x: frag.x + frag.width,
               y: frag.y,
               height: frag.height,
-              isProjectedCollapsedCarrier: false,
             };
           }
           if (frag.kind === "text") {
@@ -1048,7 +984,6 @@ export function queryCaretGeometry(
               x: measureFragmentOffsetX(frag, localPos - frag.posFrom, measurer),
               y: frag.y,
               height: frag.height,
-              isProjectedCollapsedCarrier: false,
             };
           }
         }
@@ -1060,7 +995,6 @@ export function queryCaretGeometry(
         x: last.x + last.width,
         y: line.y,
         height: line.height,
-        isProjectedCollapsedCarrier: false,
       };
     }
   }
@@ -1071,7 +1005,6 @@ export function queryCaretGeometry(
     x: firstPage?.marginLeft ?? 56,
     y: firstPage?.marginTop ?? 56,
     height: DEFAULT_LINE_HEIGHT,
-    isProjectedCollapsedCarrier: false,
   };
 }
 

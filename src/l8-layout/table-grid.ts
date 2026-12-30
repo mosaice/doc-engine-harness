@@ -604,7 +604,7 @@ function measureCellBands(
           ],
         });
       }
-    } else {
+    } else if (block.kind === "table") {
       // Recursive nested table inside table_cell
       const nestedWidth = Math.max(40, resolvedCell.width - 8);
       const nestedGrid = resolveTableGrid(block, blockOpenCursor, nestedWidth);

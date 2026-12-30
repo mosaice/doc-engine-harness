@@ -23,7 +23,7 @@ import {
   type CommandStateSnapshot,
   evaluateCommandStates,
   executeCommand,
-  planFormatPainterMarkCommands,
+  planFormatPainterMarkOperations,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
 import {
@@ -188,15 +188,15 @@ export class DocumentEngineCoordinator {
     ) {
       return [];
     }
-    const cmds = planFormatPainterMarkCommands(
+    const ops = planFormatPainterMarkOperations(
       this.state.doc,
       this.state.selection.anchor,
       this.state.selection.head,
       targetMarks,
     );
     const outcomes: CommandExecutionOutcome[] = [];
-    for (const cmd of cmds) {
-      outcomes.push(this.dispatchCommand(cmd));
+    for (const op of ops) {
+      outcomes.push(this.dispatchCommand(op.commandId, op.params));
     }
     return outcomes;
   }

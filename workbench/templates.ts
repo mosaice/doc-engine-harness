@@ -4,6 +4,7 @@ import {
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
@@ -328,18 +329,19 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
         { outlineLevel: 2 },
       ),
       createTable([layerHeaderRow, ...dataRows]),
-      createParagraph(
-        [
-          createText(
-            zh
-              ? "第 1 节结束 — 以下分节符切换至横向附录页面"
-              : "End of Section 1 — Landscape Appendix Follows",
-          ),
-        ],
-        {
-          sectionProps: { ...DEFAULT_SECTION_PROPS },
-        },
-      ),
+      createParagraph([
+        createText(
+          zh
+            ? "第 1 节结束 — 以下分节符切换至横向附录页面"
+            : "End of Section 1 — Landscape Appendix Follows",
+        ),
+      ]),
+      createSectionBreak({
+        ...DEFAULT_SECTION_PROPS,
+        orientation: "landscape",
+        pageWidth: 842,
+        pageHeight: 595,
+      }),
       createParagraph(
         [
           createText(zh ? "工程质量与验证附录" : "Engineering Quality & Verification Appendix", [
@@ -365,12 +367,7 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
       ]),
     ],
     {
-      sectionProps: {
-        ...DEFAULT_SECTION_PROPS,
-        orientation: "landscape",
-        pageWidth: 842,
-        pageHeight: 595,
-      },
+      sectionProps: { ...DEFAULT_SECTION_PROPS },
     },
   );
 

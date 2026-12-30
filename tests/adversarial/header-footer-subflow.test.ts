@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  type BlockNode,
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
   createText,
   DEFAULT_SECTION_PROPS,
   extractPlainText,
-  type ParagraphNode,
   type SectionProps,
 } from "../../src/l0-model/index.ts";
 import { HeaderFooterSubflowSessionManager } from "../../src/l1-input/subflow-session.ts";
@@ -51,23 +52,25 @@ function makeThreeSectionBodyDoc(readOnly = false) {
   });
 
   // Section 0: 3 pages (page 0 -> display 1 [first], page 1 -> display 2 [even], page 2 -> display 3 [default])
-  const blocks: ParagraphNode[] = [
+  const blocks: BlockNode[] = [
     createParagraph([createText("Section 0 Page 1")]),
     createParagraph([], { isPageBreakOnly: true }),
     createParagraph([createText("Section 0 Page 2")]),
     createParagraph([], { isPageBreakOnly: true }),
-    createParagraph([createText("Section 0 Page 3")], { sectionProps: sec0Props }),
+    createParagraph([createText("Section 0 Page 3")]),
+    createSectionBreak(sec1Props),
     // Section 1: 2 pages (page 3 -> display 4 [even], page 4 -> display 5 [default])
     createParagraph([createText("Section 1 Page 1")]),
     createParagraph([], { isPageBreakOnly: true }),
-    createParagraph([createText("Section 1 Page 2")], { sectionProps: sec1Props }),
+    createParagraph([createText("Section 1 Page 2")]),
+    createSectionBreak(sec2Props),
     // Section 2: 2 pages with pageNumberStart: 1 (page 5 -> display 1 [default], page 6 -> display 2 [even])
     createParagraph([createText("Section 2 Page 1")]),
     createParagraph([], { isPageBreakOnly: true }),
     createParagraph([createText("Section 2 Page 2")]),
   ];
 
-  return createDocument(blocks, { sectionProps: sec2Props, readOnly });
+  return createDocument(blocks, { sectionProps: sec0Props, readOnly });
 }
 
 describe("Header/Footer Subflows: Inheritance, Margin-Band Layout & Interactive Session", () => {
