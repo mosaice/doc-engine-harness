@@ -112,7 +112,6 @@ export interface ScreenCaretOverlay {
   readonly screenY: number;
   readonly height: number;
   readonly pageIndex: number;
-  readonly isProjectedCollapsedCarrier: boolean;
 }
 
 /**
@@ -142,7 +141,6 @@ export function paintFormOfCaret(
     screenY,
     height: local.height,
     pageIndex: local.pageIndex,
-    isProjectedCollapsedCarrier: local.isProjectedCollapsedCarrier,
   };
 }
 
@@ -226,6 +224,34 @@ export interface ToolbarButtonViewModel {
   readonly pressed: boolean;
   readonly denialCode: DenialCode | null;
   readonly tooltipZh: string;
+}
+
+export interface TextColorControlViewModel {
+  readonly commandId: "set_mark";
+  readonly activeColor: string | null;
+  readonly disabled: boolean;
+  readonly denialCode: DenialCode | null;
+  readonly tooltipZh: string;
+}
+
+/**
+ * Pure L9 Read-Only Text Color Control Projection (`projectTextColorViewModel`).
+ * Consumes ONLY `CommandStateSnapshot` (never inspects `DocumentNode` or `Selection`).
+ */
+export function projectTextColorViewModel(
+  snapshot: CommandStateSnapshot,
+): TextColorControlViewModel {
+  const item = snapshot.items.set_mark;
+  const tooltipZh = item.denialCode
+    ? commandsSpecJson.denialCodes[item.denialCode].messageZh
+    : item.label;
+  return {
+    commandId: "set_mark",
+    activeColor: snapshot.activeTextColor,
+    disabled: !item.enabled,
+    denialCode: item.denialCode,
+    tooltipZh,
+  };
 }
 
 /**

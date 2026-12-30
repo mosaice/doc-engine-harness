@@ -1,5 +1,22 @@
 #!/bin/sh
+# 禁止直接推送 main/master，并在推送特性分支前运行门禁。
+# 紧急例外：ALLOW_PUSH_MAIN=1 git push ...
 set -eu
+
+if [ "${ALLOW_PUSH_MAIN:-0}" = "1" ]; then
+  echo "pre-push: ALLOW_PUSH_MAIN=1，跳过 main 分支拦截（请在 PR 里说明原因）" >&2
+else
+  while read -r _local_ref _local_sha remote_ref _remote_sha; do
+    case "${remote_ref:-}" in
+      refs/heads/main|refs/heads/master)
+        echo "pre-push: 禁止直接推送 ${remote_ref}；请推送特性分支并提 PR。" >&2
+        echo "  紧急例外：ALLOW_PUSH_MAIN=1 git push ...（需在 PR 说明原因）" >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 node scripts/gate.ts

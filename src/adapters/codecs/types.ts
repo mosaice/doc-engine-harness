@@ -13,9 +13,10 @@ import {
   DEFAULT_SECTION_PROPS,
   type DocumentNode,
   type InlineNode,
-  type MarkType,
+  isValidMark,
   type ParagraphAttrs,
   type ParagraphNode,
+  sameMarks,
   type TableNode,
   validateDocumentInvariants,
 } from "../../l0-model/index.ts";
@@ -65,8 +66,6 @@ const ELEMENT_RULES: ReadonlyMap<string, ElementBehaviorRule> = new Map(
   ]),
 );
 
-const VALID_MARKS: ReadonlySet<string> = new Set<MarkType>(["bold", "italic", "underline"]);
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -107,10 +106,7 @@ function validateNodeTree(
         `Text node missing string 'text' at ${path}.`,
       );
     }
-    if (
-      !Array.isArray(node.marks) ||
-      !node.marks.every((m) => typeof m === "string" && VALID_MARKS.has(m))
-    ) {
+    if (!Array.isArray(node.marks) || !node.marks.every((m) => isValidMark(m))) {
       throw new CodecValidationError("INVALID_MARKS", `Invalid marks array at ${path}.`);
     }
     return;
@@ -123,10 +119,7 @@ function validateNodeTree(
         `Inline atom '${kind}' missing object 'attrs' at ${path}.`,
       );
     }
-    if (
-      !Array.isArray(node.marks) ||
-      !node.marks.every((m) => typeof m === "string" && VALID_MARKS.has(m))
-    ) {
+    if (!Array.isArray(node.marks) || !node.marks.every((m) => isValidMark(m))) {
       throw new CodecValidationError("INVALID_MARKS", `Invalid marks array at ${path}.`);
     }
     return;
@@ -135,8 +128,17 @@ function validateNodeTree(
   if (!isPlainRecord(node.attrs)) {
     throw new CodecValidationError(
       "INVALID_ATTRS",
-      `Container '${kind}' missing object 'attrs' at ${path}.`,
+      `Block '${kind}' missing object 'attrs' at ${path}.`,
     );
+  }
+  if (!rule.isContainer) {
+    if (kind === "section_break" && !isPlainRecord(node.attrs.sectionProps)) {
+      throw new CodecValidationError(
+        "INVALID_SECTION_PROPS",
+        `Section break missing 'attrs.sectionProps' at ${path}.`,
+      );
+    }
+    return;
   }
   if (kind === "document" && !isPlainRecord(node.attrs.sectionProps)) {
     throw new CodecValidationError(
@@ -321,6 +323,24 @@ export function validateCanonicalBundle(raw: unknown): CanonicalDocBundle {
   };
 }
 
+/** Shared URL allowlist sanitizer for Markdown and HTML clipboard codecs. */
+export function isSafeHref(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
+  return /^(?:https?|mailto):/i.test(trimmed);
+}
+
+/** Shared CSS color allowlist sanitizer for Markdown and HTML clipboard codecs. */
+export function isSafeCssColor(raw: string): boolean {
+  const value = raw.trim();
+  return (
+    /^#[0-9a-fA-F]{3,8}$/.test(value) ||
+    /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/.test(value) ||
+    /^[a-zA-Z]{3,20}$/.test(value)
+  );
+}
+
 /** Shared helper ensuring any block array produces a valid non-empty DocumentNode. */
 export function buildBundleFromBlocks(blocks: readonly BlockNode[]): CanonicalDocBundle {
   const safeBlocks: readonly BlockNode[] = blocks.length > 0 ? blocks : [createParagraph([])];
@@ -409,12 +429,7 @@ export function mergeAdjacentTextInlines(inlines: readonly InlineNode[]): readon
     if (node.kind === "text") {
       if (node.text.length === 0) continue;
       const prev = out[out.length - 1];
-      if (
-        prev &&
-        prev.kind === "text" &&
-        prev.marks.length === node.marks.length &&
-        prev.marks.every((m, idx) => m === node.marks[idx])
-      ) {
+      if (prev && prev.kind === "text" && sameMarks(prev.marks, node.marks)) {
         out[out.length - 1] = createText(prev.text + node.text, prev.marks, prev.id);
         continue;
       }

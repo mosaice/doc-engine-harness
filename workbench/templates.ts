@@ -4,6 +4,7 @@ import {
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
@@ -13,7 +14,8 @@ import {
   type InlineNode,
   nodeSize,
 } from "../src/l0-model/index.ts";
-import { build65Page167FloatCorpus, type HeaderFooterCatalog } from "../src/l8-layout/index.ts";
+import type { HeaderFooterCatalog } from "../src/l8-layout/index.ts";
+import { build65Page167FloatCorpus } from "../tests/perf/perf-harness.ts";
 import type { Locale } from "./i18n.ts";
 
 export type TemplateId =
@@ -163,11 +165,11 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
   );
 
   const layerRowsZh: ReadonlyArray<readonly [string, string, string]> = [
-    ["L0 文档模型", "src/l0-model/", "不可变文档树、token 寻址与批注表"],
+    ["L0 文档模型", "src/l0-model/", "不可变树、原生 section_break 与参数化 Mark"],
     ["L1 输入管道", "src/l1-input/", "IME 隔离、剪贴板与格式刷"],
     ["L2 选区门禁", "src/l2-selection/", "CanonicalSelection 与唯一写入口"],
     ["L3 命令链", "src/l3-commands/", "命令路由与只读状态快照"],
-    ["L4 仲裁收尾", "src/l4-arbitration/", "准入校验与三阶段封存事务"],
+    ["L4 仲裁收尾", "src/l4-arbitration/", "准入校验与两阶段封存事务"],
     ["L5 代数步骤", "src/l5-step/", "Replace/Attr/Mark/Annotation 原语"],
     ["L6 历史回溯", "src/l6-history/", "逆步骤撤销与只读时间旅行"],
     ["L7 实时协同", "src/l7-collab/", "OT 重排、选择性撤销与沙箱"],
@@ -175,16 +177,16 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
     ["L9 纯视图层", "src/l9-view/", "空白裁剪与只读工具栏视图"],
     ["规范真源", "spec/*.json", "元素、批注与拒绝码唯一数据表"],
     ["编解码与传输", "src/adapters/", "JSON/MD/HTML 与多标签主从同步"],
-    ["宿主与工作台", "host/ + workbench/", "HiDPI 虚拟画布与双模式界面"],
+    ["宿主与工作台", "host/ + workbench/", "薄宿主 HiDPI 虚拟画布（禁止影子内核）与双模式界面"],
     ["架构守卫", "depcruise + AST", "DAG 无环、L0-L8 纯净与防越权"],
   ];
 
   const layerRowsEn: ReadonlyArray<readonly [string, string, string]> = [
-    ["L0 Model", "src/l0-model/", "Immutable tree, token addressing, annotations"],
+    ["L0 Model", "src/l0-model/", "Immutable tree, section_break & parameterized marks"],
     ["L1 Input", "src/l1-input/", "IME bridge, clipboard & format painter"],
     ["L2 Selection", "src/l2-selection/", "CanonicalSelection sole write gate"],
     ["L3 Commands", "src/l3-commands/", "Command chains & state snapshot"],
-    ["L4 Arbitration", "src/l4-arbitration/", "Admission & 3-stage sealTransaction"],
+    ["L4 Arbitration", "src/l4-arbitration/", "Admission & 2-stage sealTransaction"],
     ["L5 Step", "src/l5-step/", "Replace/Attr/Mark/Annotation steps"],
     ["L6 History", "src/l6-history/", "Inverse-step undo & time-travel log"],
     ["L7 Collab", "src/l7-collab/", "OT rebase, selective undo, sandbox"],
@@ -192,7 +194,7 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
     ["L9 View", "src/l9-view/", "Whitespace crop & read-only toolbar VM"],
     ["Spec Source", "spec/*.json", "Single source of truth for rules"],
     ["Adapters", "src/adapters/", "JSON/MD/HTML codecs & multi-tab sync"],
-    ["Host & UI", "host/ + workbench/", "HiDPI virtual canvas & dual-mode UI"],
+    ["Host & UI", "host/ + workbench/", "Thin host HiDPI canvas (no shadow kernel) & dual-mode UI"],
     ["Arch Guards", "depcruise + AST", "DAG acyclic, L0-L8 pure, no bypasses"],
   ];
 
@@ -307,15 +309,32 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
       createParagraph([
         createText(
           zh
-            ? "DocEngine 是一套运行在浏览器中的多页分页文档引擎。与直接依赖 contenteditable 的编辑器不同，它把不可变文档树、选区门禁、命令仲裁、代数步骤、历史/协同与物理分页拆成九层单向流水线，并用编译期 DAG 与真实浏览器像素校验锁住边界。你现在看到的这份文档本身就是可编辑的实时示例，可以直接打字、排版或切换顶部模板。"
-            : "DocEngine is a browser-based multi-page paged document engine. Instead of relying on contenteditable, it separates immutable document state, selection gating, command arbitration, algebraic steps, history/collaboration, and physical pagination into a nine-layer pipeline guarded by compile-time DAG rules and real-browser pixel tests. This document is live and editable—type directly, format text, or switch templates in the top bar.",
+            ? "DocEngine 是一套运行在浏览器中的多页分页文档引擎。与直接依赖 contenteditable 的编辑器不同，它把不可变文档树、原生 section_break 分节、参数化 Mark、选区门禁、两阶段封存与物理分页拆成"
+            : "DocEngine is a browser-based multi-page paged document engine. Instead of contenteditable, it separates immutable state, native section_break blocks, parameterized marks, selection gating, 2-stage sealing, and pagination into a ",
+        ),
+        createText(zh ? "九层单向流水线" : "nine-layer pipeline", [
+          "bold",
+          { type: "text_color", attrs: { color: "#1d4ed8" } },
+        ]),
+        createText(
+          zh
+            ? "，由薄宿主 host/ 承载画布并受编译期 DAG 守卫。你现在看到的这份文档本身就是可编辑的实时示例，可以直接打字、排版或切换顶部模板。"
+            : " rendered by a thin host/ shell and guarded at compile time. This document is live and editable—type directly, format text, or switch templates in the top bar.",
         ),
       ]),
       createParagraph([
         createText(
           zh
-            ? "你可以立刻尝试：点击任意文字输入并按 Ctrl/⌘+Z 撤销；双击页眉或页脚空白边缘进入子流编辑；在右上角切换「中文 / EN」同步切换界面与文档语言；或点击顶部「架构透视」实时查看分页复用热力图与双画布协同演练。"
-            : "Things to try right here: click any text to edit and press Ctrl/⌘+Z to undo; double-click the header or footer band to edit subflows; toggle 中文 / EN in the top bar to switch both UI and document language; or open Architecture Lab to inspect the page reuse heatmap and Dual-Canvas OT Lab.",
+            ? "你可以立刻尝试：点击任意文字输入并按 Ctrl/⌘+Z 撤销；用工具栏设置"
+            : "Try right here: click any text to edit and press Ctrl/⌘+Z to undo; apply ",
+        ),
+        createText(zh ? "文字颜色" : "Text Color", [
+          { type: "text_color", attrs: { color: "#1d4ed8" } },
+        ]),
+        createText(
+          zh
+            ? "或双击页眉页脚进入子流编辑；在右上角切换「中文 / EN」同步切换语言；或点击顶部「架构透视」查看分页复用热力图与双画布协同。"
+            : " from the toolbar or double-click headers/footers to edit subflows; toggle 中文 / EN in the top bar; or open Architecture Lab for the reuse heatmap and OT Lab.",
         ),
       ]),
       createParagraph(
@@ -327,18 +346,19 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
         { outlineLevel: 2 },
       ),
       createTable([layerHeaderRow, ...dataRows]),
-      createParagraph(
-        [
-          createText(
-            zh
-              ? "第 1 节结束 — 以下分节符切换至横向附录页面"
-              : "End of Section 1 — Landscape Appendix Follows",
-          ),
-        ],
-        {
-          sectionProps: { ...DEFAULT_SECTION_PROPS },
-        },
-      ),
+      createParagraph([
+        createText(
+          zh
+            ? "第 1 节结束 — 以下分节符切换至横向附录页面"
+            : "End of Section 1 — Landscape Appendix Follows",
+        ),
+      ]),
+      createSectionBreak({
+        ...DEFAULT_SECTION_PROPS,
+        orientation: "landscape",
+        pageWidth: 842,
+        pageHeight: 595,
+      }),
       createParagraph(
         [
           createText(zh ? "工程质量与验证附录" : "Engineering Quality & Verification Appendix", [
@@ -364,12 +384,7 @@ function makeOverviewReportTemplate(locale: Locale): EditorTemplatePreset {
       ]),
     ],
     {
-      sectionProps: {
-        ...DEFAULT_SECTION_PROPS,
-        orientation: "landscape",
-        pageWidth: 842,
-        pageHeight: 595,
-      },
+      sectionProps: { ...DEFAULT_SECTION_PROPS },
     },
   );
 
@@ -806,13 +821,17 @@ function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
     zh
       ? [
           ["标题与段落", "H1 / H2 / 正文行高与对齐", "点击输入与切换对齐"],
-          ["行内样式", "加粗、斜体、下划线混合", "Ctrl/⌘+B/I/U"],
+          ["行内样式", "加粗、斜体、下划线、文字颜色（参数化 Mark）", "Ctrl/⌘+B/I/U 与色板"],
           ["结构化表格", "重复表头与 rowSpan 合并", "单元格增删行"],
           ["浮图与动态域", "排斥环绕框与页码自动域", "拖拽浮图与二次退格"],
         ]
       : [
           ["Headings & Text", "H1 / H2 / body metrics & alignment", "Type & change alignment"],
-          ["Inline Marks", "Bold, italic, underline runs", "Ctrl/⌘+B/I/U"],
+          [
+            "Inline Marks",
+            "Bold, italic, underline, text color (parameterized mark)",
+            "Ctrl/⌘+B/I/U, Color",
+          ],
           ["Structured Table", "Repeating header & rowSpan merge", "Insert/delete rows"],
           ["Float & Fields", "Wrap box & auto page fields", "Drag float & 2-step delete"],
         ]
@@ -834,12 +853,16 @@ function makeAllElementsTemplate(locale: Locale): EditorTemplatePreset {
       { outlineLevel: 1 },
     ),
     createParagraph([
-      createText(zh ? "本示例在一页内集中展示：" : "This specimen showcases every core element: "),
+      createText(zh ? "本示例在一页内集中展示：" : "Core elements: "),
       createText(zh ? "加粗" : "Bold", ["bold"]),
       createText(" / "),
       createText(zh ? "斜体" : "Italic", ["italic"]),
       createText(" / "),
       createText(zh ? "下划线" : "Underline", ["underline"]),
+      createText(" / "),
+      createText(zh ? "文字颜色" : "Text Color", [
+        { type: "text_color", attrs: { color: "#dc2626" } },
+      ]),
       createText(zh ? "，以及 " : ", plus a "),
       createAtom("comment_ref", { commentId: "c_all_1" }),
       createText(commentTarget),

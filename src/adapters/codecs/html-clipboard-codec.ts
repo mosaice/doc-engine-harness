@@ -1,9 +1,16 @@
 import { type DefaultTreeAdapterTypes, parseFragment, serialize } from "parse5";
 import {
+  addMark,
   type BlockNode,
+  canonicalizeMarks,
   createAtom,
   createText,
+  findMarkByType,
+  getMarkAttrs,
+  hasMarkType,
   type InlineNode,
+  type Mark,
+  type MarkSet,
   type MarkType,
   type ParagraphAttrs,
   type ParagraphNode,
@@ -12,6 +19,8 @@ import {
 import {
   buildParagraphFromInlines,
   buildTableFromRowInputs,
+  isSafeCssColor,
+  isSafeHref,
   mergeAdjacentTextInlines,
   type ParsedTableRowInput,
 } from "./types.ts";
@@ -47,6 +56,8 @@ const ALLOWED_TAGS = new Set([
   "i",
   "em",
   "u",
+  "a",
+  "span",
   "br",
   "ul",
   "ol",
@@ -77,12 +88,74 @@ function mapTagToMark(tag: string): MarkType | null {
   return null;
 }
 
-function activeMarksArray(marks: ReadonlySet<MarkType>): MarkType[] {
-  const out: MarkType[] = [];
-  if (marks.has("bold")) out.push("bold");
-  if (marks.has("italic")) out.push("italic");
-  if (marks.has("underline")) out.push("underline");
-  return out;
+function isSafeCssFontFamily(raw: string): boolean {
+  const value = raw.trim();
+  return (
+    value.length > 0 && value.length <= 120 && !/[;{}<>\\]|url\s*\(|expression\s*\(/i.test(value)
+  );
+}
+
+function getElementAttr(node: ElementNode, name: string): string | undefined {
+  for (const attr of node.attrs) {
+    if (attr.name.toLowerCase() === name) return attr.value;
+  }
+  return undefined;
+}
+
+function extractMarksFromElement(node: ElementNode, tag: string): readonly Mark[] {
+  const marks: Mark[] = [];
+  const simple = mapTagToMark(tag);
+  if (simple) {
+    marks.push(simple);
+  }
+  if (tag === "a") {
+    const href = getElementAttr(node, "href")?.trim();
+    if (href && isSafeHref(href)) {
+      const title = getElementAttr(node, "title")?.trim();
+      marks.push({
+        type: "link",
+        attrs: {
+          href,
+          ...(title && title.length > 0 ? { title } : {}),
+        },
+      });
+    }
+  }
+  if (tag === "span") {
+    const style = getElementAttr(node, "style");
+    if (style) {
+      for (const decl of style.split(";")) {
+        const colon = decl.indexOf(":");
+        if (colon === -1) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        const val = decl.slice(colon + 1).trim();
+        if (prop === "color" && isSafeCssColor(val)) {
+          marks.push({ type: "text_color", attrs: { color: val } });
+        } else if (prop === "background-color" && isSafeCssColor(val)) {
+          marks.push({ type: "highlight", attrs: { color: val } });
+        } else if (prop === "font-size") {
+          const pxMatch = /^(\d+(?:\.\d+)?)px$/i.exec(val);
+          if (pxMatch) {
+            const sizePx = Number(pxMatch[1]);
+            if (Number.isFinite(sizePx) && sizePx >= 6 && sizePx <= 200) {
+              marks.push({ type: "font_size", attrs: { sizePx } });
+            }
+          }
+        } else if (prop === "font-family" && isSafeCssFontFamily(val)) {
+          marks.push({ type: "font_family", attrs: { family: val } });
+        }
+      }
+    }
+  }
+  return marks;
+}
+
+function applyElementMarks(base: MarkSet, added: readonly Mark[]): MarkSet {
+  let next = base;
+  for (const m of added) {
+    next = addMark(next, m);
+  }
+  return next;
 }
 
 function isHeadingTag(tag: string): boolean {
@@ -119,13 +192,13 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
 
   const collectInlineChildren = (
     nodes: readonly ChildNode[],
-    marks: Set<MarkType>,
+    marks: MarkSet,
     target: InlineNode[],
   ): void => {
     for (const node of nodes) {
       if (isTextNode(node)) {
         if (node.value.length > 0) {
-          target.push(createText(node.value, activeMarksArray(marks)));
+          target.push(createText(node.value, marks));
         }
         continue;
       }
@@ -138,12 +211,9 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
         continue;
       }
 
-      const mark = mapTagToMark(tag);
-      if (mark) {
-        const had = marks.has(mark);
-        marks.add(mark);
-        collectInlineChildren(node.childNodes, marks, target);
-        if (!had) marks.delete(mark);
+      const elemMarks = extractMarksFromElement(node, tag);
+      if (elemMarks.length > 0) {
+        collectInlineChildren(node.childNodes, applyElementMarks(marks, elemMarks), target);
         continue;
       }
 
@@ -168,7 +238,7 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
           const cTag = child.tagName.toLowerCase();
           if (cTag === "th" || cTag === "td") {
             const cellInlines: InlineNode[] = [];
-            collectInlineChildren(child.childNodes, new Set<MarkType>(), cellInlines);
+            collectInlineChildren(child.childNodes, canonicalizeMarks([]), cellInlines);
             cells.push({
               inlines: [...mergeAdjacentTextInlines(cellInlines)],
               isHeader: cTag === "th",
@@ -185,7 +255,7 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
     }
   };
 
-  const walkBlockChildren = (nodes: readonly ChildNode[], marks: Set<MarkType>): void => {
+  const walkBlockChildren = (nodes: readonly ChildNode[], marks: MarkSet): void => {
     for (const node of nodes) {
       if (isTextNode(node)) {
         const value = node.value;
@@ -193,7 +263,7 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
         if (value.trim().length === 0 && activeParaAttrs === null && activeInlines.length === 0) {
           continue;
         }
-        activeInlines.push(createText(value, activeMarksArray(marks)));
+        activeInlines.push(createText(value, marks));
         continue;
       }
 
@@ -202,7 +272,7 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
       if (DROPPED_SUBTREE_TAGS.has(tag)) continue;
 
       if (!ALLOWED_TAGS.has(tag)) {
-        // Unwrap unknown non-dangerous elements (e.g., <a>, <span>) and discard attributes.
+        // Unwrap unknown non-dangerous elements and discard attributes.
         walkBlockChildren(node.childNodes, marks);
         continue;
       }
@@ -212,12 +282,13 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
         continue;
       }
 
-      const mark = mapTagToMark(tag);
-      if (mark) {
-        const had = marks.has(mark);
-        marks.add(mark);
-        collectInlineChildren(node.childNodes, marks, activeInlines);
-        if (!had) marks.delete(mark);
+      const elemMarks = extractMarksFromElement(node, tag);
+      if (elemMarks.length > 0 || tag === "a" || tag === "span") {
+        collectInlineChildren(
+          node.childNodes,
+          elemMarks.length > 0 ? applyElementMarks(marks, elemMarks) : marks,
+          activeInlines,
+        );
         continue;
       }
 
@@ -248,7 +319,7 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
               ? { outlineLevel: Number(tag[1]) }
               : {};
         activeParaAttrs = attrs;
-        collectInlineChildren(node.childNodes, new Set<MarkType>(marks), activeInlines);
+        collectInlineChildren(node.childNodes, marks, activeInlines);
         flushTopParagraph();
         continue;
       }
@@ -257,7 +328,7 @@ export function parseHtmlFragmentToBlocks(html: string): readonly BlockNode[] {
     }
   };
 
-  walkBlockChildren(fragment.childNodes, new Set<MarkType>());
+  walkBlockChildren(fragment.childNodes, canonicalizeMarks([]));
   flushTopParagraph();
   return blocks.length > 0 ? blocks : [buildParagraphFromInlines([])];
 }
@@ -274,11 +345,12 @@ function makeElement(
   tagName: string,
   parentNode: DocumentFragmentNode | ElementNode,
   buildChildren?: (el: ElementNode) => ChildNode[],
+  attrs: Array<{ name: string; value: string }> = [],
 ): ElementNode {
   const el: ElementNode = {
     nodeName: tagName,
     tagName,
-    attrs: [],
+    attrs,
     namespaceURI: XHTML_NS,
     childNodes: [],
     parentNode,
@@ -302,15 +374,51 @@ function inlineNodeToAst(node: InlineNode, parent: ElementNode): ChildNode | nul
   if (node.kind !== "text") return null;
 
   let current: ChildNode = makeTextNode(node.text, parent);
-  const wrap = (tag: string): void => {
-    const wrapper = makeElement(tag, parent);
+  const wrap = (tag: string, attrs: Array<{ name: string; value: string }> = []): void => {
+    const wrapper = makeElement(tag, parent, undefined, attrs);
     current.parentNode = wrapper;
     wrapper.childNodes = [current];
     current = wrapper;
   };
-  if (node.marks.includes("underline")) wrap("u");
-  if (node.marks.includes("italic")) wrap("i");
-  if (node.marks.includes("bold")) wrap("b");
+  if (hasMarkType(node.marks, "underline")) wrap("u");
+  if (hasMarkType(node.marks, "italic")) wrap("i");
+  if (hasMarkType(node.marks, "bold")) wrap("b");
+
+  const styles: string[] = [];
+  const colorMark = findMarkByType(node.marks, "text_color");
+  const colorVal = colorMark ? getMarkAttrs(colorMark)?.color : undefined;
+  if (typeof colorVal === "string" && isSafeCssColor(colorVal)) {
+    styles.push(`color:${colorVal}`);
+  }
+  const highlightMark = findMarkByType(node.marks, "highlight");
+  const highlightVal = highlightMark ? getMarkAttrs(highlightMark)?.color : undefined;
+  if (typeof highlightVal === "string" && isSafeCssColor(highlightVal)) {
+    styles.push(`background-color:${highlightVal}`);
+  }
+  const fontSizeMark = findMarkByType(node.marks, "font_size");
+  const sizeVal = fontSizeMark ? getMarkAttrs(fontSizeMark)?.sizePx : undefined;
+  if (typeof sizeVal === "number" && Number.isFinite(sizeVal) && sizeVal >= 6 && sizeVal <= 200) {
+    styles.push(`font-size:${sizeVal}px`);
+  }
+  const fontFamilyMark = findMarkByType(node.marks, "font_family");
+  const familyVal = fontFamilyMark ? getMarkAttrs(fontFamilyMark)?.family : undefined;
+  if (typeof familyVal === "string" && isSafeCssFontFamily(familyVal)) {
+    styles.push(`font-family:${familyVal}`);
+  }
+  if (styles.length > 0) {
+    wrap("span", [{ name: "style", value: styles.join(";") }]);
+  }
+
+  const linkMark = findMarkByType(node.marks, "link");
+  const linkAttrs = linkMark ? getMarkAttrs(linkMark) : undefined;
+  const href = typeof linkAttrs?.href === "string" ? linkAttrs.href : undefined;
+  if (href && isSafeHref(href)) {
+    const aAttrs: Array<{ name: string; value: string }> = [{ name: "href", value: href }];
+    if (typeof linkAttrs?.title === "string" && linkAttrs.title.length > 0) {
+      aAttrs.push({ name: "title", value: linkAttrs.title });
+    }
+    wrap("a", aAttrs);
+  }
   return current;
 }
 
@@ -360,6 +468,10 @@ export function serializeBlocksToHtmlFragment(blocks: readonly BlockNode[]): str
   let i = 0;
   while (i < blocks.length) {
     const blk = blocks[i]!;
+    if (blk.kind === "section_break") {
+      i += 1;
+      continue;
+    }
     if (blk.kind === "table") {
       fragment.childNodes.push(tableToAst(blk, fragment));
       i += 1;

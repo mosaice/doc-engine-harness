@@ -6,10 +6,12 @@ import {
   contentSize,
   type DocumentNode,
   type ElementKind,
+  extractParagraphPlainText,
   isSoleObjectSelectionKind,
   type MarkSet,
   nodeSize,
   resolvePos,
+  serializeMarkSetKey,
   type TableNode,
   type TokenPos,
 } from "../l0-model/index.ts";
@@ -36,6 +38,8 @@ export interface TextSelectionShape {
   readonly affinity: CaretAffinity;
   /** Law G1: pending marks live here instead of creating 0-width empty text leaves in the tree. */
   readonly storedMarks: MarkSet;
+  /** True when `storedMarks` was explicitly set by a formatting command (so `[]` overrides adjacent marks). */
+  readonly storedMarksExplicit?: boolean;
 }
 
 export interface NodeSelectionShape {
@@ -420,6 +424,7 @@ export function commitSelectionWrite(
     }
   }
 
+  const storedMarksExplicit = from === to && candidate.storedMarks !== undefined;
   const storedMarks = from === to ? canonicalizeMarks(candidate.storedMarks) : [];
   const shape: TextSelectionShape = {
     kind: "text",
@@ -430,6 +435,7 @@ export function commitSelectionWrite(
     empty: from === to,
     affinity: candidate.affinity ?? "forward",
     storedMarks,
+    ...(storedMarksExplicit ? { storedMarksExplicit: true } : {}),
   };
   return shape as CanonicalSelection;
 }
@@ -439,14 +445,15 @@ export function commitSelectionWrite(
  * Replaces non-idempotent published-view deep equality in Undo coalescing & dirty checks.
  */
 export function selectionComparisonKey(sel: CanonicalSelection): string {
-  const marksKey = sel.storedMarks.join(",");
+  const marksKey = serializeMarkSetKey(sel.storedMarks);
   if (sel.kind === "cell") {
     return `cell:${sel.tablePos}:${sel.anchorCellPos}->${sel.headCellPos}:${marksKey}`;
   }
   if (sel.kind === "node") {
     return `node:${sel.nodeKind}:${sel.from}..${sel.to}`;
   }
-  return `text:${sel.anchor}->${sel.head}:${sel.affinity}:[${marksKey}]`;
+  const explicitKey = sel.storedMarksExplicit ? "!" : "";
+  return `text:${sel.anchor}->${sel.head}:${sel.affinity}:${explicitKey}[${marksKey}]`;
 }
 
 /** Maps a canonical selection forward across an L5 `Mapping` and re-seals through the sole gate. */
@@ -472,7 +479,9 @@ export function mapSelectionThroughMapping(
               anchor: sel.anchor,
               head: sel.head,
               affinity: sel.affinity,
-              storedMarks: sel.storedMarks,
+              ...(sel.storedMarks.length > 0 || sel.storedMarksExplicit
+                ? { storedMarks: sel.storedMarks }
+                : {}),
             },
       "transaction_map",
     );
@@ -521,7 +530,10 @@ export function mapSelectionThroughMapping(
       anchor: mappedAnchor,
       head: mappedHead,
       affinity: sel.affinity,
-      storedMarks: mappedAnchor === mappedHead ? sel.storedMarks : [],
+      ...(mappedAnchor === mappedHead &&
+      (sel.storedMarks.length > 0 || (sel.kind === "text" && sel.storedMarksExplicit))
+        ? { storedMarks: sel.storedMarks }
+        : {}),
     },
     "transaction_map",
   );
@@ -545,4 +557,36 @@ export function findAncestorOfKind(
     }
   }
   return null;
+}
+
+/**
+ * Steps a caret horizontally by one logical unit (`-1` or `+1`) across paragraph positions,
+ * skipping over container boundaries and UTF-16 surrogate pairs.
+ */
+export function stepHorizontalPosFallback(
+  doc: DocumentNode,
+  currentPos: number,
+  delta: -1 | 1,
+): number {
+  const maxPos = Math.max(1, contentSize(doc) - 1);
+  let next = currentPos + delta;
+
+  while (next >= 1 && next <= maxPos) {
+    const resolved = resolvePos(doc, next);
+    if (resolved.parent.kind === "paragraph") {
+      const text = extractParagraphPlainText(resolved.parent);
+      const rel = resolved.parentOffset;
+      if (rel > 0 && rel < text.length) {
+        const prevCode = text.charCodeAt(rel - 1);
+        const currCode = text.charCodeAt(rel);
+        if (prevCode >= 0xd800 && prevCode <= 0xdbff && currCode >= 0xdc00 && currCode <= 0xdfff) {
+          next += delta;
+          continue;
+        }
+      }
+      return next;
+    }
+    next += delta;
+  }
+  return currentPos;
 }

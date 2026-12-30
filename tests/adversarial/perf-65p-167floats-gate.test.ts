@@ -18,7 +18,7 @@ import {
   compareIncrementalVsColdLayout,
   evaluateIncrementalKeystrokeBenchmark,
   PERFORMANCE_BUDGETS,
-} from "../../src/l8-layout/perf-harness.ts";
+} from "../perf/perf-harness.ts";
 
 describe("65-Page / 167-Float Performance & Incremental Layout Equivalence Gate", () => {
   it("builds a deterministic corpus with >= 65 pages, exactly 167 floats, sections, lists, BiDi, fields, and span tables", () => {
@@ -33,7 +33,7 @@ describe("65-Page / 167-Float Performance & Incremental Layout Equivalence Gate"
     );
 
     const hasListMarker = layout.pages.some((p) => p.lines.some((l) => l.listMarkerText));
-    const hasCollapsedCarrier = layout.pages.some((p) => p.collapsedCarriers.length > 0);
+    const hasMultipleSections = new Set(layout.pages.map((p) => p.sectionIndex)).size >= 3;
     const hasBidiFragment = layout.pages.some((p) =>
       p.lines.some((l) => l.fragments.some((f) => (f.bidiLevel ?? 0) > 0)),
     );
@@ -43,7 +43,7 @@ describe("65-Page / 167-Float Performance & Incremental Layout Equivalence Gate"
     const hasTableCells = layout.pages.some((p) => (p.tableCells?.length ?? 0) > 0);
 
     expect(hasListMarker).toBe(true);
-    expect(hasCollapsedCarrier).toBe(true);
+    expect(hasMultipleSections).toBe(true);
     expect(hasBidiFragment).toBe(true);
     expect(hasDynamicField).toBe(true);
     expect(hasTableCells).toBe(true);

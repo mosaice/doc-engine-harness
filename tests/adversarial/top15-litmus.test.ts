@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_SECTION_PROPS,
   type DocumentNode,
-  isBodySectionBoundaryCarrier,
   type ParagraphNode,
+  type SectionBreakNode,
   type TextNode,
   validateDocumentInvariants,
 } from "../../src/l0-model/index.ts";
@@ -18,7 +18,7 @@ import {
   type SelectionCandidate,
   utf16OffsetFromUtf8Bytes,
 } from "../../src/l2-selection/index.ts";
-import { buildTaggedDoc, tatom, tcell, tp, trow, ttable } from "../helpers/doc-dsl.ts";
+import { buildTaggedDoc, tatom, tcell, tp, trow, tsec, ttable } from "../helpers/doc-dsl.ts";
 
 function countEmptyTextLeaves(doc: DocumentNode): number {
   let count = 0;
@@ -27,7 +27,7 @@ function countEmptyTextLeaves(doc: DocumentNode): number {
       for (const child of block.children) {
         if (child.kind === "text" && child.text.length === 0) count += 1;
       }
-    } else {
+    } else if (block.kind === "table") {
       for (const row of block.children) {
         for (const cell of row.children) {
           for (const cb of cell.children) {
@@ -273,8 +273,8 @@ describe("Top-15 Adversarial Litmus Suite", () => {
     });
   });
 
-  describe("ADR-05 & ADR-07 / Case #08: Section Break preserve-left, Carrier List & Hide Whitespace", () => {
-    it("insert_section_break preserves left paragraph id, denies inside table, and promotes sectionProps on trailing deletion", () => {
+  describe("ADR-05 & ADR-07 / Case #08: Native Forward Section Break, preserve-left & Hide Whitespace", () => {
+    it("insert_section_break preserves left paragraph id, inserts explicit section_break, denies inside table, and removes break cleanly on backward delete", () => {
       const engine = makeEngineFromDsl([tp("Hello<a>World", {}, "p-left-orig")]);
       const origLeftId = engine.getState().doc.children[0]!.id;
 
@@ -282,20 +282,20 @@ describe("Top-15 Adversarial Litmus Suite", () => {
         sectionType: "nextPage",
       });
       expect(splitRes.status).toBe("executed");
-      expect(engine.getState().doc.children.length).toBe(2);
+      expect(engine.getState().doc.children.length).toBe(3);
 
       const leftPara = engine.getState().doc.children[0] as ParagraphNode;
+      const sectionBreak = engine.getState().doc.children[1] as SectionBreakNode;
+      const rightPara = engine.getState().doc.children[2] as ParagraphNode;
       expect(leftPara.id).toBe(origLeftId);
-      expect(leftPara.attrs.sectionProps?.sectionType).toBe("nextPage");
+      expect(sectionBreak.kind).toBe("section_break");
+      expect(sectionBreak.attrs.sectionProps.sectionType).toBe("nextPage");
+      expect(rightPara.kind).toBe("paragraph");
 
-      // Deleting the trailing paragraph should promote leftPara's sectionProps onto doc.attrs.sectionProps
-      const rightOpen = 1 + paragraphText(leftPara).length + 1; // pos right after leftPara close
-      engine.setSelection({ kind: "text", anchor: rightOpen + 1, head: rightOpen + 1 });
-      // Select all of right para and delete back across boundary
-      const rightPara = engine.getState().doc.children[1] as ParagraphNode;
+      // Deleting the trailing paragraph content and backspacing across section_break merges cleanly back to 1 paragraph
+      const rightOpen = 1 + paragraphText(leftPara).length + 1 + 1; // leftPara + section_break (1 token)
       const rightEnd = rightOpen + 1 + paragraphText(rightPara).length;
       engine.setSelection({ kind: "text", anchor: rightEnd, head: rightEnd });
-      // Delete right paragraph content then join
       for (let i = 0; i < paragraphText(rightPara).length + 1; i += 1) {
         engine.dispatchCommand("delete_backward");
       }
@@ -311,16 +311,16 @@ describe("Top-15 Adversarial Litmus Suite", () => {
       }
     });
 
-    it("empty section boundary carrier takes 0 list increment, 0 LineBox, and projects caret without mutating selection", () => {
+    it("explicit section_break takes 0 list increment, 0 LineBox, starts new section page, and keeps L8 PageBox === across whitespace crop", () => {
       const customSec = { ...DEFAULT_SECTION_PROPS, sectionType: "nextPage" as const };
       const engine = makeEngineFromDsl([
         tp("Item one", { listNumId: 2 }),
-        tp("", { listNumId: 2, sectionProps: customSec }),
+        tsec(customSec, "sb-explicit-1"),
         tp("Item two", { listNumId: 2 }),
       ]);
 
-      const carrier = engine.getState().doc.children[1] as ParagraphNode;
-      expect(isBodySectionBoundaryCarrier(carrier)).toBe(true);
+      const sectionBreak = engine.getState().doc.children[1] as SectionBreakNode;
+      expect(sectionBreak.kind).toBe("section_break");
 
       const layout = engine.getLayout();
       const allLines = layout.pages.flatMap((p) => p.lines);
@@ -328,11 +328,8 @@ describe("Top-15 Adversarial Litmus Suite", () => {
         .map((l) => l.listMarkerText)
         .filter((m): m is string => m !== undefined);
       expect(listMarkers).toEqual(["1.", "2."]);
-      expect(allLines.some((l) => l.blockId === carrier.id)).toBe(false);
-
-      // Collapsed carrier caret anchor exists and projects cleanly
-      const carrierAnchor = layout.pages.flatMap((p) => p.collapsedCarriers)[0];
-      expect(carrierAnchor).toBeDefined();
+      expect(allLines.some((l) => l.blockId === sectionBreak.id)).toBe(false);
+      expect(layout.pages.map((p) => p.sectionIndex)).toEqual([0, 1]);
 
       // Hide page whitespace shrinks non-final page while keeping final page full body height & L8 PageBox ===
       const pagesBefore = [...layout.pages];

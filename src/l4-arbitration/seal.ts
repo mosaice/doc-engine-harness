@@ -34,7 +34,7 @@ export interface SealedTransactionPayload {
 
 /**
  * Compile-time Branded SealedTransaction.
- * Proves that a local command draft passed through L4's bounded 3-stage post-fixer (`sealTransaction`)
+ * Proves that a local command draft passed through L4's bounded 2-stage post-fixer (`sealTransaction`)
  * and satisfied all L0 Schema & Annotation invariants before entering L6/L7/L8.
  */
 export type SealedTransaction = Brand<SealedTransactionPayload, "SealedTransaction">;
@@ -57,7 +57,8 @@ const MAX_STRUCTURAL_PASSES = 2;
 /**
  * Stage 2 Structural Post-Fix:
  * - Removes any illegal 0-row `table` created when the last row was deleted.
- * - Ensures `document` always has at least 1 block and a trailing editable paragraph after a trailing table (Domain 09 §2.3).
+ * - Ensures `document` always has at least 1 block and a trailing editable paragraph after
+ *   a trailing `table` or `section_break`.
  */
 function computeStructuralPostFixSteps(doc: DocumentNode): readonly Step[] {
   let cursor = 0;
@@ -88,7 +89,7 @@ function computeStructuralPostFixSteps(doc: DocumentNode): readonly Step[] {
   }
 
   const lastBlock = doc.children[doc.children.length - 1]!;
-  if (lastBlock.kind === "table") {
+  if (lastBlock.kind === "table" || lastBlock.kind === "section_break") {
     return [
       {
         kind: "replace",
@@ -103,50 +104,9 @@ function computeStructuralPostFixSteps(doc: DocumentNode): readonly Step[] {
 }
 
 /**
- * Stage 3 OOXML Section Ownership Seal (Domain 05 §2.2):
- * In OOXML, non-final section properties sit on the section-ending paragraph's `attrs.sectionProps`,
- * while the final section sits on `document.attrs.sectionProps`.
- * If the very last paragraph in the document acquired `attrs.sectionProps` (e.g., all paragraphs
- * after a section carrier were deleted), promote its `sectionProps` to `document.attrs.sectionProps`
- * and clear the redundant carrier attribute on the final paragraph so the final section contract holds!
- */
-function computeSectionOwnershipSealSteps(doc: DocumentNode): readonly Step[] {
-  if (doc.children.length === 0) return [];
-  const lastIdx = doc.children.length - 1;
-  const lastBlock = doc.children[lastIdx]!;
-  if (lastBlock.kind !== "paragraph" || !lastBlock.attrs.sectionProps) {
-    return [];
-  }
-
-  let openPos = 0;
-  for (let i = 0; i < lastIdx; i += 1) {
-    openPos += nodeSize(doc.children[i]!);
-  }
-
-  const carried = lastBlock.attrs.sectionProps;
-  const { sectionProps: _removed, ...restParaAttrs } = lastBlock.attrs;
-
-  return [
-    {
-      kind: "attr",
-      pos: -1,
-      attrs: {
-        ...doc.attrs,
-        sectionProps: carried,
-      },
-    },
-    {
-      kind: "attr",
-      pos: openPos,
-      attrs: restParaAttrs,
-    },
-  ];
-}
-
-/**
  * L4 Two-Phase Transaction Seal (`sealTransaction`).
  * Runs ONLY on `origin === "local"` drafts (L6 History and L7 Collab cannot even import this module!).
- * Fixed 3-stage topological pipeline with hard pass cap and Fail-Closed rollback on any invariant breach.
+ * Fixed topological pipeline with hard pass cap and Fail-Closed rollback on any invariant breach.
  */
 export function sealTransaction(input: SealDraftInput): SealOutcome {
   const allSteps: Step[] = [];
@@ -188,7 +148,7 @@ export function sealTransaction(input: SealDraftInput): SealOutcome {
       pushAndApply(ms);
     }
 
-    // Stage 2: Bounded structural post-fix (0-row table removal, non-empty doc / trailing table paragraph)
+    // Stage 2: Bounded structural post-fix (0-row table removal, non-empty doc / trailing editable paragraph)
     let pass = 0;
     while (pass < MAX_STRUCTURAL_PASSES) {
       const fixSteps = computeStructuralPostFixSteps(kernelState.doc);
@@ -204,12 +164,6 @@ export function sealTransaction(input: SealDraftInput): SealOutcome {
         denialCode: "SEAL_INVARIANT_NON_CONVERGENT",
         diagnostic: `Structural post-fixer failed to converge within ${MAX_STRUCTURAL_PASSES} passes.`,
       };
-    }
-
-    // Stage 3: OOXML section properties ownership seal
-    const sectionSteps = computeSectionOwnershipSealSteps(kernelState.doc);
-    for (const ss of sectionSteps) {
-      pushAndApply(ss);
     }
   } catch (err) {
     return {

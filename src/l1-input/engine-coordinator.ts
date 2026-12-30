@@ -5,6 +5,9 @@ import {
   createParagraph,
   createText,
   type DocumentNode,
+  type FloatingObstacleSpec,
+  findOwningParagraphForFloat,
+  type MarkSet,
 } from "../l0-model/index.ts";
 import {
   type CanonicalSelection,
@@ -20,10 +23,14 @@ import {
   type CommandStateSnapshot,
   evaluateCommandStates,
   executeCommand,
+  planFormatPainterMarkOperations,
 } from "../l3-commands/index.ts";
 import type { EngineStateSnapshot } from "../l4-arbitration/index.ts";
 import {
+  type AttrStep,
+  applyStep,
   formatStepSummary,
+  getStepMap,
   Mapping,
   patchRootGovernanceFlagsInStepPairs,
   type Step,
@@ -83,6 +90,39 @@ export interface EngineTransactionEvent {
   readonly source: "command" | "paste" | "undo" | "redo" | "remote_ot";
 }
 
+export interface EngineFullSnapshot {
+  readonly state: EngineStateSnapshot;
+  readonly history: HistoryState;
+  readonly collab: CollabClientState;
+  readonly hasReceivedRemoteEdits: boolean;
+}
+
+export interface TraceStepSummary {
+  readonly stepKind: string;
+  readonly from: number;
+  readonly to: number;
+  readonly mapRanges: number;
+  readonly description: string;
+}
+
+/** Projects L5 `Step[]` into lightweight trace summaries without exposing L5 internals to hosts. */
+export function summarizeStepsForTrace(
+  steps: readonly Step[] | undefined,
+): readonly TraceStepSummary[] {
+  if (!steps || steps.length === 0) return [];
+  return steps.map((step) => {
+    const sMap = getStepMap(step);
+    return {
+      stepKind: step.kind,
+      from:
+        "from" in step && typeof step.from === "number" ? step.from : "pos" in step ? step.pos : 0,
+      to: "to" in step && typeof step.to === "number" ? step.to : "pos" in step ? step.pos : 0,
+      mapRanges: sMap.ranges.length,
+      description: formatStepSummary(step),
+    };
+  });
+}
+
 export interface TransactionTraceEntry {
   readonly seq: number;
   readonly source: "command" | "paste" | "undo" | "redo" | "remote_ot" | "pointer";
@@ -117,19 +157,113 @@ export class DocumentEngineCoordinator {
     return () => this.txListeners.delete(listener);
   }
 
+  /** Captures a full engine snapshot (used by non-destructive Time-Travel resume). */
+  public captureFullSnapshot(): EngineFullSnapshot {
+    return {
+      state: this.state,
+      history: this.history,
+      collab: this.collab,
+      hasReceivedRemoteEdits: this.hasReceivedRemoteEdits,
+    };
+  }
+
   /** Restores a previously captured full engine snapshot (used by non-destructive Time-Travel resume). */
-  public restoreFullSnapshot(snapshot: {
-    readonly state: EngineStateSnapshot;
-    readonly history: HistoryState;
-    readonly collab: CollabClientState;
-    readonly hasReceivedRemoteEdits: boolean;
-  }): void {
+  public restoreFullSnapshot(snapshot: EngineFullSnapshot): void {
     this.state = snapshot.state;
     this.history = snapshot.history;
     this.collab = snapshot.collab;
     this.hasReceivedRemoteEdits = snapshot.hasReceivedRemoteEdits;
     this.layout = layoutDocument(this.state.doc, null, null, this.measurer);
     this.placements = computePageViewPlacements(this.layout, this.viewPrefs);
+  }
+
+  /**
+   * Synchronizes the active non-empty selection's inline marks with `targetMarks`
+   * by dispatching the minimal L3 mark-toggle commands through normal history/collab/layout flow.
+   */
+  public applyFormatPainterMarks(targetMarks: MarkSet): readonly CommandExecutionOutcome[] {
+    if (
+      this.state.doc.attrs.readOnly ||
+      this.state.selection.anchor === this.state.selection.head
+    ) {
+      return [];
+    }
+    const ops = planFormatPainterMarkOperations(
+      this.state.doc,
+      this.state.selection.anchor,
+      this.state.selection.head,
+      targetMarks,
+    );
+    const outcomes: CommandExecutionOutcome[] = [];
+    for (const op of ops) {
+      outcomes.push(this.dispatchCommand(op.commandId, op.params));
+    }
+    return outcomes;
+  }
+
+  /**
+   * Moves an anchored floating obstacle vertically by `deltaY` in a single undoable transaction,
+   * updating L6 history, L7 collab, L8/L9 layout, and notifying transaction subscribers.
+   */
+  public moveFloatingObstacle(
+    floatId: string,
+    deltaY: number,
+  ): { readonly moved: boolean; readonly stepSummaries: readonly TraceStepSummary[] } {
+    if (this.state.doc.attrs.readOnly || Math.abs(deltaY) < 1) {
+      return { moved: false, stepSummaries: [] };
+    }
+    const curState = this.state;
+    const owner = findOwningParagraphForFloat(curState.doc, floatId);
+    if (!owner?.para.attrs.floatingObstacles) {
+      return { moved: false, stepSummaries: [] };
+    }
+    const prevSpec = owner.para.attrs.floatingObstacles[owner.specIndex]!;
+    const updatedSpec: FloatingObstacleSpec = {
+      ...prevSpec,
+      offsetY: Math.max(0, Math.round(prevSpec.offsetY + deltaY)),
+    };
+    const nextList = owner.para.attrs.floatingObstacles.map((s, idx) =>
+      idx === owner.specIndex ? updatedSpec : s,
+    );
+    const step: AttrStep = {
+      kind: "attr",
+      pos: owner.pos,
+      attrs: {
+        ...owner.para.attrs,
+        floatingObstacles: nextList,
+      },
+    };
+    const beforeDocState = { doc: curState.doc, annotations: curState.annotations };
+    const nextDocState = applyStep(beforeDocState, step);
+    this.history = recordLocalHistoryTransaction(
+      this.history,
+      beforeDocState,
+      curState.selection,
+      curState.selection,
+      [step],
+      "move_floating_box",
+      false,
+    );
+    this.collab = recordLocalCollabSteps(this.collab, beforeDocState, [step]);
+    this.state = {
+      revision: curState.revision + 1,
+      doc: nextDocState.doc,
+      annotations: nextDocState.annotations,
+      selection: curState.selection,
+    };
+    this.layout = layoutDocument(this.state.doc, null, null, this.measurer);
+    this.placements = computePageViewPlacements(this.layout, this.viewPrefs);
+    this.pushTrace("command", "move_floating_box", [step], new Mapping());
+    this.emitTransaction({
+      beforeDoc: curState.doc,
+      beforeAnnotations: curState.annotations,
+      beforeSelection: curState.selection,
+      afterSelection: curState.selection,
+      steps: [step],
+      label: "move_floating_box",
+      source: "command",
+    });
+    return { moved: true, stepSummaries: summarizeStepsForTrace([step]) };
   }
 
   public getHasReceivedRemoteEdits(): boolean {

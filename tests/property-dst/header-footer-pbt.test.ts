@@ -1,14 +1,15 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  type BlockNode,
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createText,
   DEFAULT_SECTION_PROPS,
   type DocumentNode,
   extractPlainText,
-  type ParagraphNode,
   type SectionProps,
 } from "../../src/l0-model/index.ts";
 import { HeaderFooterSubflowSessionManager } from "../../src/l1-input/subflow-session.ts";
@@ -68,18 +69,15 @@ const catalogArb = fc
   });
 
 function buildMultiSectionDoc(sectionPropsList: readonly SectionProps[]): DocumentNode {
-  const blocks: ParagraphNode[] = [];
+  const blocks: BlockNode[] = [];
   for (let s = 0; s < sectionPropsList.length; s += 1) {
-    const isLast = s === sectionPropsList.length - 1;
-    blocks.push(
-      createParagraph(
-        [createText(`Body Section ${s}`)],
-        isLast ? {} : { sectionProps: sectionPropsList[s]! },
-      ),
-    );
+    if (s > 0) {
+      blocks.push(createSectionBreak(sectionPropsList[s]!));
+    }
+    blocks.push(createParagraph([createText(`Body Section ${s}`)]));
   }
   return createDocument(blocks, {
-    sectionProps: sectionPropsList[sectionPropsList.length - 1] ?? DEFAULT_SECTION_PROPS,
+    sectionProps: sectionPropsList[0] ?? DEFAULT_SECTION_PROPS,
   });
 }
 

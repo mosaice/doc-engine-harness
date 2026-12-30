@@ -28,9 +28,12 @@ import {
 } from "../../workbench/step-copy.ts";
 import { TEMPLATE_PRESETS } from "../../workbench/templates.ts";
 import {
+  applyTextColorAction,
   executeToolbarAction,
   isToolbarToggleButton,
+  resolveTextColorControlState,
   resolveToolbarButtonState,
+  TEXT_COLOR_SWATCHES,
   TOOLBAR_GROUPS,
   type ToolbarActionContext,
 } from "../../workbench/toolbar-defs.ts";
@@ -75,6 +78,7 @@ function makeSnapshot(
   entries: Partial<
     Record<CommandId, boolean | { enabled: boolean; denialCode: string | null }>
   > = {},
+  activeTextColor: string | null = null,
 ): CommandStateSnapshot {
   const defaultItem = (id: string): CommandEvaluationItem => ({
     id: id as CommandId,
@@ -96,6 +100,7 @@ function makeSnapshot(
   return {
     revision: 1,
     activeSectionOrientation: "portrait",
+    activeTextColor,
     selectionSummary: "",
     items: new Proxy({} as Record<CommandId, CommandEvaluationItem>, {
       get: (_target, prop: string) => resolve(prop),
@@ -490,6 +495,12 @@ describe("plain-language step summaries for the Architecture Lab", () => {
     expect(friendlyStepDescription("en", "Annotation(upsert comment:c_1 [48..109])")).toBe(
       "Save (comment) · chars 48–109",
     );
+    expect(friendlyStepDescription("zh", 'Mark(add text_color{"color":"#dc2626"} 1..6)')).toBe(
+      "应用文字颜色 (#dc2626) · 第 1–6 字",
+    );
+    expect(friendlyStepDescription("en", "Mark(remove text_color 1..6)")).toBe(
+      "Remove text color · chars 1–6",
+    );
     expect(friendlyStepDescription("en", "SomethingUnknown(1)")).toBe("SomethingUnknown(1)");
   });
 
@@ -603,5 +614,56 @@ describe("subflow forbidden commands and collapsed add_comment guard", () => {
     expect(bookmarkEn.disabled).toBe(true);
     expect(bookmarkEn.active).toBe(false);
     expect(bookmarkEn.title.toLowerCase()).toContain("header");
+  });
+
+  it("projects Text Color control state from L9 CommandStateSnapshot in both locales and handles read-only/time-travel", () => {
+    const dispatched: Array<{ cmd: string; params: unknown }> = [];
+    const editor = {
+      ...makeEditorStub({}),
+      dispatch: (cmd: string, params?: unknown) => {
+        dispatched.push({ cmd, params });
+        return { status: "noop" };
+      },
+    } as unknown as MountedDocumentEditor;
+    const ctx = makeActionContext(editor, { locale: "zh" });
+
+    expect(TEXT_COLOR_SWATCHES.length).toBeGreaterThanOrEqual(6);
+    const activeSnap = makeSnapshot({}, "#dc2626");
+    const zhState = resolveTextColorControlState(activeSnap, ctx, "zh");
+    expect(zhState.activeColor).toBe("#dc2626");
+    expect(zhState.disabled).toBe(false);
+    expect(zhState.label).toBe("颜色");
+    expect(zhState.title).toContain("颜色");
+
+    const enState = resolveTextColorControlState(activeSnap, ctx, "en");
+    expect(enState.label).toBe("Color");
+    expect(enState.activeColor).toBe("#dc2626");
+
+    const roSnap = makeSnapshot({
+      set_mark: { enabled: false, denialCode: "READ_ONLY_DOCUMENT" },
+    });
+    const roState = resolveTextColorControlState(roSnap, ctx, "zh");
+    expect(roState.disabled).toBe(true);
+    expect(roState.denialCode).toBe("READ_ONLY_DOCUMENT");
+    expect(roState.title).toContain("只读模式");
+    expect(roState.title).not.toContain("READ_ONLY_DOCUMENT");
+
+    const ttState = resolveTextColorControlState(
+      activeSnap,
+      makeActionContext(editor, { isTimeTravelReadOnly: true, locale: "en" }),
+      "en",
+    );
+    expect(ttState.disabled).toBe(true);
+    expect(ttState.title).toContain("Return to Live");
+
+    applyTextColorAction("#dc2626", ctx);
+    applyTextColorAction(null, ctx);
+    expect(dispatched).toEqual([
+      {
+        cmd: "set_mark",
+        params: { mark: { type: "text_color", attrs: { color: "#dc2626" } }, op: "add" },
+      },
+      { cmd: "set_mark", params: { mark: "text_color", op: "remove" } },
+    ]);
   });
 });

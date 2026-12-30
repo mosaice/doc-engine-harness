@@ -67,6 +67,12 @@ const ZH = {
     openLabLabel: "架构透视",
     openLabTip:
       "跳到架构透视：查看九层内核实时运行、分页复用热力图、历史回溯与双画布协同演练（验收演示入口）",
+    textColorLabel: "颜色",
+    textColorTip: "设置选中文字或后续输入文字的颜色；打开色板可换色或恢复默认墨水",
+    textColorPopoverAria: "文字颜色色板",
+    textColorClearLabel: "默认墨水",
+    textColorClearTip: "清除文字颜色，恢复为默认深色墨水",
+    textColorSwatchTip: "将文字设为{name}（{hex}）",
   },
   viewport: {
     subflowBadge: "页眉页脚编辑",
@@ -152,7 +158,7 @@ const ZH = {
     statusReusedSuffix: "后缀复用（===）",
     cellTip: "第 {page} 页：{status} · {lines} 行 · {floats} 个浮图；点击跳转到该页",
     waistTitle: "事务窄腰检查器（L4 → L5）",
-    waistSubtitle: "每次修改先在 L4 仲裁校验，再拆成 L5 的原子步骤；下面是三阶段校验与步骤明细",
+    waistSubtitle: "每次修改先在 L4 仲裁校验，再拆成 L5 的原子步骤；下面是准入校验与两阶段封存明细",
     txBadge: "事务 #{seq} · 来源：{origin} · 区域：{zone}",
     originLocal: "本地输入",
     originRemote: "协同远端",
@@ -281,6 +287,7 @@ const ZH = {
     markBold: "加粗",
     markItalic: "斜体",
     markUnderline: "下划线",
+    markTextColor: "文字颜色",
     replaceSummary: "替换第 {from}–{to} 字，写入 {n} 字",
     attrSummary: "修改位置 {pos} 的块属性",
     attrSummaryRoot: "修改整篇文档的属性",
@@ -299,6 +306,7 @@ const ZH = {
       toggle_bold: "加粗",
       toggle_italic: "斜体",
       toggle_underline: "下划线",
+      set_mark: "设置文字格式",
       insert_hard_break: "插入换行",
       set_paragraph_align: "段落对齐",
       set_heading_level: "标题级别",
@@ -405,6 +413,13 @@ const EN: UiCopy = {
     openLabLabel: "Architecture Lab",
     openLabTip:
       "Jump to Architecture Lab: watch the 9-layer engine live, page reuse heatmap, time travel and dual-canvas OT rehearsal (acceptance demo entry)",
+    textColorLabel: "Color",
+    textColorTip:
+      "Change the color of selected text or upcoming typing; open the palette to pick or reset to default ink",
+    textColorPopoverAria: "Text color palette",
+    textColorClearLabel: "Default ink",
+    textColorClearTip: "Clear custom text color and restore default ink",
+    textColorSwatchTip: "Set text color to {name} ({hex})",
   },
   viewport: {
     subflowBadge: "Header / Footer",
@@ -499,7 +514,7 @@ const EN: UiCopy = {
     cellTip: "Page {page}: {status} · {lines} lines · {floats} floats; click to jump there",
     waistTitle: "Transaction Narrow Waist (L4 → L5)",
     waistSubtitle:
-      "Each edit is admitted at L4, then becomes L5 atomic steps; below are the 3 seal stages and the steps",
+      "Each edit is admitted at L4, then becomes L5 atomic steps; below are the admission + 2 seal stages and the steps",
     txBadge: "tx #{seq} · from {origin} · zone {zone}",
     originLocal: "local",
     originRemote: "remote",
@@ -630,6 +645,7 @@ const EN: UiCopy = {
     markBold: "bold",
     markItalic: "italic",
     markUnderline: "underline",
+    markTextColor: "text color",
     replaceSummary: "Replace chars {from}–{to} with {n} chars",
     attrSummary: "Change block attributes at {pos}",
     attrSummaryRoot: "Change document-level attributes",
@@ -648,6 +664,7 @@ const EN: UiCopy = {
       toggle_bold: "Bold",
       toggle_italic: "Italic",
       toggle_underline: "Underline",
+      set_mark: "Set format",
       insert_hard_break: "Line break",
       set_paragraph_align: "Paragraph alignment",
       set_heading_level: "Heading level",
@@ -827,6 +844,10 @@ export const DENIAL_COPY: Readonly<Record<string, DenialCopy>> = {
   RESOURCE_MAGIC_MIME_UNSUPPORTED: {
     zh: "无法识别的文件格式，暂不支持插入",
     en: "Unrecognized file type; this media format is not supported",
+  },
+  INVALID_MARK_PAYLOAD: {
+    zh: "格式参数无效，已拒绝应用该文字样式",
+    en: "Invalid formatting mark or attributes; formatting command rejected",
   },
 };
 

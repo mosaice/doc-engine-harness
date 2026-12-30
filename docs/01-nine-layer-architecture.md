@@ -9,12 +9,13 @@
 Architectural drift in document editors usually starts by conflating two distinct topologies:
 
 1. **Runtime Unidirectional Event Loop**:
-   Physical input enters `L1` → read-only geometry lookup in `L8` → `L2` selection gate / `L3` command routing → `L4` admission & bounded 3-stage `sealTransaction` → closed atomic `L5` `Step` objects → fan-out to `L6` history, `L7` collaborative OT rebase, and `L8` dual-tree incremental pagination → `L9` pure view projection and toolbar view-model rendering.
+   Physical input enters `L1` → read-only geometry lookup in `L8` → `L2` selection gate / `L3` command routing → `L4` admission & bounded 2-stage `sealTransaction` → closed atomic `L5` `Step` objects → fan-out to `L6` history, `L7` collaborative OT rebase, and `L8` dual-tree incremental pagination → `L9` pure view projection and toolbar view-model rendering.
 2. **Compile-Time Acyclic Hourglass DAG** (enforced by [`.dependency-cruiser.cjs`](../.dependency-cruiser.cjs)):
    - **`spec/` + `l0-model`** form a zero-side-effect foundation.
    - **`l5-step` depends ONLY on `l0-model`**: it has no knowledge of selections, commands, layout, or DOM, forming a narrow algebraic waist.
    - **`l6-history` and `l7-collab` are physically disconnected from `l3-commands` and `l4-arbitration`**: undo and remote OT replay can never re-trigger local business admission or section sealing.
    - **`l9-view` is physically disconnected from `l0-model`, `l2-selection`, `l4-arbitration`, and `l5-step`**: UI components consume only `LayoutSnapshot` (rendering) and `CommandStateSnapshot` (button enablement and denial codes).
+   - **`host/` is a thin browser shell physically isolated from kernel internals**: `.dependency-cruiser.cjs` (`host-boundary-isolation`, `host-no-node-builtins`, `host-no-npm-deps`) blocks `host/` from importing `L3` command implementations, `L4`, `L5`, `L6` history mutators, or `L7`, while `scripts/arch-ast-guard.ts` (`G-NO-SUPPRESSION`, `G-NO-DOUBLE-CAST`, `G-HOST-NO-SHADOW-KERNEL`) prevents shadow AST construction, tree walking, or hardcoded multi-mark branching in `host/`.
 
 ---
 
@@ -31,10 +32,11 @@ Architectural drift in document editors usually starts by conflating two distinc
 
 ### `L0` (`src/l0-model/`): Immutable Document Tree, Flat Token Addressing & Interval Table
 - **Primary Exports**:
-  - `DocumentNode` / `BlockNode` (`ParagraphNode` | `TableNode`) / `InlineNode` (`TextNode` | `InlineAtomNode`)
+  - `DocumentNode` / `BlockNode` (`ParagraphNode` | `TableNode` | `SectionBreakNode`) / `InlineNode` (`TextNode` | `InlineAtomNode`)
+  - Parameterized `Mark` primitives (`MarkType | { type, attrs? }`) with single-exit canonicalization, comparison, and merge helpers (`src/l0-model/marks.ts`)
   - `AnnotationTable` (first-class versioned bookmark/comment interval table, avoiding raw open/close sentinel nodes inside paragraphs)
   - `nodeSize(node)`, `contentSize(container)`, `resolvePos(doc, rawPos) -> ResolvedPos`
-  - `validateDocumentInvariants(doc, annotations)`, `isBodySectionBoundaryCarrier(paragraph)`
+  - `validateDocumentInvariants(doc, annotations)`
 - **Core Invariants**:
   - **Unique Flat Token Coordinate**: Document content starts at `0`; every non-root container open/close tag costs `1` token (`nodeSize = 2 + contentSize`); each UTF-16 code unit in `TextNode` costs `1`; each inline atom (`inline_image`, `page_number`, `num_pages`, `comment_ref`) costs exactly `1` (no interior caret stop).
   - **No Empty Text Leaves (Invariant G1)**: `normalizeInlineChildren` strips zero-length `TextNode`s and coalesces adjacent same-`MarkSet` text runs; pending typing marks live exclusively in `CanonicalSelection.storedMarks`.
@@ -65,13 +67,13 @@ Architectural drift in document editors usually starts by conflating two distinc
 
 ---
 
-### `L4` (`src/l4-arbitration/`): Capability Admission & Deterministic 3-Stage `sealTransaction`
+### `L4` (`src/l4-arbitration/`): Capability Admission & Deterministic Bounded `sealTransaction`
 - **Primary Exports**:
   - `evaluateCommandAdmission(state, commandId) -> AdmissionResult`
   - `settleRemovalMarkers(ctx)`, `buildCellClearFourStepPlan(doc, annotations, cellPos)`
   - `sealTransaction(draft) -> SealOutcome` (produces branded `SealedTransaction`)
 - **Core Invariants**:
-  - **Deterministic 3-Stage Topological Order**: `Stage 1: Marker settlement (bookmarks/comments)` → `Stage 2: Structural post-repair (remove 0-row tables, ensure trailing paragraph after terminal table; hard cap MAX_STRUCTURAL_PASSES = 2)` → `Stage 3: Section property promotion/settlement`.
+  - **Deterministic Bounded Topological Order**: `Stage 1: Marker settlement (bookmarks/comments)` → `Stage 2: Structural post-repair (remove 0-row tables, ensure trailing paragraph after terminal table or section_break; hard cap MAX_STRUCTURAL_PASSES = 2)`.
   - **Fail-Closed Atomicity**: Sealing validates `validateDocumentInvariants`; any non-convergence or schema violation rejects and rolls back the entire transaction (`SEAL_INVARIANT_NON_CONVERGENT`).
   - **Local-Draft Scope Only**: `L6` and `L7` never import `L4`; undo and remote replay bypass local business sealing by construction.
 
@@ -114,7 +116,7 @@ Architectural drift in document editors usually starts by conflating two distinc
 ### `L9` & `L1` (`src/l9-view/` & `src/l1-input/`): Pure View Placement & Staged Input Pipeline
 - **`L9` Pure View Projection**:
   - `computePageViewPlacements`: Implements whitespace cropping (`hidePageWhitespace`) via `canonicalVisibleBounds` and cumulative `displayOffsetY` without touching `L8` pagination.
-  - `paintFormOfCaret`: Projects a collapsed section-carrier caret onto the trailing edge of the previous visible line without mutating model selection.
+  - `paintFormOfCaret`: Translates L8 caret geometry through L9 `PlacementStack` (`canonicalVisibleBounds` whitespace crop + `displayOffsetY`) into exact canvas screen coordinates without mutating model selection.
   - `projectToolbarViewModel`: Pure projection over `CommandStateSnapshot` with zero domain branching (enforced by AST guard `G-L9-NO-DOMAIN-BRANCH`).
 - **`L1` Input & Session Orchestration**:
   - `executeInboundPastePipeline`: Five-stage clipboard pipeline (target writability admission → private-format fallback to HTML/plain text → magic-byte + 20 MB resource ledger → bidirectional bookmark/dependency reconciliation → single sealed transaction).

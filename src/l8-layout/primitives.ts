@@ -1,5 +1,8 @@
 import {
   type ElementKind,
+  findMarkByType,
+  getMarkAttrs,
+  hasMarkType,
   isDynamicLayoutFeedbackKind,
   isZeroWidthMarkerKind,
   type MarkSet,
@@ -11,6 +14,9 @@ export interface ResolvedFontStyle {
   readonly fontSizePx: number;
   readonly fontWeight: 400 | 700;
   readonly fontStyle: "normal" | "italic";
+  readonly underline?: boolean;
+  readonly color?: string;
+  readonly backgroundColor?: string;
 }
 
 export interface TextMeasurer {
@@ -28,11 +34,46 @@ export function resolveFragmentFontSpec(
   outlineLevel?: number,
   fontFamily: string = DEFAULT_EDITOR_FONT_FAMILY,
 ): ResolvedFontStyle {
-  const fontSizePx = outlineLevel === 1 ? 22 : outlineLevel === 2 ? 18 : 14;
+  const fontSizeMark = findMarkByType(marks, "font_size");
+  const fontSizeAttr = fontSizeMark ? getMarkAttrs(fontSizeMark)?.sizePx : undefined;
+  const fontSizePx =
+    outlineLevel === 1
+      ? 22
+      : outlineLevel === 2
+        ? 18
+        : typeof fontSizeAttr === "number" && Number.isFinite(fontSizeAttr) && fontSizeAttr > 0
+          ? fontSizeAttr
+          : 14;
+  const fontFamilyMark = findMarkByType(marks, "font_family");
+  const fontFamilyAttr = fontFamilyMark ? getMarkAttrs(fontFamilyMark)?.family : undefined;
+  const resolvedFamily =
+    typeof fontFamilyAttr === "string" && fontFamilyAttr.length > 0 ? fontFamilyAttr : fontFamily;
   const fontWeight: 400 | 700 =
-    outlineLevel === 1 || outlineLevel === 2 || marks.includes("bold") ? 700 : 400;
-  const fontStyle: "normal" | "italic" = marks.includes("italic") ? "italic" : "normal";
-  return { fontFamily, fontSizePx, fontWeight, fontStyle };
+    outlineLevel === 1 || outlineLevel === 2 || hasMarkType(marks, "bold") ? 700 : 400;
+  const fontStyle: "normal" | "italic" = hasMarkType(marks, "italic") ? "italic" : "normal";
+  const hasLink = hasMarkType(marks, "link");
+  const underline = hasMarkType(marks, "underline") || hasLink;
+  const colorMark = findMarkByType(marks, "text_color");
+  const colorAttr = colorMark ? getMarkAttrs(colorMark)?.color : undefined;
+  const resolvedColor =
+    typeof colorAttr === "string" && colorAttr.length > 0
+      ? colorAttr
+      : hasLink
+        ? "#1d4ed8"
+        : undefined;
+  const highlightMark = findMarkByType(marks, "highlight");
+  const highlightAttr = highlightMark ? getMarkAttrs(highlightMark)?.color : undefined;
+  const resolvedBg =
+    typeof highlightAttr === "string" && highlightAttr.length > 0 ? highlightAttr : undefined;
+  return {
+    fontFamily: resolvedFamily,
+    fontSizePx,
+    fontWeight,
+    fontStyle,
+    ...(underline ? { underline: true } : {}),
+    ...(resolvedColor !== undefined ? { color: resolvedColor } : {}),
+    ...(resolvedBg !== undefined ? { backgroundColor: resolvedBg } : {}),
+  };
 }
 
 export function resolveLineHeightForOutlineLevel(outlineLevel?: number): number {
@@ -150,13 +191,6 @@ export interface BreakToken {
   readonly tableGridToken?: TableGridBreakToken;
 }
 
-export interface CollapsedCarrierAnchor {
-  readonly paragraphId: string;
-  readonly caretPos: number;
-  readonly projectedX: number;
-  readonly projectedY: number;
-}
-
 export interface RealizedFloatingBox {
   readonly id: string;
   readonly sourceBlockId: string;
@@ -187,7 +221,6 @@ export interface PageBox {
   readonly endBlockIndexExclusive: number;
   readonly lines: readonly LineBox[];
   readonly floats: readonly RealizedFloatingBox[];
-  readonly collapsedCarriers: readonly CollapsedCarrierAnchor[];
   readonly tableCells?: readonly RealizedTableCellBox[];
 }
 
@@ -204,7 +237,7 @@ export function charAdvanceWidth(cp: number, bold: boolean): number {
 }
 
 export function measureStringWidth(str: string, marks: MarkSet): number {
-  const bold = marks.includes("bold");
+  const bold = hasMarkType(marks, "bold");
   let w = 0;
   for (let i = 0; i < str.length; i += 1) {
     const cp = str.codePointAt(i)!;
@@ -395,8 +428,14 @@ export function breakParagraphIntoLines(
   const lineHeight = options?.lineHeight ?? resolveLineHeightForOutlineLevel(outlineLevel);
   const skipRel = options?.skipRel ?? 0;
   const measurer = options?.measurer ?? DETERMINISTIC_TEXT_MEASURER;
+  const hasCustomFontSize = para.children.some(
+    (c) => findMarkByType(c.marks, "font_size") !== undefined,
+  );
   const isDefaultBodyDeterministic =
-    measurer === DETERMINISTIC_TEXT_MEASURER && outlineLevel !== 1 && outlineLevel !== 2;
+    measurer === DETERMINISTIC_TEXT_MEASURER &&
+    outlineLevel !== 1 &&
+    outlineLevel !== 2 &&
+    !hasCustomFontSize;
 
   if (para.children.length === 0) {
     return skipRel === 0 ? [{ relFrom: 0, relTo: 0, height: lineHeight, fragments: [] }] : [];
@@ -483,7 +522,7 @@ export function breakParagraphIntoLines(
       while (i < text.length) {
         const cp = text.codePointAt(i)!;
         const step = cp > 0xffff ? 2 : 1;
-        const cw = charAdvanceWidth(cp, child.marks.includes("bold"));
+        const cw = charAdvanceWidth(cp, hasMarkType(child.marks, "bold"));
 
         if (lineX + segWidth + cw > maxWidth && (currentFrags.length > 0 || i > segStart)) {
           if (i > segStart) {

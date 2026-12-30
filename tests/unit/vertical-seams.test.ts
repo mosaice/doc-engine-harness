@@ -180,29 +180,29 @@ describe("Vertical Seam Contracts & Blind-Review Ratchets (L0-L9)", () => {
     expect(extractPlainText(engine.getState().doc)).toBe("拼音Base");
   });
 
-  it("L5/L6 Ratchet (seed 616852437): joining empty paragraph with section-carrier paragraph round-trips sectionProps across Undo and Redo", () => {
+  it("L5/L6 Ratchet (seed 616852437): joining empty paragraph before explicit section_break round-trips section_break across Undo and Redo", () => {
     const built = buildTaggedDoc([tp("<a>Start 测试")]);
     const engine = new DocumentEngineCoordinator(built.doc);
 
     engine.dispatchCommand("insert_section_break", { sectionType: "nextPage" });
     engine.setSelection({ kind: "text", anchor: 1, head: 1 });
     engine.dispatchCommand("enter_key");
-    expect(extractPlainText(engine.getState().doc)).toBe("\nStart 测试");
+    expect(extractPlainText(engine.getState().doc)).toBe("\n\nStart 测试");
 
     engine.dispatchCommand("delete_backward");
-    expect(extractPlainText(engine.getState().doc)).toBe("Start 测试");
-    const joinedBlock = engine.getState().doc.children[0];
-    expect(
-      joinedBlock?.kind === "paragraph" ? joinedBlock.attrs.sectionProps?.sectionType : null,
-    ).toBe("nextPage");
+    expect(extractPlainText(engine.getState().doc)).toBe("\nStart 测试");
+    const sbBlock = engine.getState().doc.children[1];
+    expect(sbBlock?.kind === "section_break" ? sbBlock.attrs.sectionProps.sectionType : null).toBe(
+      "nextPage",
+    );
 
     expect(engine.undo()).toBe(true);
-    expect(extractPlainText(engine.getState().doc)).toBe("\nStart 测试");
+    expect(extractPlainText(engine.getState().doc)).toBe("\n\nStart 测试");
     expect(engine.redo()).toBe(true);
-    expect(extractPlainText(engine.getState().doc)).toBe("Start 测试");
-    const redoneBlock = engine.getState().doc.children[0];
+    expect(extractPlainText(engine.getState().doc)).toBe("\nStart 测试");
+    const redoneSb = engine.getState().doc.children[1];
     expect(
-      redoneBlock?.kind === "paragraph" ? redoneBlock.attrs.sectionProps?.sectionType : null,
+      redoneSb?.kind === "section_break" ? redoneSb.attrs.sectionProps.sectionType : null,
     ).toBe("nextPage");
   });
 

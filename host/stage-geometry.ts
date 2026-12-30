@@ -1,6 +1,13 @@
+import type { TraceStepSummary } from "../src/l1-input/index.ts";
 import type { LayoutSnapshot, PageBox } from "../src/l8-layout/index.ts";
 import { computePageLeft, type PlacementStack } from "../src/l9-view/index.ts";
-import type { PageReuseStatus, PageTraceEntry } from "./harness-contracts.ts";
+import type {
+  PageReuseStatus,
+  PageTraceEntry,
+  PipelineTraceSnapshot,
+  SealStageSummary,
+} from "./harness-contracts.ts";
+import type { SurfaceZone } from "./types.ts";
 
 export type PageFloatBox = PageBox["floats"][number];
 
@@ -362,4 +369,45 @@ export function computePageReuseTrace(
   }
 
   return entries;
+}
+
+/** Builds a bounded `PipelineTraceSnapshot` from layout reuse comparison and L1 step summaries. */
+export function buildPipelineTraceSnapshot(input: {
+  readonly txSeq: number;
+  readonly origin: PipelineTraceSnapshot["origin"];
+  readonly activeZone: SurfaceZone;
+  readonly prevLayout: LayoutSnapshot | null;
+  readonly nextLayout: LayoutSnapshot;
+  readonly layoutDurationMs: number;
+  readonly commandId?: string;
+  readonly admitted?: boolean;
+  readonly denialCode?: string;
+  readonly stepSummaries?: readonly TraceStepSummary[];
+}): PipelineTraceSnapshot {
+  const admitted = input.admitted ?? true;
+  const sealStages: readonly SealStageSummary[] = [
+    {
+      stage: "admission",
+      passed: admitted,
+      repairsApplied: 0,
+      ...(input.denialCode ? { notes: input.denialCode } : {}),
+    },
+    { stage: "marker_settlement", passed: admitted, repairsApplied: 0 },
+    { stage: "structural_seal", passed: admitted, repairsApplied: 0 },
+  ];
+  return {
+    txSeq: input.txSeq,
+    timestampMs: Date.now(),
+    origin: input.origin,
+    ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
+    activeZone: input.activeZone,
+    admitted,
+    ...(input.denialCode !== undefined ? { denialCode: input.denialCode } : {}),
+    sealStages,
+    steps: input.stepSummaries ?? [],
+    pageTraces: computePageReuseTrace(input.prevLayout, input.nextLayout),
+    layoutDurationMs: input.layoutDurationMs,
+    reusedPagesCount: input.nextLayout.diagnostics.reusedPagesCount,
+    reflowedPagesCount: input.nextLayout.diagnostics.reflowedPagesCount,
+  };
 }

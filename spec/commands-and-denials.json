@@ -64,6 +64,15 @@
       "blockedOnForwardMixedTable": false,
       "label": "Underline"
     },
+    "set_mark": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Set Mark"
+    },
     "insert_hard_break": {
       "owner": "l3-commands/text-editing",
       "operationCategory": "input",
@@ -260,6 +269,11 @@
       "category": "context",
       "messageZh": "当前光标已在表格单元格内，不支持通过命令嵌套插入表格。",
       "messageEn": "Inserting a table inside an existing table cell is not supported."
+    },
+    "INVALID_MARK_PAYLOAD": {
+      "category": "ingress",
+      "messageZh": "标记类型或参数格式无效，已拒绝应用该格式。",
+      "messageEn": "Invalid mark type or attribute payload; formatting command rejected."
     }
   }
 }

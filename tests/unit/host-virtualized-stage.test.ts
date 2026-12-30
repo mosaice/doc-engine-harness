@@ -43,7 +43,6 @@ function makePageBox(
     startBlockIndex: 0,
     startBlockOpenPos: 0,
     endBlockIndexExclusive: 0,
-    collapsedCarriers: [],
     lines: [],
     floats,
   };

@@ -43,6 +43,9 @@ export const TEST_IDS = {
 
   // Toolbar & subflow/float chrome
   editorToolbar: "editor-toolbar",
+  textColorTrigger: "toolbar-btn-text_color",
+  textColorPopover: "text-color-popover",
+  textColorClear: "text-color-clear",
   subflowBanner: "subflow-banner",
   zoneIndicator: "zone-indicator",
   btnInheritPrev: "btn-inherit-prev",
@@ -94,6 +97,10 @@ export type TestIdValue = (typeof TEST_IDS)[TestIdKey];
 
 export function toolbarBtnTestId(cmdId: string): string {
   return `toolbar-btn-${cmdId}`;
+}
+
+export function textColorSwatchTestId(colorId: string): string {
+  return `text-color-swatch-${colorId}`;
 }
 
 export function pageFrameTestId(pageIndex: number): string {
