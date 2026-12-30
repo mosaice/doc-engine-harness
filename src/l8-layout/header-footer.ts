@@ -86,18 +86,17 @@ export function makeHeaderFooterSlotKey(
 }
 
 /**
- * Extracts OOXML section properties in section index order from a body `DocumentNode`:
- * each paragraph carrying `attrs.sectionProps` closes a preceding section, and `doc.attrs.sectionProps`
- * governs the final section.
+ * Extracts section properties in forward section-index order from a body `DocumentNode`:
+ * `doc.attrs.sectionProps` always governs Section 0, and each `section_break` block opens
+ * the next section carrying its own `attrs.sectionProps`.
  */
 export function extractSectionPropsList(doc: DocumentNode): readonly SectionProps[] {
-  const out: SectionProps[] = [];
+  const out: SectionProps[] = [doc.attrs.sectionProps];
   for (const block of doc.children) {
-    if (block.kind === "paragraph" && block.attrs.sectionProps) {
+    if (block.kind === "section_break") {
       out.push(block.attrs.sectionProps);
     }
   }
-  out.push(doc.attrs.sectionProps);
   return out;
 }
 
@@ -157,8 +156,8 @@ function synthesizeFallbackSubflowDoc(
 }
 
 /**
- * Resolves the authoritative header/footer subflow for an explicit `slotKey` using OOXML backward
- * `linkToPrevious` inheritance.
+ * Resolves the authoritative header/footer subflow for an explicit `slotKey` using backward
+ * `linkToPrevious` inheritance across sections.
  */
 export function resolveEffectiveSubflowForSlot(
   catalog: HeaderFooterCatalog,
@@ -238,8 +237,8 @@ export function resolveEffectiveSubflowForSlot(
 }
 
 /**
- * Resolves the authoritative header/footer subflow for a page using OOXML backward
- * `linkToPrevious` inheritance.
+ * Resolves the authoritative header/footer subflow for a page using backward
+ * `linkToPrevious` inheritance across sections.
  *
  * Invariants:
  * - Section 0 NEVER links to previous (even if caller passed `linkToPrevious[slotKey] = true`).
@@ -325,7 +324,7 @@ function layoutSingleBand(
         });
         cursorY += rl.height;
       }
-    } else {
+    } else if (block.kind === "table") {
       const grid = resolveTableGrid(block, openPos, bandWidth);
       const measured = paginateTableGrid(grid, {
         tableBlockIndex: blockIdx,

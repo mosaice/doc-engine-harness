@@ -2,6 +2,7 @@ import commandsSpecJson from "../../spec/commands-and-denials.json" with { type:
 import {
   type AnnotationEntry,
   type AnnotationKind,
+  addMark,
   allocateNodeId,
   type BlockNode,
   canonicalizeMarks,
@@ -9,6 +10,7 @@ import {
   contentSize,
   createAtom,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
@@ -16,17 +18,27 @@ import {
   type DocumentNode,
   extractMarksAtPos,
   type FloatingObstacleSpec,
+  findMarkByType,
+  getMarkAttrs,
+  hasMarkType,
   type InlineAtomKind,
+  isSimpleMarkType,
   isTwoStepDeleteKind,
   MARK_ORDER,
+  type Mark,
   type MarkSet,
   type MarkType,
   nodeSize,
+  normalizeMark,
   type ParagraphAttrs,
   type ParagraphNode,
+  removeMark,
   resolvePos,
   type SectionBreakType,
   type SectionProps,
+  type SimpleMarkType,
+  sameMark,
+  serializeMarkSetKey,
   type TableRowNode,
 } from "../l0-model/index.ts";
 import {
@@ -75,6 +87,7 @@ export type CommandExecutionOutcome =
 
 export type CommandParams =
   | { readonly text: string }
+  | { readonly mark: Mark; readonly op?: "add" | "remove" }
   | { readonly sectionType?: SectionBreakType }
   | { readonly align: "left" | "center" | "right" }
   | { readonly level: 0 | 1 | 2 }
@@ -255,6 +268,16 @@ export function routeSelectionRemoval(
           // Join with previous paragraph by deleting `</p><p>` (2 tokens: `[pos - 2, pos]`)
           return { owner: "adjacent_unit_remove", from: pos - 2, to: pos };
         }
+        if (prevBlock.kind === "section_break") {
+          const beforeBreak =
+            blockIdx >= 2 ? containerFrame.node.children[blockIdx - 2] : undefined;
+          if (beforeBreak && beforeBreak.kind === "paragraph") {
+            // Delete `</p><section_break><p>` (3 tokens) and join adjacent paragraphs
+            return { owner: "adjacent_unit_remove", from: pos - 3, to: pos };
+          }
+          // Delete standalone section_break token (`[pos - 2, pos - 1]`)
+          return { owner: "adjacent_unit_remove", from: pos - 2, to: pos - 1 };
+        }
       }
     }
     return { owner: "boundary_noop" };
@@ -289,9 +312,16 @@ export function routeSelectionRemoval(
     if (blockIdx + 1 < containerFrame.node.children.length) {
       const nextBlock = containerFrame.node.children[blockIdx + 1]!;
       if (nextBlock.kind === "paragraph") {
-        // Note (Domain 02 §4.1 Word Rule 4): if current paragraph carries a section break,
-        // forward Delete consumes the section break carrier / merges into following section cleanly.
         return { owner: "adjacent_unit_remove", from: pos, to: pos + 2 };
+      }
+      if (nextBlock.kind === "section_break") {
+        const afterBreak = containerFrame.node.children[blockIdx + 2];
+        if (afterBreak && afterBreak.kind === "paragraph") {
+          // Delete `</p><section_break><p>` (3 tokens) and join adjacent paragraphs
+          return { owner: "adjacent_unit_remove", from: pos, to: pos + 3 };
+        }
+        // Delete standalone section_break token (`[pos + 1, pos + 2]`)
+        return { owner: "adjacent_unit_remove", from: pos + 1, to: pos + 2 };
       }
       // Domain 05 §2.3 R3: Empty paragraph immediately before a table + Delete -> delete empty para & move into first cell
       if (nextBlock.kind === "table" && $pos.parent.children.length === 0) {
@@ -316,21 +346,33 @@ function activeMarksAtSelection(doc: DocumentNode, sel: CanonicalSelection): Mar
   return [];
 }
 
-/** Resolves effective OOXML SectionProps governing `pos` (scan forward to next paragraph carrier, else root). */
+/**
+ * Resolves the effective SectionProps governing `pos` under the native forward-sectioning model:
+ * `doc.attrs.sectionProps` always governs Section 0 (`ownerPos === -1`), and each `section_break`
+ * opening at or before `pos` starts a new section carrying its own `attrs.sectionProps`.
+ */
 export function resolveGoverningSectionProps(
   doc: DocumentNode,
   pos: number,
-): { readonly props: SectionProps; readonly carrierPos: number } {
+): { readonly props: SectionProps; readonly ownerPos: number; readonly sectionIndex: number } {
+  let props = doc.attrs.sectionProps;
+  let ownerPos = -1;
+  let sectionIndex = 0;
   let cursor = 0;
   for (const block of doc.children) {
     const size = nodeSize(block);
-    const blockEnd = cursor + size;
-    if (block.kind === "paragraph" && block.attrs.sectionProps && blockEnd > pos) {
-      return { props: block.attrs.sectionProps, carrierPos: cursor };
+    if (block.kind === "section_break") {
+      if (cursor <= pos) {
+        props = block.attrs.sectionProps;
+        ownerPos = cursor;
+        sectionIndex += 1;
+      } else {
+        break;
+      }
     }
-    cursor = blockEnd;
+    cursor += size;
   }
-  return { props: doc.attrs.sectionProps, carrierPos: -1 };
+  return { props, ownerPos, sectionIndex };
 }
 
 type ChainableSubCommand = (
@@ -393,9 +435,8 @@ const insertParagraphBeforeLeadingTable: ChainableSubCommand = (state) => {
 
 /**
  * Standard Enter split (`preserve-left` physical law):
- * If selection is non-empty, deletes selection first and splits in a single atomic transaction!
- * Note: left paragraph retains original `id`; any OOXML `sectionProps` on the split paragraph
- * stays on the RIGHT paragraph (ending the section), while new paragraph inherits normal formatting.
+ * If selection is non-empty, deletes selection first and splits in a single atomic transaction.
+ * Left paragraph retains its original `id`, while the new right paragraph inherits clean formatting.
  */
 const splitParagraphStandard: ChainableSubCommand = (state) => {
   const { doc, selection } = state;
@@ -425,43 +466,24 @@ const splitParagraphStandard: ChainableSubCommand = (state) => {
   if ($from.parent.kind !== "paragraph" || $to.parent.kind !== "paragraph") return null;
 
   const startPara = $from.parent as ParagraphNode;
-  const endPara = $to.parent as ParagraphNode;
-  const {
-    sectionProps: _dropLeftSec,
-    isPageBreakOnly: _dropPb,
-    ...leftCleanAttrs
-  } = startPara.attrs;
-  const rightAttrs = {
-    ...leftCleanAttrs,
-    ...(endPara.attrs.sectionProps ? { sectionProps: endPara.attrs.sectionProps } : {}),
-  };
+  const { isPageBreakOnly: _dropPb, ...leftCleanAttrs } = startPara.attrs;
 
   const splitSlice = new Slice(
-    [createParagraph([], leftCleanAttrs), createParagraph([], rightAttrs)],
+    [createParagraph([], leftCleanAttrs), createParagraph([], leftCleanAttrs)],
     1,
     1,
   );
 
-  // If startPara had sectionProps and we split inside it, clear leftPara's sectionProps so it moves to rightPara
-  const steps: Step[] = [];
-  if (startPara.attrs.sectionProps) {
-    const startParaOpenPos = $from.path[$from.depth]!.contentStartPos - 1;
-    steps.push({
-      kind: "attr",
-      pos: startParaOpenPos,
-      attrs: leftCleanAttrs,
-    });
-  }
-  steps.push({
-    kind: "replace",
-    from,
-    to,
-    slice: splitSlice,
-  });
-
   const caretAfter = from + 2;
   return {
-    steps,
+    steps: [
+      {
+        kind: "replace",
+        from,
+        to,
+        slice: splitSlice,
+      },
+    ],
     selectionAfter: { kind: "text", anchor: caretAfter, head: caretAfter, affinity: "forward" },
   };
 };
@@ -640,7 +662,7 @@ function collectTouchedParagraphs(
         if (touched) {
           out.push({ openPos: cursor, node: block });
         }
-      } else {
+      } else if (block.kind === "table") {
         let rowCursor = cursor + 1;
         for (const row of block.children) {
           let cellCursor = rowCursor + 1;
@@ -671,13 +693,11 @@ function executeToggleMark(
 ): CommandExecutionOutcome {
   const { doc, selection } = state;
   const active = activeMarksAtSelection(doc, selection);
-  const hasMark = active.includes(markType);
+  const hasMark = hasMarkType(active, markType);
 
   if (selection.empty) {
     // Law G1: toggle pending storedMarks on selection without mutating document tree!
-    const nextMarks = hasMark
-      ? active.filter((m) => m !== markType)
-      : canonicalizeMarks([...active, markType]);
+    const nextMarks = hasMark ? removeMark(active, markType) : addMark(active, markType);
     const nextSelection = commitSelectionWrite(
       doc,
       {
@@ -706,6 +726,53 @@ function executeToggleMark(
         from: selection.from,
         to: selection.to,
         mark: markType,
+      },
+    ],
+  });
+  return sealed.ok
+    ? { status: "executed", transaction: sealed.transaction, nextState: sealed.transaction.after }
+    : denialResponse(sealed.denialCode, sealed.diagnostic);
+}
+
+function executeSetMark(
+  state: EngineStateSnapshot,
+  commandId: CommandId,
+  mark: Mark,
+  op: "add" | "remove" = "add",
+): CommandExecutionOutcome {
+  const { doc, selection } = state;
+  const normalized = normalizeMark(mark);
+  if (selection.empty) {
+    const active = activeMarksAtSelection(doc, selection);
+    const nextMarks = op === "add" ? addMark(active, normalized) : removeMark(active, normalized);
+    const nextSelection = commitSelectionWrite(
+      doc,
+      {
+        kind: "text",
+        anchor: selection.anchor,
+        head: selection.head,
+        affinity: selection.affinity,
+        storedMarks: nextMarks,
+      },
+      "local_command",
+    );
+    return {
+      status: "selection_only",
+      nextState: { ...state, selection: nextSelection },
+    };
+  }
+
+  const sealed = sealTransaction({
+    before: state,
+    commandId,
+    historyCoalesce: false,
+    draftSteps: [
+      {
+        kind: "mark",
+        op,
+        from: selection.from,
+        to: selection.to,
+        mark: normalized,
       },
     ],
   });
@@ -799,11 +866,11 @@ export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateS
 
     const active =
       id === "toggle_bold"
-        ? activeMarks.includes("bold")
+        ? hasMarkType(activeMarks, "bold")
         : id === "toggle_italic"
-          ? activeMarks.includes("italic")
+          ? hasMarkType(activeMarks, "italic")
           : id === "toggle_underline"
-            ? activeMarks.includes("underline")
+            ? hasMarkType(activeMarks, "underline")
             : id === "set_heading_level"
               ? (activePara?.attrs.outlineLevel ?? 0) > 0
               : id === "toggle_list"
@@ -827,7 +894,7 @@ export function evaluateCommandStates(state: EngineStateSnapshot): CommandStateS
       : sel.kind === "node"
         ? `NodeSelection(${sel.nodeKind} @ ${sel.from})`
         : sel.empty
-          ? `Caret(pos=${sel.from}, marks=[${activeMarks.join(",")}])`
+          ? `Caret(pos=${sel.from}, marks=[${serializeMarkSetKey(activeMarks)}])`
           : `Range(${sel.from}..${sel.to})`;
 
   return {
@@ -946,15 +1013,7 @@ export function executeCommand(
       const startAtZero = $f.parentOffset === 0;
       const startPara = $f.parent as ParagraphNode;
       const endPara = $t.parent as ParagraphNode;
-      const mergedSectionProps = endPara.attrs.sectionProps ?? startPara.attrs.sectionProps;
-      const targetAttrs = startAtZero
-        ? endPara.attrs
-        : {
-            ...startPara.attrs,
-            ...(mergedSectionProps !== undefined
-              ? { sectionProps: mergedSectionProps }
-              : { sectionProps: undefined }),
-          };
+      const targetAttrs = startAtZero ? endPara.attrs : startPara.attrs;
       const cleanedAttrs = Object.fromEntries(
         Object.entries(targetAttrs).filter(([, v]) => v !== undefined),
       );
@@ -995,6 +1054,13 @@ export function executeCommand(
 
   if (commandId === "toggle_underline") {
     return executeToggleMark(state, commandId, "underline");
+  }
+
+  if (commandId === "set_mark") {
+    if (!params || !("mark" in params)) {
+      return { status: "noop", nextState: state };
+    }
+    return executeSetMark(state, commandId, params.mark, params.op ?? "add");
   }
 
   if (commandId === "insert_hard_break") {
@@ -1236,46 +1302,41 @@ export function executeCommand(
   }
 
   if (commandId === "insert_section_break") {
-    // Domain 05 §2.2: Sole section-break insertion outlet = `paragraph-split` (`preserve-left`)!
+    // Native forward-sectioning model: split the current paragraph (`preserve-left`) and insert an
+    // explicit `section_break` block node carrying the new section's `attrs.sectionProps`.
     const secType: SectionBreakType =
       params && "sectionType" in params && params.sectionType ? params.sectionType : "nextPage";
     const from = selection.from;
     const to = selection.to;
     const $from = resolvePos(doc, from);
-    if ($from.parent.kind !== "paragraph") return { status: "noop", nextState: state };
+    const $to = resolvePos(doc, to);
+    if ($from.parent.kind !== "paragraph" || $to.parent.kind !== "paragraph") {
+      return { status: "noop", nextState: state };
+    }
 
     const gov = resolveGoverningSectionProps(doc, from);
-    const upperSectionProps: SectionProps = {
+    const nextSectionProps: SectionProps = {
       ...gov.props,
       sectionType: secType,
     };
 
     const startPara = $from.parent as ParagraphNode;
-    const leftAttrsWithSection = {
-      ...startPara.attrs,
-      sectionProps: upperSectionProps,
-    };
-    const { sectionProps: _drop, ...cleanRightAttrs } = startPara.attrs;
+    const { isPageBreakOnly: _dropPb, ...cleanAttrs } = startPara.attrs;
+    const sectionBreakNode = createSectionBreak(nextSectionProps);
 
-    const startParaOpenPos = $from.path[$from.depth]!.contentStartPos - 1;
     const steps: Step[] = [
-      {
-        kind: "attr",
-        pos: startParaOpenPos,
-        attrs: leftAttrsWithSection,
-      },
       {
         kind: "replace",
         from,
         to,
         slice: new Slice(
-          [createParagraph([], leftAttrsWithSection), createParagraph([], cleanRightAttrs)],
+          [createParagraph([], cleanAttrs), sectionBreakNode, createParagraph([], cleanAttrs)],
           1,
           1,
         ),
       },
     ];
-    const caretInNewSection = from + 2;
+    const caretInNewSection = from + 3;
     const sealed = sealTransaction({
       before: state,
       commandId,
@@ -1291,7 +1352,7 @@ export function executeCommand(
   if (commandId === "set_section_orientation") {
     const gov = resolveGoverningSectionProps(doc, selection.from);
     const nextOrientation = gov.props.orientation === "portrait" ? "landscape" : "portrait";
-    // Domain 09 §2.1 Rule 16: swap pageWidth <-> pageHeight on orientation toggle
+    // Swap pageWidth <-> pageHeight on orientation toggle
     const nextSectionProps: SectionProps = {
       ...gov.props,
       orientation: nextOrientation,
@@ -1300,7 +1361,7 @@ export function executeCommand(
     };
 
     const step: Step =
-      gov.carrierPos === -1
+      gov.ownerPos === -1
         ? {
             kind: "attr",
             pos: -1,
@@ -1308,11 +1369,8 @@ export function executeCommand(
           }
         : {
             kind: "attr",
-            pos: gov.carrierPos,
-            attrs: {
-              ...(resolvePos(doc, gov.carrierPos).nodeAfter as ParagraphNode).attrs,
-              sectionProps: nextSectionProps,
-            },
+            pos: gov.ownerPos,
+            attrs: { sectionProps: nextSectionProps },
           };
 
     const sealed = sealTransaction({
@@ -1367,14 +1425,55 @@ export function executeCommand(
   return { status: "noop", nextState: state };
 }
 
-const MARK_TOGGLE_COMMAND: Readonly<Record<MarkType, CommandId>> = {
+const SIMPLE_MARK_TOGGLE_COMMAND: Readonly<Partial<Record<SimpleMarkType, CommandId>>> = {
   bold: "toggle_bold",
   italic: "toggle_italic",
   underline: "toggle_underline",
 };
 
+export interface PlannedFormatPainterCommand {
+  readonly commandId: CommandId;
+  readonly params?: CommandParams;
+}
+
 /**
- * Computes the minimal toggle-mark commands required to make the range `[from, to)` match
+ * Computes the minimal L3 mark operations (supporting both simple toggle marks and parameterized
+ * marks with `attrs`) required to make `[from, to)` match `targetMarks`.
+ */
+export function planFormatPainterMarkOperations(
+  doc: DocumentNode,
+  from: number,
+  to: number,
+  targetMarks: MarkSet,
+): readonly PlannedFormatPainterCommand[] {
+  if (from === to) return [];
+  const currentMarks = canonicalizeMarks(extractMarksAtPos(doc, Math.min(from, to)));
+  const normalizedTarget = canonicalizeMarks(targetMarks);
+  const ops: PlannedFormatPainterCommand[] = [];
+
+  for (const markType of MARK_ORDER) {
+    const cur = findMarkByType(currentMarks, markType);
+    const tgt = findMarkByType(normalizedTarget, markType);
+    if (cur === undefined && tgt === undefined) continue;
+    if (cur !== undefined && tgt !== undefined && sameMark(cur, tgt)) continue;
+
+    const toggleCmd = isSimpleMarkType(markType) ? SIMPLE_MARK_TOGGLE_COMMAND[markType] : undefined;
+    const curHasAttrs = cur !== undefined && getMarkAttrs(cur) !== undefined;
+    const tgtHasAttrs = tgt !== undefined && getMarkAttrs(tgt) !== undefined;
+
+    if (toggleCmd && !curHasAttrs && !tgtHasAttrs) {
+      ops.push({ commandId: toggleCmd });
+    } else if (tgt !== undefined) {
+      ops.push({ commandId: "set_mark", params: { mark: tgt, op: "add" } });
+    } else {
+      ops.push({ commandId: "set_mark", params: { mark: markType, op: "remove" } });
+    }
+  }
+  return ops;
+}
+
+/**
+ * Computes the minimal command IDs required to make the range `[from, to)` match
  * `targetMarks` without hardcoding `MarkType` lists outside L0/L3.
  */
 export function planFormatPainterMarkCommands(
@@ -1383,20 +1482,12 @@ export function planFormatPainterMarkCommands(
   to: number,
   targetMarks: MarkSet,
 ): readonly CommandId[] {
-  if (from === to) return [];
-  const currentMarks = extractMarksAtPos(doc, Math.min(from, to));
-  const commands: CommandId[] = [];
-  for (const mark of MARK_ORDER) {
-    if (targetMarks.includes(mark) !== currentMarks.includes(mark)) {
-      commands.push(MARK_TOGGLE_COMMAND[mark]);
-    }
-  }
-  return commands;
+  return planFormatPainterMarkOperations(doc, from, to, targetMarks).map((op) => op.commandId);
 }
 
 /**
- * Applies `targetMarks` onto the active non-empty selection by executing each required mark
- * toggle command through L3/L4 admission and sealing.
+ * Applies `targetMarks` (including parameterized marks) onto the active non-empty selection
+ * by executing each required mark command through L3/L4 admission and sealing.
  */
 export function applyFormatPainterMarks(
   state: EngineStateSnapshot,
@@ -1408,7 +1499,7 @@ export function applyFormatPainterMarks(
   if (state.doc.attrs.readOnly || state.selection.anchor === state.selection.head) {
     return { nextState: state, outcomes: [] };
   }
-  const cmds = planFormatPainterMarkCommands(
+  const ops = planFormatPainterMarkOperations(
     state.doc,
     state.selection.anchor,
     state.selection.head,
@@ -1416,8 +1507,8 @@ export function applyFormatPainterMarks(
   );
   let working = state;
   const outcomes: CommandExecutionOutcome[] = [];
-  for (const cmd of cmds) {
-    const outcome = executeCommand(working, cmd);
+  for (const op of ops) {
+    const outcome = executeCommand(working, op.commandId, op.params);
     outcomes.push(outcome);
     if (outcome.status === "executed" || outcome.status === "selection_only") {
       working = outcome.nextState;

@@ -112,7 +112,6 @@ export interface ScreenCaretOverlay {
   readonly screenY: number;
   readonly height: number;
   readonly pageIndex: number;
-  readonly isProjectedCollapsedCarrier: boolean;
 }
 
 /**
@@ -142,7 +141,6 @@ export function paintFormOfCaret(
     screenY,
     height: local.height,
     pageIndex: local.pageIndex,
-    isProjectedCollapsedCarrier: local.isProjectedCollapsedCarrier,
   };
 }
 

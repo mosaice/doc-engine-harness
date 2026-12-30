@@ -12,8 +12,25 @@ export type Utf8ByteOffset = Brand<number, "Utf8ByteOffset">;
 /** UTF-16 code-unit offset (JS string / DOM / EditContext boundary). */
 export type Utf16Offset = Brand<number, "Utf16Offset">;
 
-export type MarkType = "bold" | "italic" | "underline";
-export type MarkSet = readonly MarkType[];
+export type SimpleMarkType = "bold" | "italic" | "underline";
+export type ParameterizedMarkType =
+  "text_color" | "highlight" | "font_size" | "font_family" | "link";
+export type MarkType = SimpleMarkType | ParameterizedMarkType;
+
+export type MarkAttrValue = string | number | boolean;
+export type MarkAttrs = Readonly<Record<string, MarkAttrValue>>;
+
+export interface MarkObject {
+  readonly type: MarkType;
+  readonly attrs?: MarkAttrs;
+}
+
+/**
+ * Mark primitive supporting parameter-free string marks (`"bold"`, `"italic"`, `"underline"`)
+ * as well as structured marks carrying optional `attrs` (e.g. `link`, `text_color`, `font_size`).
+ */
+export type Mark = MarkType | MarkObject;
+export type MarkSet = readonly Mark[];
 
 export type SectionBreakType = "nextPage" | "continuous" | "evenPage" | "oddPage";
 export type PageOrientation = "portrait" | "landscape";
@@ -48,14 +65,17 @@ export interface ParagraphAttrs {
   readonly outlineLevel?: number;
   readonly textDirection?: "horizontal" | "vertical-rl" | "vertical-lr";
   readonly isPageBreakOnly?: boolean;
-  /** OOXML non-final section properties carried on the section's last paragraph. */
-  readonly sectionProps?: SectionProps;
   /** Optional anchored floating objects used by L8 intersection warm-start layout. */
   readonly floatingObstacles?: readonly FloatingObstacleSpec[];
 }
 
+export interface SectionBreakAttrs {
+  /** Section properties governing the new section opened by this explicit break. */
+  readonly sectionProps: SectionProps;
+}
+
 export interface TableAttrs {
-  readonly preferredWidthMode?: "auto" | "pct" | "dxa";
+  readonly preferredWidthMode?: "auto" | "pct" | "px";
   readonly preferredWidthValue?: number;
   readonly tblLayout?: "autofit" | "fixed";
 }
@@ -72,7 +92,7 @@ export interface TableCellAttrs {
 }
 
 export interface DocumentAttrs {
-  /** OOXML final section properties carried on the document root. */
+  /** Section 0 properties carried on the document root. */
   readonly sectionProps: SectionProps;
   readonly trackRevisions?: boolean;
   readonly readOnly?: boolean;
@@ -125,7 +145,13 @@ export interface TableNode {
   readonly children: readonly TableRowNode[];
 }
 
-export type BlockNode = ParagraphNode | TableNode;
+export interface SectionBreakNode {
+  readonly kind: "section_break";
+  readonly id: string;
+  readonly attrs: SectionBreakAttrs;
+}
+
+export type BlockNode = ParagraphNode | TableNode | SectionBreakNode;
 
 export interface DocumentNode {
   readonly kind: "document";
@@ -136,7 +162,7 @@ export interface DocumentNode {
 
 export type ContainerNode = DocumentNode | TableNode | TableRowNode | TableCellNode | ParagraphNode;
 
-export type AnyDocNode = ContainerNode | InlineNode;
+export type AnyDocNode = ContainerNode | InlineNode | SectionBreakNode;
 
 export type AnnotationKind = "bookmark" | "comment";
 

@@ -68,6 +68,10 @@ export function extractSelectionBlocksAndText(
       const sliced = sliceParagraphNode(block, cursor, from, to);
       paragraphs.push(sliced.text);
       blocks.push(sliced.block);
+    } else if (block.kind === "section_break") {
+      if (from <= cursor && to >= bEnd) {
+        blocks.push(block);
+      }
     } else if (block.kind === "table") {
       if (from <= cursor && to >= bEnd) {
         blocks.push(block);

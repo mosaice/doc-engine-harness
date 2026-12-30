@@ -5,6 +5,7 @@ import {
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
@@ -265,22 +266,17 @@ describe("L4 sealTransaction — Stage 2 Structural Post-Fix & Convergence", () 
   });
 });
 
-describe("L4 sealTransaction — Stage 3 Section Ownership Seal", () => {
-  it("promotes lastBlock.attrs.sectionProps to doc.attrs.sectionProps and strips only sectionProps across multi-block doc", () => {
+describe("L4 sealTransaction — Stage 2 Trailing Section Break Structural Post-Fix", () => {
+  it("appends a trailing editable paragraph when document ends with an explicit section_break", () => {
     const customSection = {
       ...DEFAULT_SECTION_PROPS,
       sectionType: "nextPage" as const,
       pageWidth: 842,
       pageHeight: 595,
     };
-    const p1 = createParagraph([createText("First paragraph")]);
-    const p2 = createParagraph([createText("Second paragraph")], { align: "center" });
-    const p3 = createParagraph([createText("Final carrier")], {
-      align: "right",
-      listNumId: 7,
-      sectionProps: customSection,
-    });
-    const doc = createDocument([p1, p2, p3], { trackRevisions: true });
+    const p1 = createParagraph([createText("Section 0 paragraph")]);
+    const sb = createSectionBreak(customSection);
+    const doc = createDocument([p1, sb], { trackRevisions: true });
     const before = makeState(doc);
 
     const outcome = sealTransaction({
@@ -294,43 +290,21 @@ describe("L4 sealTransaction — Stage 3 Section Ownership Seal", () => {
     if (!outcome.ok) return;
 
     const afterDoc = outcome.transaction.after.doc;
-    expect(afterDoc.attrs.sectionProps).toEqual(customSection);
+    expect(afterDoc.attrs.sectionProps).toEqual(DEFAULT_SECTION_PROPS);
     expect(afterDoc.attrs.trackRevisions).toBe(true);
-
-    const lastPara = afterDoc.children[2];
-    expect(lastPara?.kind).toBe("paragraph");
-    if (lastPara?.kind === "paragraph") {
-      expect(lastPara.attrs.sectionProps).toBeUndefined();
-      expect(lastPara.attrs.align).toBe("right");
-      expect(lastPara.attrs.listNumId).toBe(7);
-    }
-
-    // Verify openPos accumulation was exact
-    const expectedOpenPos = nodeSize(p1) + nodeSize(p2);
-    expect(outcome.transaction.steps.length).toBe(2);
-    expect(outcome.transaction.steps[0]).toEqual({
-      kind: "attr",
-      pos: -1,
-      attrs: {
-        ...doc.attrs,
-        sectionProps: customSection,
-      },
-    });
-    expect(outcome.transaction.steps[1]).toEqual({
-      kind: "attr",
-      pos: expectedOpenPos,
-      attrs: {
-        align: "right",
-        listNumId: 7,
-      },
-    });
+    expect(afterDoc.children.length).toBe(3);
+    expect(afterDoc.children[1]?.kind).toBe("section_break");
+    expect(afterDoc.children[2]?.kind).toBe("paragraph");
+    expect(outcome.transaction.steps.length).toBe(1);
+    expect(outcome.transaction.steps[0]?.kind).toBe("replace");
   });
 
-  it("does NOT promote sectionProps when a non-final paragraph carries sectionProps", () => {
-    const carried = { ...DEFAULT_SECTION_PROPS, sectionType: "continuous" as const };
-    const p1 = createParagraph([createText("Carrier")], { sectionProps: carried });
-    const p2 = createParagraph([createText("After carrier")]);
-    const doc = createDocument([p1, p2]);
+  it("emits no structural post-fix steps when section_break is already followed by a paragraph", () => {
+    const nextSec = { ...DEFAULT_SECTION_PROPS, sectionType: "continuous" as const };
+    const p1 = createParagraph([createText("Section 0")]);
+    const sb = createSectionBreak(nextSec);
+    const p2 = createParagraph([createText("Section 1")]);
+    const doc = createDocument([p1, sb, p2]);
     const before = makeState(doc);
 
     const outcome = sealTransaction({
@@ -343,8 +317,10 @@ describe("L4 sealTransaction — Stage 3 Section Ownership Seal", () => {
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     expect(outcome.transaction.steps.length).toBe(0);
-    const first = outcome.transaction.after.doc.children[0];
-    expect(first?.kind === "paragraph" ? first.attrs.sectionProps : undefined).toEqual(carried);
+    const breakNode = outcome.transaction.after.doc.children[1];
+    expect(breakNode?.kind === "section_break" ? breakNode.attrs.sectionProps : undefined).toEqual(
+      nextSec,
+    );
   });
 });
 

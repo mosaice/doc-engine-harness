@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import elementSpecJson from "../spec/element-behaviors.json" with { type: "json" };
-import { MARK_ORDER } from "../src/l0-model/tree.ts";
+import { MARK_ORDER } from "../src/l0-model/marks.ts";
 
 export interface GuardViolation {
   rule: string;
@@ -20,6 +20,7 @@ const HOST_FORBIDDEN_AST_ELEMENT_KINDS = new Set(
 const HOST_FORBIDDEN_SHADOW_KERNEL_SYMBOLS = new Set([
   "createDocument",
   "createParagraph",
+  "createSectionBreak",
   "createText",
   "createAtom",
   "createTable",

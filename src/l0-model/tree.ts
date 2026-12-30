@@ -1,4 +1,5 @@
-import { getElementBehavior, isAllowedChildKind, isZeroWidthMarkerKind } from "./spec-derived.ts";
+import { canonicalizeMarks, sameMarks } from "./marks.ts";
+import { getElementBehavior, isAllowedChildKind } from "./spec-derived.ts";
 import {
   type AnnotationTable,
   type AnyDocNode,
@@ -10,12 +11,14 @@ import {
   type InlineAtomKind,
   type InlineAtomNode,
   type InlineNode,
+  type Mark,
   type MarkSet,
-  type MarkType,
   type ParagraphAttrs,
   type ParagraphNode,
   type PathFrame,
   type ResolvedPos,
+  type SectionBreakNode,
+  type SectionProps,
   type TableAttrs,
   type TableCellAttrs,
   type TableCellNode,
@@ -37,22 +40,6 @@ export function resetNodeIdCounterForTests(start = 1): void {
   nextSyntheticSeq = start;
 }
 
-export const MARK_ORDER: readonly MarkType[] = ["bold", "italic", "underline"];
-
-export function canonicalizeMarks(marks?: readonly MarkType[]): MarkSet {
-  if (!marks || marks.length === 0) return [];
-  const unique = new Set(marks);
-  return MARK_ORDER.filter((m) => unique.has(m));
-}
-
-export function sameMarks(a: MarkSet, b: MarkSet): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 /**
  * Enforces Law G1: Empty text leaves never exist as distinct position nodes in paragraphs,
  * and adjacent text runs with identical marks collapse into a single canonical run.
@@ -62,8 +49,9 @@ export function normalizeInlineChildren(children: readonly InlineNode[]): readon
   for (const child of children) {
     if (child.kind === "text") {
       if (child.text.length === 0) continue;
+      const canonical = canonicalizeMarks(child.marks);
       const prev = out[out.length - 1];
-      if (prev && prev.kind === "text" && sameMarks(prev.marks, child.marks)) {
+      if (prev && prev.kind === "text" && sameMarks(prev.marks, canonical)) {
         out[out.length - 1] = {
           kind: "text",
           id: prev.id,
@@ -71,8 +59,10 @@ export function normalizeInlineChildren(children: readonly InlineNode[]): readon
           marks: prev.marks,
         };
       } else {
-        const canonical = canonicalizeMarks(child.marks);
-        out.push(sameMarks(child.marks, canonical) ? child : { ...child, marks: canonical });
+        const alreadyCanonical =
+          child.marks.length === canonical.length &&
+          child.marks.every((m, idx) => m === canonical[idx]);
+        out.push(alreadyCanonical ? child : { ...child, marks: canonical });
       }
     } else {
       out.push(child);
@@ -81,7 +71,7 @@ export function normalizeInlineChildren(children: readonly InlineNode[]): readon
   return out;
 }
 
-export function createText(text: string, marks?: readonly MarkType[], id?: string): TextNode {
+export function createText(text: string, marks?: readonly Mark[], id?: string): TextNode {
   return {
     kind: "text",
     id: id ?? allocateNodeId("txt"),
@@ -93,7 +83,7 @@ export function createText(text: string, marks?: readonly MarkType[], id?: strin
 export function createAtom(
   kind: InlineAtomKind,
   attrs: Readonly<Record<string, string | number | boolean>> = {},
-  marks?: readonly MarkType[],
+  marks?: readonly Mark[],
   id?: string,
 ): InlineAtomNode {
   return {
@@ -101,6 +91,17 @@ export function createAtom(
     id: id ?? allocateNodeId(kind),
     attrs,
     marks: canonicalizeMarks(marks),
+  };
+}
+
+export function createSectionBreak(
+  sectionProps: SectionProps = DEFAULT_SECTION_PROPS,
+  id?: string,
+): SectionBreakNode {
+  return {
+    kind: "section_break",
+    id: id ?? allocateNodeId("sb"),
+    attrs: { sectionProps },
   };
 }
 
@@ -203,15 +204,6 @@ export function asTokenPos(doc: DocumentNode, rawPos: number): TokenPos {
     throw new RangeError(`Invalid token position ${rawPos}; valid range is [0, ${max}].`);
   }
   return rawPos as TokenPos;
-}
-
-/**
- * Single authoritative predicate (Domain 05): empty paragraph whose sole role is carrying a
- * section boundary (`w:sectPr`). Never consumes list numbering or standalone layout line height.
- */
-export function isBodySectionBoundaryCarrier(p: ParagraphNode): boolean {
-  if (!p.attrs.sectionProps) return false;
-  return p.children.every((ch) => isZeroWidthMarkerKind(ch.kind));
 }
 
 /** Resolves flat integer `rawPos` into full ancestor chain and neighbor view (`ResolvedPos`). */
@@ -400,8 +392,8 @@ export function extractPlainText(doc: DocumentNode): string {
   const blocks: string[] = [];
   const walkBlocks = (nodes: readonly BlockNode[]): void => {
     for (const b of nodes) {
+      if (b.kind === "section_break") continue;
       if (b.kind === "paragraph") {
-        if (isBodySectionBoundaryCarrier(b)) continue;
         let line = "";
         for (const ch of b.children) {
           if (ch.kind === "text") line += ch.text;

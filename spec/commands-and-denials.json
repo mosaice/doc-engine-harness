@@ -64,6 +64,15 @@
       "blockedOnForwardMixedTable": false,
       "label": "Underline"
     },
+    "set_mark": {
+      "owner": "l3-commands/formatting",
+      "operationCategory": "formatting",
+      "effect": "document_mutation",
+      "historyCoalesce": false,
+      "disallowedInTrackChanges": false,
+      "blockedOnForwardMixedTable": false,
+      "label": "Set Mark"
+    },
     "insert_hard_break": {
       "owner": "l3-commands/text-editing",
       "operationCategory": "input",

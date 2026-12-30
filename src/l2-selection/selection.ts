@@ -11,6 +11,7 @@ import {
   type MarkSet,
   nodeSize,
   resolvePos,
+  serializeMarkSetKey,
   type TableNode,
   type TokenPos,
 } from "../l0-model/index.ts";
@@ -440,7 +441,7 @@ export function commitSelectionWrite(
  * Replaces non-idempotent published-view deep equality in Undo coalescing & dirty checks.
  */
 export function selectionComparisonKey(sel: CanonicalSelection): string {
-  const marksKey = sel.storedMarks.join(",");
+  const marksKey = serializeMarkSetKey(sel.storedMarks);
   if (sel.kind === "cell") {
     return `cell:${sel.tablePos}:${sel.anchorCellPos}->${sel.headCellPos}:${marksKey}`;
   }

@@ -4,17 +4,20 @@ import {
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
   createText,
+  DEFAULT_SECTION_PROPS,
   type DocumentAttrs,
   type DocumentNode,
   type InlineAtomKind,
   type InlineNode,
-  type MarkType,
+  type Mark,
   nodeSize,
   type ParagraphAttrs,
+  type SectionProps,
   type TableCellNode,
   type TableRowAttrs,
   type TableRowNode,
@@ -65,7 +68,21 @@ export interface DslTableSpec {
   readonly id?: string;
 }
 
-export type DslBlockSpec = DslParagraphSpec | DslTableSpec;
+export interface DslSectionBreakSpec {
+  readonly __dslKind: "section_break";
+  readonly sectionProps?: SectionProps;
+  readonly id?: string;
+}
+
+export type DslBlockSpec = DslParagraphSpec | DslTableSpec | DslSectionBreakSpec;
+
+export function tsec(sectionProps?: SectionProps, id?: string): DslSectionBreakSpec {
+  return {
+    __dslKind: "section_break",
+    ...(sectionProps !== undefined ? { sectionProps } : {}),
+    ...(id !== undefined ? { id } : {}),
+  };
+}
 
 export function tp(
   children: string | readonly TaggedChild[] = "",
@@ -92,7 +109,7 @@ export function tatom(
   return { __dslInline: createAtom(kind, attrs) };
 }
 
-export function tcell(...blocks: readonly DslBlockSpec[]): DslCellSpec {
+export function tcell(...blocks: readonly (DslParagraphSpec | DslTableSpec)[]): DslCellSpec {
   return { __dslKind: "cell", blocks };
 }
 
@@ -127,7 +144,7 @@ export function buildTaggedDoc(
 
   const parseTaggedText = (
     raw: string,
-    marks: readonly MarkType[],
+    marks: readonly Mark[],
     basePos: number,
   ): { inlines: InlineNode[]; consumedTokens: number } => {
     let lastIndex = 0;
@@ -195,6 +212,9 @@ export function buildTaggedDoc(
   };
 
   const compileBlock = (spec: DslBlockSpec, openPos: number): BlockNode => {
+    if (spec.__dslKind === "section_break") {
+      return createSectionBreak(spec.sectionProps ?? DEFAULT_SECTION_PROPS, spec.id);
+    }
     if (spec.__dslKind === "p") {
       let innerCursor = openPos + 1;
       const inlines: InlineNode[] = [];

@@ -6,6 +6,7 @@ import {
   createAtom,
   createDocument,
   createParagraph,
+  createSectionBreak,
   createTable,
   createTableCell,
   createTableRow,
@@ -72,14 +73,11 @@ function buildGeneratedMultiPageDoc(
     const spec = seedParagraphs[i]!;
     if (includeSectionBreak && i === Math.floor(seedParagraphs.length / 2)) {
       blocks.push(
-        createParagraph(
-          [],
+        createSectionBreak(
           {
-            sectionProps: {
-              ...DEFAULT_SECTION_PROPS,
-              sectionType: "nextPage",
-              pageNumberStart: 1,
-            },
+            ...DEFAULT_SECTION_PROPS,
+            sectionType: "nextPage",
+            pageNumberStart: 1,
           },
           `pbt_sec_${i}`,
         ),
