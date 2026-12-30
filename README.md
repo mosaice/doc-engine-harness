@@ -78,7 +78,7 @@ pnpm exec vite build
 
 - [`AGENTS.md`](AGENTS.md) — Navigation map and single-owner routing table
 - [`docs/01-nine-layer-architecture.md`](docs/01-nine-layer-architecture.md) — Layer interfaces, invariants, and compile-time redlines
-- [`docs/02-capability-ownership-matrix.md`](docs/02-capability-ownership-matrix.md) — 10-domain ownership matrix and cross-layer trace cards
+- [`docs/02-capability-ownership-matrix.md`](docs/02-capability-ownership-matrix.md) — 9-domain ownership matrix and cross-layer trace cards
 - [`docs/03-adr-catalog.md`](docs/03-adr-catalog.md) — Architecture Decision Records (`ADR-01`–`ADR-12`)
 - [`docs/04-adversarial-open-source-review.md`](docs/04-adversarial-open-source-review.md) — Trade-off matrix comparing 8 open-source editor engines
 - [`docs/05-extension-and-harness-guide.md`](docs/05-extension-and-harness-guide.md) — Embedding, custom codecs/transports, and Playwright diagnostics

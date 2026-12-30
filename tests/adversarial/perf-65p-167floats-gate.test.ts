@@ -18,7 +18,7 @@ import {
   compareIncrementalVsColdLayout,
   evaluateIncrementalKeystrokeBenchmark,
   PERFORMANCE_BUDGETS,
-} from "../../src/l8-layout/perf-harness.ts";
+} from "../perf/perf-harness.ts";
 
 describe("65-Page / 167-Float Performance & Incremental Layout Equivalence Gate", () => {
   it("builds a deterministic corpus with >= 65 pages, exactly 167 floats, sections, lists, BiDi, fields, and span tables", () => {
