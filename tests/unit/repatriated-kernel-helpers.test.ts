@@ -6,6 +6,8 @@ import {
   serializeSelectionRange,
 } from "../../src/adapters/codecs/index.ts";
 import {
+  type AnnotationTable,
+  collectCommentRefPositions,
   createAtom,
   createDocument,
   createParagraph,
@@ -17,10 +19,13 @@ import {
   extractMarksAtPos,
   extractParagraphPlainText,
   findOwningParagraphForFloat,
+  type ParagraphNode,
   sliceParagraphNode,
+  validateDocumentInvariants,
 } from "../../src/l0-model/index.ts";
 import {
   DocumentEngineCoordinator,
+  executeInboundPastePipeline,
   HeaderFooterSubflowSessionManager,
 } from "../../src/l1-input/index.ts";
 import { commitSelectionWrite, stepHorizontalPosFallback } from "../../src/l2-selection/index.ts";
@@ -228,6 +233,111 @@ describe("Repatriated codecs selection serialization & clipboard normalization",
 
     expect(extractSubflowPasteText({ html: "<p>Line 1</p><p>Line 2</p>" })).toBe("Line 1 Line 2");
     expect(extractSubflowPasteText({ plainText: "A\r\nB\nC" })).toBe("A B C");
+  });
+
+  it("forwards selection dependencies (bookmarks, comments+refs, numbering) to trigger dependency-reconciliation on paste", () => {
+    const doc = createDocument([
+      createParagraph(
+        [createText("Item "), createAtom("comment_ref", { commentId: "c1" }), createText("one")],
+        { listNumId: 1 },
+      ),
+      createParagraph([]),
+    ]);
+    // p0: open=0, "Item "=[1..6), comment_ref=[6..7), "one"=[7..10), close=10; p1: open=11, content=12
+    const annotations: AnnotationTable = [
+      { id: "bm1", kind: "bookmark", start: 1, end: 6, startAssoc: -1, endAssoc: 1 },
+      {
+        id: "c1",
+        kind: "comment",
+        start: 1,
+        end: 7,
+        startAssoc: -1,
+        endAssoc: 1,
+        text: "Review note",
+      },
+    ];
+
+    const copied = serializeSelectionRange(doc, 1, 10, annotations);
+    expect(copied).not.toBeNull();
+    expect(copied?.dependencies?.bookmarks).toHaveLength(1);
+    expect(copied?.dependencies?.comments).toHaveLength(1);
+    expect(copied?.dependencies?.commentRefs).toHaveLength(1);
+    expect(copied?.dependencies?.numbering).toHaveLength(1);
+
+    const engine = new DocumentEngineCoordinator(doc, annotations);
+    engine.setSelection({ kind: "text", anchor: 12, head: 12 });
+
+    const normalized = normalizeClipboardPastePayload({
+      privateJson: copied!.privateJson!,
+      html: copied!.html!,
+      plainText: copied!.plainText,
+    });
+    expect(normalized.dependencies?.bookmarks?.[0]?.id).toBe("bm1");
+    expect(normalized.dependencies?.comments?.[0]?.id).toBe("c1");
+
+    const pasted = engine.paste(normalized);
+    expect(pasted.status).toBe("committed");
+    if (pasted.status !== "committed") return;
+
+    // Colliding bookmark, comment, and listNumId were deterministically remapped by dependency-reconciliation.ts
+    expect(pasted.remappedBookmarkIds.bm1).toBeDefined();
+    expect(pasted.remappedBookmarkIds.bm1).not.toBe("bm1");
+    const remappedCmt = pasted.reconciledDependencies.commentIdMap.c1;
+    expect(remappedCmt).toBeDefined();
+    expect(remappedCmt).not.toBe("c1");
+    const remappedNum = pasted.reconciledDependencies.numberingIdMap[1];
+    expect(remappedNum).toBeGreaterThan(1);
+
+    const afterState = engine.getState();
+    expect(validateDocumentInvariants(afterState.doc, afterState.annotations)).toEqual([]);
+    const commentRefs = collectCommentRefPositions(afterState.doc);
+    expect(commentRefs.has("c1")).toBe(true);
+    expect(commentRefs.has(remappedCmt!)).toBe(true);
+    const p1 = afterState.doc.children[1] as ParagraphNode;
+    expect(p1.attrs.listNumId).toBe(remappedNum);
+
+    // HTML list paste also derives numbering dependencies and isolates from host listNumId: 1
+    const htmlListEngine = new DocumentEngineCoordinator(
+      createDocument([
+        createParagraph([createText("Host bullet")], { listNumId: 1 }),
+        createParagraph([]),
+      ]),
+    );
+    const hostEnd = 2 + "Host bullet".length + 1;
+    htmlListEngine.setSelection({ kind: "text", anchor: hostEnd, head: hostEnd });
+    const htmlListNormalized = normalizeClipboardPastePayload({
+      html: "<ul><li>External A</li><li>External B</li></ul>",
+    });
+    const htmlListRes = htmlListEngine.paste(htmlListNormalized);
+    expect(htmlListRes.status).toBe("committed");
+    if (htmlListRes.status === "committed") {
+      const targetNum = htmlListRes.reconciledDependencies.numberingIdMap[1];
+      expect(targetNum).toBeGreaterThan(1);
+      const blocks = htmlListEngine.getState().doc.children as readonly ParagraphNode[];
+      expect(blocks[0]?.attrs.listNumId).toBe(1);
+      expect(blocks[1]?.attrs.listNumId).toBe(targetNum);
+      expect(blocks[2]?.attrs.listNumId).toBe(targetNum);
+    }
+
+    // Malformed dependencies inside untrusted privateJson are rejected at trust boundary without throwing
+    const basePrivate = JSON.parse(copied!.privateJson!) as Record<string, unknown>;
+    const tamperedPrivate = JSON.stringify({
+      ...basePrivate,
+      dependencies: { bookmarks: "not-an-array", numbering: [{ numId: "bad" }] },
+    });
+    const normalizedTampered = normalizeClipboardPastePayload({ privateJson: tamperedPrivate });
+    expect(normalizedTampered.dependencies?.bookmarks).toBeUndefined();
+    expect(normalizedTampered.richBlocks).toHaveLength(1);
+
+    // Fail-closed L1 check: raw untrusted HTML without htmlParser NEVER regex-strips <script> into text
+    const rawEngine = new DocumentEngineCoordinator(createDocument([createParagraph([])]));
+    const rawOutcome = executeInboundPastePipeline(rawEngine.getState(), {
+      html: "<script>alert(1)</script><p>Safe</p>",
+    });
+    expect(rawOutcome.status).toBe("rejected");
+    if (rawOutcome.status === "rejected") {
+      expect(rawOutcome.denialCode).toBe("CLIPBOARD_PAYLOAD_CORRUPT");
+    }
   });
 });
 

@@ -1,13 +1,13 @@
+import type { CollabTransport } from "../../src/adapters/transports/types.ts";
 import type {
   CollabNetworkSandbox,
   ConvergenceReport,
   SendableBatch,
   WireStepEnvelope,
-} from "../../l7-collab/index.ts";
-import type { CollabTransport } from "./types.ts";
+} from "../../src/l7-collab/index.ts";
 
 /**
- * Thin `CollabTransport` adapter wrapping `CollabNetworkSandbox`.
+ * Thin `CollabTransport` test helper wrapping `CollabNetworkSandbox`.
  */
 export class SandboxFlightQueueTransport implements CollabTransport {
   public readonly transportId: string;

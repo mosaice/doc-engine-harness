@@ -122,7 +122,12 @@ export class CaretImeCoordinator {
         onCopy: () => {
           const active = this.deps.subflowManager.getActiveSession();
           const state = active ? active.state : this.deps.engine.getState();
-          return serializeSelectionRange(state.doc, state.selection.from, state.selection.to);
+          return serializeSelectionRange(
+            state.doc,
+            state.selection.from,
+            state.selection.to,
+            state.annotations,
+          );
         },
         onCut: () => {
           if (this.deps.isTimeTravelScrubbing()) return;

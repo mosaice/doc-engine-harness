@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseHtmlClipboardFragment } from "../../src/adapters/codecs/index.ts";
 import {
   createParagraph,
   createTable,
@@ -14,18 +15,18 @@ import {
   type FormatPainterMode,
   stepFormatPainterStatechart,
 } from "../../src/l1-input/index.ts";
-import {
-  asUtf8ByteOffset,
-  asUtf16Offset,
-  commitSelectionWrite,
-  utf8BytesFromUtf16Offset,
-  utf16OffsetFromUtf8Bytes,
-} from "../../src/l2-selection/index.ts";
+import { commitSelectionWrite } from "../../src/l2-selection/index.ts";
 import { evaluateCommandAdmission, sealTransaction } from "../../src/l4-arbitration/index.ts";
 import { Mapping, Slice, StepMap } from "../../src/l5-step/index.ts";
 import { AuthoritativeCollabServer } from "../../src/l7-collab/index.ts";
 import { layoutDocument } from "../../src/l8-layout/index.ts";
 import { buildTaggedDoc, tatom, tcell, tp, trow, ttable } from "../helpers/doc-dsl.ts";
+import {
+  asUtf8ByteOffset,
+  asUtf16Offset,
+  utf8BytesFromUtf16Offset,
+  utf16OffsetFromUtf8Bytes,
+} from "../helpers/utf8-encoding.ts";
 
 describe("Vertical Seam Contracts & Blind-Review Ratchets (L0-L9)", () => {
   it("Domain 05 R3: Enter at the start of a leading table's first cell inserts an empty paragraph BEFORE the table", () => {
@@ -257,6 +258,7 @@ describe("Vertical Seam Contracts & Blind-Review Ratchets (L0-L9)", () => {
 
     const out = engine.paste({
       html: '<p><img data-ref="missing_asset" /></p>',
+      htmlParser: parseHtmlClipboardFragment,
       resources: [],
       isOverwritingExistingImage: true,
     });

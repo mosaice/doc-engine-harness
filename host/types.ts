@@ -1,6 +1,7 @@
+import type { RawResourceAsset } from "../src/l1-input/index.ts";
 import type { ResolvedFontStyle } from "../src/l8-layout/index.ts";
 
-export type { ResolvedFontStyle };
+export type { RawResourceAsset, ResolvedFontStyle };
 
 export interface HostTextMeasurer {
   readonly measurerId: string;
@@ -30,6 +31,7 @@ export interface ClipboardPastePayload {
   readonly privateJson?: string;
   readonly html?: string;
   readonly plainText?: string;
+  readonly resources?: readonly RawResourceAsset[];
 }
 
 export interface TextUnitRange {

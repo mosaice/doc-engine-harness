@@ -1,4 +1,4 @@
-import type { Utf8ByteOffset, Utf16Offset } from "../l0-model/index.ts";
+import type { Utf8ByteOffset, Utf16Offset } from "../../src/l0-model/index.ts";
 
 export function asUtf8ByteOffset(bytes: number): Utf8ByteOffset {
   if (!Number.isInteger(bytes) || bytes < 0) {
@@ -22,9 +22,8 @@ function utf8ByteLengthOfCodePoint(cp: number): number {
 }
 
 /**
- * Single-point FFI boundary converter: UTF-8 byte offset -> JS UTF-16 code-unit offset.
- * Prevents Case #04 ("前文" = 6 UTF-8 bytes vs 2 UTF-16 code units) and uses Branded Types
- * so callers cannot accidentally convert twice!
+ * Reference FFI boundary converter: UTF-8 byte offset -> JS UTF-16 code-unit offset.
+ * Kept as a test helper until a native/WASM UTF-8 host integrates with the kernel.
  */
 export function utf16OffsetFromUtf8Bytes(
   text: string,
